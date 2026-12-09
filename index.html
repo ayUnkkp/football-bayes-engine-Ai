@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>AI 贝叶斯泊松足球预测终端</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body {
+      background-color: #0b0f19;
+      color: #e2e8f0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    /* 自定义滚动条 */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0f172a; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+    .matrix-cell {
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+    .matrix-cell:hover {
+      transform: scale(1.06);
+      z-index: 10;
+      box-shadow: 0 0 0 2px #38bdf8;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- 顶部导航栏 -->
+  <header class="sticky top-0 z-30 bg-slate-900/90 backdrop-blur border-b border-slate-800 px-4 py-3">
+    <div class="max-w-7xl mx-auto flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5">
+        <div class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></div>
+        <h1 class="text-base sm:text-lg font-bold tracking-tight text-white">
+          BayesPoisson <span class="text-sky-400 font-normal text-xs sm:text-sm ml-1">AI 赛果概率终端</span>
+        </h1>
+      </div>
+      <div class="flex items-center gap-2">
+        <span id="last-updated" class="text-[11px] text-slate-400 hidden sm:inline">同步中...</span>
+        <button onclick="loadAllData()" class="px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700 rounded-lg transition active:scale-95">
+          刷新数据
+        </button>
+      </div>
+    </div>
+
+    <!-- 联赛筛选栏 -->
+    <div class="max-w-7xl mx-auto mt-3 flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar" id="league-filters">
+      <button data-league="ALL" class="filter-btn active px-3 py-1 rounded-full text-xs font-medium bg-sky-500 text-slate-950 whitespace-nowrap">全部赛事</button>
+      <button data-league="LIVE" class="filter-btn px-3 py-1 rounded-full text-xs font-medium bg-slate-800 text-rose-400 hover:bg-slate-700 whitespace-nowrap">● 滚球直播</button>
+      <button data-league="Champions League" class="filter-btn px-3 py-1 rounded-full text-xs font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 whitespace-nowrap">欧冠</button>
+      <button data-league="Premier League" class="filter-btn px-3 py-1 rounded-full text-xs font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 whitespace-nowrap">英超</button>
+      <button data-league="La Liga" class="filter-btn px-3 py-1 rounded-full text-xs font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 whitespace-nowrap">西甲</button>
+      <button data-league="Serie A" class="filter-btn px-3 py-1 rounded-full text-xs font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 whitespace-nowrap">意甲</button>
+      <button data-league="Bundesliga" class="filter-btn px-3 py-1 rounded-full text-xs font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 whitespace-nowrap">德甲</button>
+      <button data-league="Ligue 1" class="filter-btn px-3 py-1 rounded-full text-xs font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 whitespace-nowrap">法甲</button>
+    </div>
+  </header>
+
+  <!-- 主体内容区：电脑端左右分栏，手机端列表/详情切换 -->
+  <main class="flex-1 max-w-7xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-4 p-3 sm:p-4">
+
+    <!-- 左侧：比赛列表 -->
+    <section id="match-list-panel" class="lg:col-span-5 flex flex-col gap-2.5">
+      <div id="match-list" class="flex flex-col gap-2.5">
+        <div class="p-8 text-center text-slate-400 text-sm bg-slate-900/50 rounded-xl border border-slate-800">
+          正在连接 Supabase 加载比赛数据...
+        </div>
+      </div>
+    </section>
+
+    <!-- 右侧：比赛概率矩阵与深度详情 -->
+    <section id="match-detail-panel" class="hidden lg:block lg:col-span-7">
+      <div id="detail-content" class="sticky top-28 bg-slate-900/80 border border-slate-800 rounded-2xl p-4 sm:p-6 shadow-xl">
+        <div class="py-20 text-center text-slate-500 text-sm">
+          请在左侧选择一场比赛查看精确比分概率矩阵
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <script>
+    // =========================================================================
+    // 1. 填入你的 Supabase 配置（务必使用 anon public 公钥，切勿使用 secret 密钥）
+    // =========================================================================
+    const SUPABASE_URL = "https://gsucexlwxeuzlwnmlnbt.supabase.co";
+    const SUPABASE_ANON_KEY = "sb_publishable_iLco-p-9OOLAvhF-KEQiWw_hnvXd4sb";
+
+    let allMatches = [];
+    let snapshotsByMatch = {};
+    let currentFilter = "ALL";
+    let selectedMatchId = null;
+
+    // 汉化联赛名映射
+    const LEAGUE_CN = {
+      "UEFA Champions League": "欧冠",
+      "Champions League": "欧冠",
+      "Premier League": "英超",
+      "Primera Division": "西甲",
+      "La Liga": "西甲",
+      "Serie A": "意甲",
+      "Bundesliga": "德甲",
+      "Ligue 1": "法甲"
+    };
+
+    function formatLeague(raw) {
+      if (!raw) return "足球赛事";
+      for (const [k, v] of Object.entries(LEAGUE_CN)) {
+        if (raw.toLowerCase().includes(k.toLowerCase())) return v;
+      }
+      return raw;
+    }
+
+    function formatLocalTime(isoStr) {
+      if (!isoStr) return "--:--";
+      const d = new Date(isoStr);
+      const month = String(d.getMonth() + 1).padStart(2, "0");
+      const day = String(d.getDate()).padStart(2, "0");
+      const hour = String(d.getHours()).padStart(2, "0");
+      const min = String(d.getMinutes()).padStart(2, "0");
+      return `${month}-${day} ${hour}:${min}`;
+    }
+
+    // =========================================================================
+    // 2. 拉取 Supabase 数据
+    // =========================================================================
+    async function supabaseGet(path) {
+  	const res = await fetch(`${SUPABASE_URL.replace(/\/$/, "")}/rest/v1/${path}`, {
+    		headers: {
+      			"apikey": SUPABASE_ANON_KEY
+  		  }
+  	});
+ 	 if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+ 	 return res.json();
+}
+
+    async function loadAllData() {
+      try {
+        const [matches, snapshots] = await Promise.all([
+          supabaseGet("matches_history?select=*&order=match_date.desc&limit=120"),
+          supabaseGet("prediction_snapshots?select=*&order=created_at.desc&limit=600")
+        ]);
+
+        // 按时间排序：进行中 > 未开赛(按开球升序) > 已完赛(按时间降序)
+        const statusWeight = { "IN_PLAY": 1, "PAUSED": 1, "LIVE": 1, "SCHEDULED": 2, "TIMED": 2, "FINISHED": 3 };
+        allMatches = matches.sort((a, b) => {
+          const wa = statusWeight[a.status] || 2;
+          const wb = statusWeight[b.status] || 2;
+          if (wa !== wb) return wa - wb;
+          if (wa === 2) return new Date(a.match_date) - new Date(b.match_date);
+          return new Date(b.match_date) - new Date(a.match_date);
+        });
+
+        snapshotsByMatch = {};
+        for (const s of snapshots) {
+          if (!snapshotsByMatch[s.match_id]) snapshotsByMatch[s.match_id] = [];
+          snapshotsByMatch[s.match_id].push(s);
+        }
+
+        document.getElementById("last-updated").textContent = `更新于 ${new Date().toLocaleTimeString()}`;
+        renderMatchList();
+
+        // 电脑端默认自动选中第一场
+        if (window.innerWidth >= 1024 && !selectedMatchId && allMatches.length > 0) {
+          selectMatch(allMatches[0].match_id, false);
+        } else if (selectedMatchId) {
+          renderMatchDetail(selectedMatchId);
+        }
+      } catch (err) {
+        document.getElementById("match-list").innerHTML = `
+          <div class="p-5 bg-rose-950/40 border border-rose-800/60 rounded-xl text-rose-300 text-xs leading-relaxed">
+            <div class="font-bold text-sm mb-1">读取 Supabase 失败</div>
+            <div>请检查代码中的 <code>SUPABASE_ANON_KEY</code> 是否已填入，以及 Supabase 表是否已开启公开 SELECT 权限。</div>
+            <div class="mt-2 text-rose-400/80 font-mono">${err.message}</div>
+          </div>`;
+      }
+    }
+
+    // =========================================================================
+    // 3. 渲染左侧比赛列表
+    // =========================================================================
+    function renderMatchList() {
+      const container = document.getElementById("match-list");
+      const filtered = allMatches.filter(m => {
+        if (currentFilter === "ALL") return true;
+        if (currentFilter === "LIVE") return ["IN_PLAY", "PAUSED", "LIVE"].includes(m.status);
+        return (m.league || "").toLowerCase().includes(currentFilter.toLowerCase());
+      });
+
+      if (filtered.length === 0) {
+        container.innerHTML = `<div class="p-8 text-center text-slate-500 text-sm bg-slate-900/40 rounded-xl border border-slate-800">当前筛选条件下暂无比赛</div>`;
+        return;
+      }
+
+      container.innerHTML = filtered.map(m => {
+        const snaps = snapshotsByMatch[m.match_id] || [];
+        const latest = snaps[0];
+        const isLive = ["IN_PLAY", "PAUSED", "LIVE"].includes(m.status);
+        const isFinished = m.status === "FINISHED";
+        const isSelected = m.match_id === selectedMatchId;
+
+        const pH = latest ? (latest.prob_home * 100).toFixed(1) : "--";
+        const pD = latest ? (latest.prob_draw * 100).toFixed(1) : "--";
+        const pA = latest ? (latest.prob_away * 100).toFixed(1) : "--";
+
+        const wH = latest ? Math.max(8, latest.prob_home * 100) : 33.3;
+        const wD = latest ? Math.max(8, latest.prob_draw * 100) : 33.3;
+        const wA = latest ? Math.max(8, latest.prob_away * 100) : 33.3;
+
+        let badgeHtml = `<span class="text-slate-400">${formatLocalTime(m.match_date)}</span>`;
+        if (isLive) {
+          const minText = latest && latest.minute ? `${latest.minute}'` : "LIVE";
+          badgeHtml = `<span class="px-2 py-0.5 rounded bg-rose-500/20 text-rose-400 font-semibold animate-pulse">● ${minText}</span>`;
+        } else if (isFinished) {
+          badgeHtml = `<span class="px-2 py-0.5 rounded bg-slate-800 text-slate-400">已完赛</span>`;
+        } else if (latest && latest.stage_label) {
+          badgeHtml = `<span class="text-sky-400">${formatLocalTime(m.match_date)} · ${latest.stage_label}</span>`;
+        }
+
+        const scoreDisplay = (isLive || isFinished) && m.home_score !== null
+          ? `<span class="font-mono font-bold text-base ${isLive ? 'text-rose-400' : 'text-white'}">${m.home_score} - ${m.away_score}</span>`
+          : `<span class="text-xs text-slate-500 font-mono">VS</span>`;
+
+        return `
+          <div onclick="selectMatch('${m.match_id}', true)"
+               class="cursor-pointer rounded-xl p-3.5 border transition ${isSelected ? 'bg-slate-800/90 border-sky-500 shadow-lg shadow-sky-950/30' : 'bg-slate-900/70 border-slate-800/90 hover:border-slate-700'}">
+            <div class="flex items-center justify-between text-[11px] mb-2">
+              <span class="font-medium text-slate-400">${formatLeague(m.league)}</span>
+              ${badgeHtml}
+            </div>
+
+            <div class="grid grid-cols-11 items-center gap-1 my-1.5">
+              <div class="col-span-4 text-right font-semibold text-sm text-white truncate">${m.home_team}</div>
+              <div class="col-span-3 text-center">${scoreDisplay}</div>
+              <div class="col-span-4 text-left font-semibold text-sm text-white truncate">${m.away_team}</div>
+            </div>
+
+            <!-- 胜平负概率条 -->
+            <div class="mt-3">
+              <div class="flex justify-between text-[11px] font-mono mb-1">
+                <span class="text-emerald-400">主 ${pH}%</span>
+                <span class="text-slate-400">平 ${pD}%</span>
+                <span class="text-amber-400">客 ${pA}%</span>
+              </div>
+              <div class="w-full h-1.5 rounded-full overflow-hidden flex bg-slate-800">
+                <div style="width:${wH}%" class="bg-emerald-500"></div>
+                <div style="width:${wD}%" class="bg-slate-500"></div>
+                <div style="width:${wA}%" class="bg-amber-500"></div>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    // =========================================================================
+    // 4. 泊松比分概率矩阵还原引擎（同时兼容赛前与滚球实时比分）
+    // =========================================================================
+    function poissonPmf(k, lambda) {
+      if (k < 0) return 0;
+      let p = Math.exp(-lambda);
+      for (let i = 1; i <= k; i++) p = (p * lambda) / i;
+      return p;
+    }
+
+    function solveExpectedGoals(probH, probD, probA, baseH = 0, baseA = 0) {
+      // 反推与当前快照胜平负最匹配的剩余期望进球 (lambdaH, lambdaA)
+      let bestLH = 1.35, bestLA = 1.15, minErr = Infinity;
+      for (let lH = 0.05; lH <= 3.6; lH += 0.12) {
+        for (let lA = 0.05; lA <= 3.6; lA += 0.12) {
+          let pH = 0, pD = 0, pA = 0;
+          for (let dx = 0; dx <= 7; dx++) {
+            const px = poissonPmf(dx, lH);
+            for (let dy = 0; dy <= 7; dy++) {
+              const p = px * poissonPmf(dy, lA);
+              const fh = baseH + dx, fa = baseA + dy;
+              if (fh > fa) pH += p;
+              else if (fh === fa) pD += p;
+              else pA += p;
+            }
+          }
+          const err = (pH - probH) ** 2 + (pD - probD) ** 2 + (pA - probA) ** 2;
+          if (err < minErr) {
+            minErr = err;
+            bestLH = lH;
+            bestLA = lA;
+          }
+        }
+      }
+      return { lambdaH: bestLH, lambdaA: bestLA };
+    }
+
+    function buildScoreMatrix(match, latestSnap) {
+      const isLive = ["IN_PLAY", "PAUSED", "LIVE"].includes(match.status);
+      const baseH = isLive && match.home_score !== null ? Number(match.home_score) : 0;
+      const baseA = isLive && match.away_score !== null ? Number(match.away_score) : 0;
+
+      const pH = latestSnap ? Number(latestSnap.prob_home) : 0.42;
+      const pD = latestSnap ? Number(latestSnap.prob_draw) : 0.28;
+      const pA = latestSnap ? Number(latestSnap.prob_away) : 0.30;
+
+      const { lambdaH, lambdaA } = solveExpectedGoals(pH, pD, pA, baseH, baseA);
+
+      // 如果快照里有 top_scores，解析成字典以便精确覆盖
+      const overrideMap = {};
+      if (latestSnap && latestSnap.top_scores) {
+        let ts = latestSnap.top_scores;
+        if (typeof ts === "string") {
+          try { ts = JSON.parse(ts); } catch (e) { ts = null; }
+        }
+        if (Array.isArray(ts)) {
+          ts.forEach(item => {
+            const key = item.score || item.name;
+            let val = Number(item.prob ?? item.probability ?? item.p);
+            if (key && !isNaN(val)) overrideMap[key] = val > 1 ? val / 100 : val;
+          });
+        } else if (ts && typeof ts === "object") {
+          Object.entries(ts).forEach(([k, v]) => {
+            const val = Number(v);
+            if (!isNaN(val)) overrideMap[k] = val > 1 ? val / 100 : val;
+          });
+        }
+      }
+
+      // 构建 6x6 (0..5球) 矩阵
+      const matrix = [];
+      let maxProb = 0;
+      let over25 = 0;
+      let bttsYes = 0;
+      const allCells = [];
+
+      for (let h = 0; h <= 5; h++) {
+        const row = [];
+        for (let a = 0; a <= 5; a++) {
+          let prob = 0;
+          if (h >= baseH && a >= baseA) {
+            prob = poissonPmf(h - baseH, lambdaH) * poissonPmf(a - baseA, lambdaA);
+          }
+          const key = `${h}-${a}`;
+          if (overrideMap[key] !== undefined) prob = overrideMap[key];
+
+          if (prob > maxProb) maxProb = prob;
+          if (h + a >= 3) over25 += prob;
+          if (h >= 1 && a >= 1) bttsYes += prob;
+
+          const cell = { h, a, score: key, prob };
+          row.push(cell);
+          allCells.push(cell);
+        }
+        matrix.push(row);
+      }
+
+      allCells.sort((x, y) => y.prob - x.prob);
+      return {
+        matrix,
+        maxProb: maxProb || 0.15,
+        top5: allCells.slice(0, 6),
+        over25: Math.min(0.99, over25),
+        bttsYes: Math.min(0.99, bttsYes),
+        expTotalGoals: (baseH + lambdaH + baseA + lambdaA).toFixed(2)
+      };
+    }
+
+    // =========================================================================
+    // 5. 渲染右侧比赛详情与 6x6 波胆概率矩阵
+    // =========================================================================
+    function selectMatch(matchId, scrollMobile = true) {
+      selectedMatchId = matchId;
+      renderMatchList();
+      renderMatchDetail(matchId);
+
+      // 手机端：隐藏列表，全屏显示详情页
+      if (window.innerWidth < 1024 && scrollMobile) {
+        document.getElementById("match-list-panel").classList.add("hidden");
+        document.getElementById("match-detail-panel").classList.remove("hidden");
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+    }
+
+    function backToMobileList() {
+      document.getElementById("match-detail-panel").classList.add("hidden");
+      document.getElementById("match-list-panel").classList.remove("hidden");
+    }
+
+    function renderMatchDetail(matchId) {
+      const m = allMatches.find(x => x.match_id === matchId);
+      if (!m) return;
+
+      const snaps = snapshotsByMatch[matchId] || [];
+      const latest = snaps[0];
+      const { matrix, maxProb, top5, over25, bttsYes, expTotalGoals } = buildScoreMatrix(m, latest);
+
+      const pH = latest ? latest.prob_home : 0.42;
+      const pD = latest ? latest.prob_draw : 0.28;
+      const pA = latest ? latest.prob_away : 0.30;
+
+      const fairOdds = p => (p > 0.01 ? (1 / p).toFixed(2) : "--");
+
+      // 生成 6x6 矩阵表格 HTML
+      let matrixRowsHtml = "";
+      for (let h = 0; h <= 5; h++) {
+        let cellsHtml = `<th class="p-1.5 text-xs font-mono text-slate-400 bg-slate-950/60">${h}球</th>`;
+        for (let a = 0; a <= 5; a++) {
+          const cell = matrix[h][a];
+          const pct = (cell.prob * 100).toFixed(1);
+          const intensity = Math.min(1, cell.prob / maxProb);
+
+          // 主胜偏绿、平局偏蓝灰、客胜偏琥珀色
+          let bgStyle = "";
+          if (h > a) {
+            bgStyle = `background-color: rgba(16, 185, 129, ${(0.08 + intensity * 0.62).toFixed(2)});`;
+          } else if (h === a) {
+            bgStyle = `background-color: rgba(56, 189, 248, ${(0.08 + intensity * 0.58).toFixed(2)});`;
+          } else {
+            bgStyle = `background-color: rgba(245, 158, 11, ${(0.08 + intensity * 0.62).toFixed(2)});`;
+          }
+
+          const isTop = top5.some(t => t.score === cell.score);
+          const textClass = intensity > 0.55 ? "text-white font-bold" : "text-slate-200";
+
+          cellsHtml += `
+            <td style="${bgStyle}" class="matrix-cell p-1.5 sm:p-2 text-center rounded-lg border ${isTop ? 'border-white/40' : 'border-slate-800/50'}">
+              <div class="text-[10px] text-slate-300/80 font-mono">${h}-${a}</div>
+              <div class="text-xs sm:text-sm font-mono ${textClass}">${pct}%</div>
+            </td>`;
+        }
+        matrixRowsHtml += `<tr>${cellsHtml}</tr>`;
+      }
+
+      // 概率演变时间轴
+      const timelineHtml = snaps.slice(0, 8).map(s => `
+        <div class="flex items-center justify-between text-xs py-2 border-b border-slate-800/80 last:border-0">
+          <div class="flex items-center gap-2">
+            <span class="px-2 py-0.5 rounded bg-slate-800 text-sky-400 font-medium">${s.stage_label || "快照"}</span>
+            <span class="text-slate-500 font-mono">${s.minute ? s.minute + "'" : formatLocalTime(s.created_at)}</span>
+          </div>
+          <div class="font-mono flex gap-3">
+            <span class="text-emerald-400">${(s.prob_home * 100).toFixed(1)}%</span>
+            <span class="text-slate-400">${(s.prob_draw * 100).toFixed(1)}%</span>
+            <span class="text-amber-400">${(s.prob_away * 100).toFixed(1)}%</span>
+          </div>
+        </div>
+      `).join("");
+
+      document.getElementById("detail-content").innerHTML = `
+        <!-- 手机端返回按钮 -->
+        <button onclick="backToMobileList()" class="lg:hidden mb-4 inline-flex items-center gap-1.5 text-xs font-medium text-sky-400 bg-slate-800 px-3 py-1.5 rounded-lg">
+          ← 返回比赛列表
+        </button>
+
+        <!-- 对阵头部 -->
+        <div class="flex items-center justify-between text-xs text-slate-400 mb-2">
+          <span>${formatLeague(m.league)} · ${formatLocalTime(m.match_date)}</span>
+          <span class="text-sky-400 font-medium">${latest ? (latest.stage_label || m.status) : m.status}</span>
+        </div>
+
+        <div class="grid grid-cols-3 items-center text-center py-3 bg-slate-950/60 rounded-xl border border-slate-800/80 mb-5">
+          <div class="px-2">
+            <div class="text-sm sm:text-lg font-bold text-white">${m.home_team}</div>
+            <div class="text-[11px] text-emerald-400 mt-0.5">主队 · AI修正 ${(m.ai_home_mod || 1).toFixed(2)}x</div>
+          </div>
+          <div>
+            <div class="text-xl sm:text-2xl font-mono font-extrabold text-white">
+              ${m.home_score !== null ? `${m.home_score} : ${m.away_score}` : "VS"}
+            </div>
+            <div class="text-[11px] text-slate-500 mt-0.5">预期总球 ${expTotalGoals}</div>
+          </div>
+          <div class="px-2">
+            <div class="text-sm sm:text-lg font-bold text-white">${m.away_team}</div>
+            <div class="text-[11px] text-amber-400 mt-0.5">客队 · AI修正 ${(m.ai_away_mod || 1).toFixed(2)}x</div>
+          </div>
+        </div>
+
+        <!-- 1X2 胜平负与公平赔率 -->
+        <div class="grid grid-cols-3 gap-2.5 mb-5">
+          <div class="bg-emerald-950/30 border border-emerald-800/50 rounded-xl p-3 text-center">
+            <div class="text-xs text-emerald-300">主胜 (1)</div>
+            <div class="text-lg sm:text-xl font-mono font-bold text-emerald-400 mt-0.5">${(pH * 100).toFixed(1)}%</div>
+            <div class="text-[11px] text-slate-400 font-mono mt-0.5">公平赔率 ${fairOdds(pH)}</div>
+          </div>
+          <div class="bg-sky-950/30 border border-sky-800/50 rounded-xl p-3 text-center">
+            <div class="text-xs text-sky-300">平局 (X)</div>
+            <div class="text-lg sm:text-xl font-mono font-bold text-sky-400 mt-0.5">${(pD * 100).toFixed(1)}%</div>
+            <div class="text-[11px] text-slate-400 font-mono mt-0.5">公平赔率 ${fairOdds(pD)}</div>
+          </div>
+          <div class="bg-amber-950/30 border border-amber-800/50 rounded-xl p-3 text-center">
+            <div class="text-xs text-amber-300">客胜 (2)</div>
+            <div class="text-lg sm:text-xl font-mono font-bold text-amber-400 mt-0.5">${(pA * 100).toFixed(1)}%</div>
+            <div class="text-[11px] text-slate-400 font-mono mt-0.5">公平赔率 ${fairOdds(pA)}</div>
+          </div>
+        </div>
+
+        <!-- 衍生盘口概率（大小球 & 双方进球） -->
+        <div class="grid grid-cols-2 gap-2.5 mb-6 text-xs">
+          <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3 flex justify-between items-center">
+            <span class="text-slate-400">大 2.5 球 / 小 2.5 球</span>
+            <span class="font-mono font-semibold text-white">${(over25 * 100).toFixed(1)}% / ${((1 - over25) * 100).toFixed(1)}%</span>
+          </div>
+          <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3 flex justify-between items-center">
+            <span class="text-slate-400">双方均进球 (BTTS)</span>
+            <span class="font-mono font-semibold text-white">${(bttsYes * 100).toFixed(1)}%</span>
+          </div>
+        </div>
+
+        <!-- 6x6 波胆比分概率热力矩阵 -->
+        <div class="mb-6">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+            <h2 class="text-sm font-bold text-white">精确比分概率矩阵 (行: 主队进球 / 列: 客队进球)</h2>
+            <div class="flex items-center gap-2 text-[11px] text-slate-400">
+              <span class="inline-block w-2.5 h-2.5 rounded-sm bg-emerald-500/70"></span>主胜
+              <span class="inline-block w-2.5 h-2.5 rounded-sm bg-sky-400/70"></span>平局
+              <span class="inline-block w-2.5 h-2.5 rounded-sm bg-amber-500/70"></span>客胜
+            </div>
+          </div>
+
+          <div class="overflow-x-auto">
+            <table class="w-full border-separate border-spacing-1">
+              <thead>
+                <tr>
+                  <th class="p-1 text-[11px] text-slate-500 font-normal">主 \\ 客</th>
+                  <th class="p-1 text-xs font-mono text-slate-400">0球</th>
+                  <th class="p-1 text-xs font-mono text-slate-400">1球</th>
+                  <th class="p-1 text-xs font-mono text-slate-400">2球</th>
+                  <th class="p-1 text-xs font-mono text-slate-400">3球</th>
+                  <th class="p-1 text-xs font-mono text-slate-400">4球</th>
+                  <th class="p-1 text-xs font-mono text-slate-400">5球</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${matrixRowsHtml}
+              </tbody>
+            </table>
+          </div>
+
+          <!-- 最可能出现的 Top 6 比分 -->
+          <div class="mt-3 flex flex-wrap gap-1.5">
+            <span class="text-xs text-slate-400 py-1 mr-1">最高概率波胆:</span>
+            ${top5.map(t => `
+              <span class="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-xs font-mono text-white">
+                ${t.score} <span class="text-sky-400">${(t.prob * 100).toFixed(1)}%</span>
+              </span>
+            `).join("")}
+          </div>
+        </div>
+
+        <!-- Gemini AI 基本面摘要 -->
+        ${m.ai_summary ? `
+          <div class="mb-6 bg-indigo-950/30 border border-indigo-800/50 rounded-xl p-3.5">
+            <div class="text-xs font-bold text-indigo-300 mb-1">Gemini AI 赛前情报与战意评估</div>
+            <p class="text-xs text-slate-300 leading-relaxed">${m.ai_summary}</p>
+          </div>
+        ` : ""}
+
+        <!-- 概率演变时间轴 -->
+        <div>
+          <h3 class="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">节点预测快照演变</h3>
+          <div class="bg-slate-950/60 border border-slate-800 rounded-xl px-3.5 py-1">
+            ${timelineHtml || '<div class="py-3 text-xs text-slate-500">暂无历史快照记录</div>'}
+          </div>
+        </div>
+      `;
+    }
+
+    // 筛选按钮事件绑定
+    document.querySelectorAll(".filter-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".filter-btn").forEach(b => {
+          b.classList.remove("bg-sky-500", "text-slate-950");
+          b.classList.add("bg-slate-800", "text-slate-300");
+        });
+        btn.classList.remove("bg-slate-800", "text-slate-300");
+        btn.classList.add("bg-sky-500", "text-slate-950");
+        currentFilter = btn.dataset.league;
+        renderMatchList();
+      });
+    });
+
+    // 启动加载 + 每 60 秒自动静默刷新
+    loadAllData();
+    setInterval(loadAllData, 60000);
+  </script>
+</body>
+</html>
