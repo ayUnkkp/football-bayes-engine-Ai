@@ -186,4 +186,48 @@ def heartbeat_tick():
             curr_a = (m.get("score") or {}).get("fullTime", {}).get("away") or 0
             ev_data = {}
 
+            if status in ["SCHEDULED", "TIMED"]:
+                if 0 <= hours_to_ko <= 24 and not prev.get("daily"):
+                    should_run, stage, prev["daily"] = True, "每日赛前预测", True
+                if 0 <= hours_to_ko <= 1.2 and not prev.get("lineup"):
+                    ev_data = fetch_live_events_espn(comp_code, h_name, a_name)
+                    if ev_data.get("has_lineup"):
+                        should_run, stage, is_lineup_now, prev["lineup"] = True, "官方首发已出", True, True
+            elif status in ["IN_PLAY", "PAUSED"]:
+                minute = max(1, min(95, int((now - utc_date).total_seconds() // 60)))
+                ev_data = fetch_live_events_espn(comp_code, h_name, a_name)
+                sig = f"{curr_h}-{curr_a}-{ev_data.get('h_red',0)}-{ev_data.get('a_red',0)}-{ev_data.get('h_yel',0)}-{ev_data.get('a_yel',0)}-{ev_data.get('subs',0)}"
+                if prev.get("sig") and prev["sig"] != sig:
+                    should_run, stage = True, f"关键事件({ev_data.get('latest_note') or '进球'})"
+                elif minute >= 75 and (now.timestamp() - prev.get("last_ts", 0)) >= 45:
+                    should_run, stage = True, f"最后15分钟冲刺({minute}')"
+                elif (minute // 15) > prev.get("q", -1):
+                    should_run, stage, prev["q"] = True, f"常规节点({(minute//15)*15}')", minute // 15
+                prev["sig"] = sig
+            elif status == "FINISHED" and not prev.get("done"):
+                update_bayesian_memory(db, h_name, a_name, curr_h, curr_a)
+                prev["done"] = True
+                triggered.append(f"{h_name} vs {a_name}[赛后学习]")
+
+            if should_run:
+                ai = prev.get("ai")
+                if not ai or is_lineup_now:
+                    ai = analyze_pre_match_ai(ai_client, h_name, a_name, league, is_lineup_now)
+                    prev["ai"] = ai
+                ph, pd_v, pa, top3 = calculate_poisson(
+                    h_p["attack_mean"], h_p["defense_mean"], a_p["attack_mean"], a_p["defense_mean"],
+                    minute, curr_h, curr_a, ev_data.get("h_red",0), ev_data.get("a_red",0),
+                    ev_data.get("h_yel",0), ev_data.get("a_yel",0), ai["home_mod"], ai["away_mod"]
+                )
+                db.table("matches_history").upsert({"match_id": mid, "league": league, "match_date": m["utcDate"], "home_team": h_name, "away_team": a_name, "home_score": curr_h, "away_score": curr_a, "status": status, "ai_summary": ai["summary"]}).execute()
+                db.table("prediction_snapshots").insert({"match_id": mid, "stage_label": stage, "minute": minute, "prob_home": ph, "prob_draw": pd_v, "prob_away": pa, "top_scores": top3}).execute()
+                prev["last_ts"] = now.timestamp()
+                triggered.append(f"{h_name} vs {a_name}[{stage}]")
+            state_cache[mid] = prev
+
+        return {"status": "ok", "time": now.isoformat(), "triggered": triggered}
+    except Exception as e:
+        return {"status": "error", "msg": str(e), "trace": traceback.format_exc().splitlines()[-3:]}
+
+
 
