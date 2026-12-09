@@ -1,0 +1,1 @@
+"""Canonical DFIS domain contracts."""
