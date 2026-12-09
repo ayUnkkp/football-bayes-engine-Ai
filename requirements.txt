@@ -1,7 +1,7 @@
-fastapi
-uvicorn
-requests
+fastapi==0.115.6
+uvicorn==0.34.0
+requests==2.32.3
+supabase==2.11.0
 numpy
 scipy
-supabase
 google-genai
