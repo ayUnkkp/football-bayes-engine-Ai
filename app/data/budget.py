@@ -67,6 +67,8 @@ class RequestBudgetLedger:
         if minute_limit is not None and minute_limit <= 0:
             raise ValueError("minute_limit must be positive when provided")
         self.database_path = str(database_path)
+        if self.database_path == ":memory:":
+            raise ValueError("A persistent file path is required for the shared budget ledger.")
         self.daily_limit = daily_limit
         self.minute_limit = minute_limit
         if self.database_path != ":memory:":
