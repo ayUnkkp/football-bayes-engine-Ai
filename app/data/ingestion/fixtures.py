@@ -7,6 +7,7 @@ from typing import Any, Mapping
 from uuid import uuid4
 
 from app.data.normalization.fixtures import normalize_api_football_fixture
+from app.domain.competition_scope import is_supported_competition
 from app.data.normalization.teams import normalize_team_name
 from app.data.providers.api_football import ApiFootballClient
 
@@ -44,6 +45,9 @@ class FixtureIngestionService:
         for raw_record in records:
             try:
                 fixture = normalize_api_football_fixture(raw_record)
+                if not is_supported_competition(fixture.league_id):
+                    skipped += 1
+                    continue
                 self._ingest_one(fixture)
             except (KeyError, TypeError, ValueError):
                 skipped += 1
