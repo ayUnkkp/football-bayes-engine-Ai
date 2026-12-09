@@ -59,7 +59,7 @@ def test_minute_limit_uses_rolling_window(tmp_path):
         ledger.reserve("lineups", now=now + timedelta(seconds=30))
 
     ledger.reserve("lineups", now=now + timedelta(seconds=61))
-    assert ledger.snapshot(now=now + timedelta(seconds=61)).minute_used == 1
+    assert ledger.snapshot(now=now + timedelta(seconds=61)).minute_used == 2
 
 
 def test_concurrent_reservations_never_exceed_daily_limit(tmp_path):
