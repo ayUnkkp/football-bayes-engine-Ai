@@ -131,3 +131,38 @@ def test_invalid_provider_fixture_is_counted_as_skipped():
     assert result.received == 1
     assert result.imported == 0
     assert result.skipped == 1
+
+
+
+def test_unsupported_competition_is_skipped_without_database_writes():
+    database = MemorySupabase()
+    service = FixtureIngestionService(database)
+    payload = provider_fixture()
+    payload["league"]["id"] = 999
+
+    result = service.ingest_records([payload])
+
+    assert result.received == 1
+    assert result.imported == 0
+    assert result.skipped == 1
+    assert database.tables == {}
+
+
+def test_all_six_initial_competitions_are_accepted():
+    database = MemorySupabase()
+    service = FixtureIngestionService(database)
+    supported_ids = (39, 140, 135, 78, 61, 2)
+    records = []
+    for index, league_id in enumerate(supported_ids):
+        payload = provider_fixture()
+        payload["fixture"]["id"] += index
+        payload["league"]["id"] = league_id
+        records.append(payload)
+
+    result = service.ingest_records(records)
+
+    assert result.received == 6
+    assert result.imported == 6
+    assert result.skipped == 0
+    assert len(database.tables["matches"]) == 6
+    assert len(database.tables["match_sources"]) == 6
