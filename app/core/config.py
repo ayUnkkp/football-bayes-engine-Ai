@@ -10,6 +10,17 @@ class Settings(BaseSettings):
     app_name: str = "DFIS"
     environment: str = "development"
     log_level: str = "INFO"
+    api_football_key: SecretStr | None = Field(
+        default=None, validation_alias="API_FOOTBALL_KEY"
+    )
+    api_football_base_url: str = Field(
+        default="https://v3.football.api-sports.io",
+        validation_alias="API_FOOTBALL_BASE_URL",
+    )
+    api_daily_request_budget: int = Field(
+        default=100, gt=0, validation_alias="DFIS_API_DAILY_REQUEST_BUDGET"
+    )
+    api_football_timeout_seconds: float = Field(default=20.0, gt=0)
     supabase_url: str | None = Field(default=None, validation_alias="SUPABASE_URL")
     supabase_service_role_key: SecretStr | None = Field(
         default=None, validation_alias="SUPABASE_SERVICE_ROLE_KEY"
