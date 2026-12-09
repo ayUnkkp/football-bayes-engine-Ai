@@ -20,6 +20,13 @@ class Settings(BaseSettings):
     api_daily_request_budget: int = Field(
         default=100, gt=0, validation_alias="DFIS_API_DAILY_REQUEST_BUDGET"
     )
+    api_minute_request_limit: int | None = Field(
+        default=None, gt=0, validation_alias="DFIS_API_MINUTE_REQUEST_LIMIT"
+    )
+    api_budget_db_path: str = Field(
+        default="data/dfis_request_budget.sqlite3",
+        validation_alias="DFIS_API_BUDGET_DB_PATH",
+    )
     api_football_timeout_seconds: float = Field(default=20.0, gt=0)
     supabase_url: str | None = Field(default=None, validation_alias="SUPABASE_URL")
     supabase_service_role_key: SecretStr | None = Field(
