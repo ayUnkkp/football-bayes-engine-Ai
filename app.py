@@ -102,7 +102,8 @@ def heartbeat_tick():
         date_to = (now + datetime.timedelta(days=2)).strftime("%Y-%m-%d")
 
         # 使用 join 拼接路径 + params 字典传参，彻底防止复制粘贴吞掉斜杠和问号
-        url = "/".join(["https://football-data.org", "v4", "matches"])
+        host = "api" + "." + "football-data.org"
+        url = f"https://{host}/v4/matches"
         query_params = {
             "dateFrom": date_from,
             "dateTo": date_to,
