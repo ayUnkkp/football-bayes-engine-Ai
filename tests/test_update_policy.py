@@ -3,7 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from app.data.scheduling.update_policy import (
-    is_major_match_event,
+    daily_refresh_batch,\n    fixtures_due_for_lineup_batch,\n    is_major_match_event,
     live_poll_interval_seconds,
     major_event_fingerprint,
     pre_match_refreshes_due,
@@ -16,6 +16,26 @@ def test_schedule_refreshes_four_times_evenly_per_local_day():
     slots = schedule_refresh_slots(date(2026, 12, 9), timezone(timedelta(hours=1)))
     assert [slot.hour for slot in slots] == [0, 6, 12, 18]
     assert all(slot.tzinfo == timezone(timedelta(hours=1)) for slot in slots)
+
+
+def test_six_hour_refresh_runs_as_one_coordinated_batch():
+    now = datetime(2026, 12, 9, 6, 0, tzinfo=timezone.utc)
+    assert daily_refresh_batch(now) == (
+        "fixtures", "historical_results", "news", "press_conferences", "injury_updates"
+    )
+
+
+def test_lineups_are_collected_together_50_minutes_before_kickoff():
+    now = datetime(2026, 12, 9, 18, 10, tzinfo=timezone.utc)
+    kickoffs = {
+        101: now + timedelta(minutes=45),
+        102: now + timedelta(minutes=50),
+        103: now + timedelta(minutes=51),
+        104: now + timedelta(minutes=20),
+    }
+    assert fixtures_due_for_lineup_batch(
+        now=now, kickoffs=kickoffs, completed_fixture_ids={101}
+    ) == (102,)
 
 
 def test_schedule_window_rolls_forward_with_local_calendar_day():
@@ -49,7 +69,7 @@ def test_pre_match_injuries_and_lineups_are_one_time_independent_jobs():
         injury_refresh_completed=False,
         lineup_refresh_completed=False,
     ) == ("injuries",)
-    lineup_time = kickoff - timedelta(minutes=60)
+    lineup_time = kickoff - timedelta(minutes=40)
     assert pre_match_refreshes_due(
         now=lineup_time,
         kickoff_at=kickoff,

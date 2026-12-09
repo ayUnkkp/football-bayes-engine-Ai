@@ -1,21 +1,47 @@
 # DFIS data update schedule
 
-This policy uses API-Football as the initial live-data provider, while keeping the
-scheduler provider-independent. The provider key is supplied only through a backend
+This policy uses API-Football as the initial structured-data provider and keeps
+scheduling provider-independent. The provider key is supplied only through a backend
 environment variable; it must never be committed or exposed to the frontend.
 
-## Calendar and pre-match data
+## Coordinated six-hour refresh batch
 
-- The fixture calendar rolls forward using the application's local timezone.
-- Refresh the schedule four times per local day: 00:00, 06:00, 12:00, and 18:00.
-- Refresh injury information once per fixture in the 24 hours before kickoff.
-- Refresh lineups once per fixture when the kickoff is within 75 minutes.
-- Persist successful-refresh markers so restarts do not repeat completed jobs.
+At 00:00, 06:00, 12:00 and 18:00 in the configured local timezone, run one coordinated
+refresh cycle. Do not scatter these routine categories into independent jobs:
+
+1. Refresh the rolling fixture calendar.
+2. Incrementally reconcile newly completed historical matches and run consistency checks.
+3. Scan football news and official club announcements.
+4. Prioritize press conferences and team news relevant to upcoming fixtures.
+5. Refresh injury information for fixtures whose one-time pre-match check is due.
+
+The orchestration cycle should collect work first, deduplicate it, then dispatch it under
+one shared provider/source budget. "One batch" means one coordinated update cycle; it
+does not imply every provider endpoint can return every data type in a single HTTP call.
+History is incremental, not a full archive download every six hours. News facts are
+deduplicated across publishers and retain source provenance.
+
+## Lineup release batch
+
+- Assume lineups are generally available around 60 minutes before kickoff.
+- At kickoff minus 50 minutes, collect all fixtures due for lineup refresh into one
+  coordinated lineup batch.
+- Fetch all eligible fixtures in that cycle and persist each fixture's completion
+  marker only after a successful response.
+- Do not repeatedly poll lineups for the same fixture after success.
+- The provider may require a separate fixture-specific request for each match; the
+  scheduler must reserve quota for the whole batch and prioritize fixtures consistently.
+- If a lineup is not yet published at the batch time, record that state and use a
+  deliberate retry policy rather than silently marking a successful lineup fetch.
+
+Injury information remains a one-time check within 24 hours before kickoff and is
+included in the next coordinated six-hour refresh cycle when due. A later implementation
+may add a narrow just-before-kickoff retry only for a provider response that explicitly
+says the data is not yet available.
 
 ## Live matches
 
-- Poll the provider's batched live-fixtures endpoint every 15 minutes during normal
-  match time.
+- Poll the batched live-fixtures endpoint every 15 minutes during normal match time.
 - From elapsed minute 75 onward, poll every minute.
 - Consume score and event information from the same live-fixtures response where the
   provider supplies it. Do not issue one extra API request for every goal or card.
@@ -31,27 +57,26 @@ per-minute limit also enforced. This is a hard global budget shared by all compe
 and fixtures, not 100 requests per match. Batch live fixtures and cache unchanged data.
 
 A persistent request ledger is required before production scheduling: count each
-outbound provider request, reserve capacity for lineup/injury and live-match work,
+outbound provider request, reserve capacity for lineup batches and live-match work,
 record failures, and stop non-critical refreshes before the daily cap is reached.
-The scheduler must prioritize in this order when the budget is constrained:
+The scheduler must prioritize:
 
 1. Active live fixtures, especially minute 75 onward.
-2. Confirmed lineup refreshes close to kickoff.
-3. One-time pre-match injury refreshes.
-4. Four daily fixture-calendar refreshes.
+2. The kickoff-minus-50-minute lineup batch.
+3. Due one-time pre-match injury updates.
+4. The coordinated six-hour refresh batch.
 5. Optional statistics backfills and retries.
 
 If many matches overlap, the global live-fixtures request should batch them. Fixture-
-specific endpoints (lineups, injuries, detailed statistics) still consume separate
-requests and may need prioritization. The requested one-minute final-phase cadence is
-therefore best-effort under the 100/day cap until real competition volume and API
-response coverage have been measured.
+specific lineup/injury/statistics endpoints still consume separate requests. The requested
+one-minute final-phase cadence is best-effort under the 100/day cap until actual
+competition volume and API coverage are measured.
 
 ## Bayesian model boundaries
 
 - Pre-match evidence updates the pre-match forecast and is timestamped.
-- Live scores/events update a separate live forecast; they never overwrite the
-  archived pre-match probabilities.
+- Live scores/events update a separate live forecast; they never overwrite archived
+  pre-match probabilities.
 - A major event is applied once to the live state, using event deduplication.
 - Completed matches update long-term model parameters once, after final status is
   confirmed. Polling the same final score must not train the model repeatedly.

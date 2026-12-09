@@ -14,7 +14,7 @@ LIVE_POLL_INTERVAL_SECONDS = 15 * 60
 FINAL_PHASE_POLL_INTERVAL_SECONDS = 60
 FINAL_PHASE_START_MINUTE = 75
 INJURY_LOOKAHEAD = timedelta(hours=24)
-LINEUP_LOOKAHEAD = timedelta(minutes=75)
+LINEUP_LOOKAHEAD = timedelta(minutes=50)
 
 
 def schedule_refresh_slots(day: date, timezone: tzinfo | None = None) -> tuple[datetime, ...]:
@@ -25,10 +25,44 @@ def schedule_refresh_slots(day: date, timezone: tzinfo | None = None) -> tuple[d
     )
 
 
+def daily_refresh_batch(now: datetime) -> tuple[str, ...]:
+    """Return the coordinated six-hour refresh batch.
+
+    All routine refresh categories run in one orchestration cycle rather than as
+    independent staggered jobs. History reconciliation remains incremental.
+    """
+    if now.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    return ("fixtures", "historical_results", "news", "press_conferences", "injury_updates")
+
+
 def schedule_window_for_local_day(now: datetime) -> tuple[datetime, datetime]:
     """Return the local day's [start, next-day-start) window for rolling fixtures."""
     start = datetime.combine(now.date(), time.min, tzinfo=now.tzinfo)
     return start, start + timedelta(days=1)
+
+
+def fixtures_due_for_lineup_batch(
+    *,
+    now: datetime,
+    kickoffs: dict[int, datetime],
+    completed_fixture_ids: set[int] | None = None,
+) -> tuple[int, ...]:
+    """Collect all fixtures entering the 50-minute lineup window into one batch.
+
+    The caller dispatches this returned set as one lineup-refresh cycle. A provider
+    may still require one fixture-specific HTTP request per fixture.
+    """
+    completed = completed_fixture_ids or set()
+    due: list[int] = []
+    for fixture_id, kickoff_at in kickoffs.items():
+        if fixture_id <= 0:
+            raise ValueError("fixture ids must be positive")
+        if now.tzinfo != kickoff_at.tzinfo:
+            raise ValueError("now and kickoff_at must use compatible timezone awareness")
+        if fixture_id not in completed and now < kickoff_at <= now + LINEUP_LOOKAHEAD:
+            due.append(fixture_id)
+    return tuple(sorted(due))
 
 
 def live_poll_interval_seconds(elapsed_match_minutes: float) -> int:
