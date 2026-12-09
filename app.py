@@ -18,7 +18,6 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip().strip('"').strip("
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
-# 必须带浏览器请求头，否则 ESPN 会拦截云端服务器请求
 BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
     "Accept": "application/json",
@@ -74,7 +73,7 @@ TEAM_ALIASES = {
     "1. FC Union Berlin": "Union Berlin",
     "1. FSV Mainz 05": "Mainz",
     "FC Augsburg": "Augsburg",
-    "VfL Wolfsburg": "Wolfsburg",
+    "VfL Wolfsburg": "Wolvesburg",
     "SV Werder Bremen": "Werder Bremen",
     "1. FC Heidenheim 1846": "Heidenheim",
     "FC St. Pauli": "St Pauli",
@@ -119,7 +118,7 @@ def fetch_match_weather(home_team: str, match_dt: datetime) -> tuple[float, str]
     lat, lon = coords
     url = (
         f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
-        f"&hourly=temperature_2m,precipitation,wind_speed_10m&timezone=UTC&forecast_days=4"
+        f"&hourly=temperature_2m,precipitation,wind_speed_10m&timezone=UTC&forecast_days=5"
     )
     try:
         resp = requests.get(url, timeout=6)
@@ -462,28 +461,41 @@ def health_check():
 @app.get("/tick")
 def run_tick():
     now = datetime.now(timezone.utc)
-    start_str = (now - timedelta(days=1)).strftime("%Y%m%d")
-    end_str = (now + timedelta(days=3)).strftime("%Y%m%d")
+    window_start = now - timedelta(hours=36)
+    window_end = now + timedelta(days=4)
+
+    # ESPN 只支持单月(YYYYMM)或单日(YYYYMMDD)，不支持区间(-)
+    months_to_fetch = {window_start.strftime("%Y%m"), window_end.strftime("%Y%m")}
 
     matches_scanned = 0
     triggered_events = []
     errors = []
     gemini_calls_this_tick = 0
 
-    db_res = supabase.table("matches_history").select("*").order("match_date", desc=True).limit(200).execute()
+    db_res = supabase.table("matches_history").select("*").order("match_date", desc=True).limit(250).execute()
     db_matches = {row["match_id"]: row for row in (db_res.data or [])}
 
     for slug, league_name in LEAGUES.items():
-        sb_url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/scoreboard?dates={start_str}-{end_str}&limit=100"
-        try:
-            resp = requests.get(sb_url, headers=BROWSER_HEADERS, timeout=10)
-            resp.raise_for_status()
-            events = resp.json().get("events", [])
-        except Exception as e:
-            errors.append(f"{slug}: {str(e)[:80]}")
-            continue
+        events = []
+        for ym in sorted(months_to_fetch):
+            sb_url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/scoreboard?dates={ym}&limit=200"
+            try:
+                resp = requests.get(sb_url, headers=BROWSER_HEADERS, timeout=10)
+                resp.raise_for_status()
+                events.extend(resp.json().get("events", []))
+            except Exception as e:
+                errors.append(f"{slug}({ym}): {str(e)[:80]}")
 
         for ev in events:
+            match_date_str = ev.get("date", "")
+            try:
+                match_dt = datetime.fromisoformat(match_date_str.replace("Z", "+00:00"))
+            except Exception:
+                continue
+
+            if not (window_start <= match_dt <= window_end):
+                continue
+
             matches_scanned += 1
             event_id = str(ev.get("id", ""))
             match_id = f"espn_{event_id}"
@@ -504,18 +516,35 @@ def run_tick():
             state_type = status_obj.get("type", {}).get("state", "pre")
             status = "IN_PLAY" if state_type == "in" else ("FINISHED" if state_type == "post" else "SCHEDULED")
 
-            match_date_str = ev.get("date", now.isoformat())
-            try:
-                match_dt = datetime.fromisoformat(match_date_str.replace("Z", "+00:00"))
-            except Exception:
-                match_dt = now
-
             minute = parse_match_minute(status_obj.get("displayClock", ""), int(status_obj.get("period", 1)))
             existing_row = db_matches.get(match_id)
 
-            # 新比赛或尚未生成 AI/天气摘要的比赛：自动补齐（每次 tick 最多调 8 次防超时）
-            need_ai_enrich = (not existing_row) or (status != "FINISHED" and not existing_row.get("ai_summary"))
-            if need_ai_enrich and gemini_calls_this_tick < 8:
+            # 完赛比赛直接入库（无需调 Gemini）
+            if not existing_row and status == "FINISHED":
+                existing_row = {
+                    "match_id": match_id,
+                    "league": league_name,
+                    "match_date": match_date_str,
+                    "home_team": home_team,
+                    "away_team": away_team,
+                    "home_score": home_score,
+                    "away_score": away_score,
+                    "status": "FINISHED",
+                    "ai_home_mod": 1.0,
+                    "ai_away_mod": 1.0,
+                    "total_goals_mod": 1.0,
+                    "ai_summary": "已完赛赛果入库",
+                    "bayesian_updated": False,
+                    "last_pred_at": None,
+                    "lineup_confirmed": False,
+                    "last_event_hash": "",
+                    "last_minute_bucket": -1,
+                }
+                supabase.table("matches_history").upsert(existing_row).execute()
+
+            # 未完赛比赛：拉取天气 + Gemini 多维评估（每次 tick 最多 10 场，防超时）
+            need_ai_enrich = (status != "FINISHED") and (not existing_row or not existing_row.get("ai_summary"))
+            if need_ai_enrich and gemini_calls_this_tick < 10:
                 weather_mod, weather_tag = fetch_match_weather(home_team, match_dt)
                 ai_h, ai_a, ai_tot, ai_sum = analyze_prematch_with_gemini(
                     home_team, away_team, league_name, match_date_str, weather_tag
@@ -530,8 +559,8 @@ def run_tick():
                         "match_date": match_date_str,
                         "home_team": home_team,
                         "away_team": away_team,
-                        "home_score": home_score if status != "SCHEDULED" else None,
-                        "away_score": away_score if status != "SCHEDULED" else None,
+                        "home_score": home_score if status == "IN_PLAY" else None,
+                        "away_score": away_score if status == "IN_PLAY" else None,
                         "status": status,
                         "ai_home_mod": ai_h,
                         "ai_away_mod": ai_a,
