@@ -100,13 +100,14 @@ class ApiFootballClient:
         if self._http is None:
             raise RuntimeError("Use ApiFootballClient as an async context manager.")
         normalized_endpoint = endpoint.lstrip("/")
+        headers = self._headers()
         reservation = None
         # API-Football documents the status endpoint as quota-free.
         if normalized_endpoint.casefold() != "status":
             reservation = self.budget_ledger.reserve(normalized_endpoint)
             self.budget_ledger.mark_dispatched(reservation)
         response = await self._http.get(
-            f"/{normalized_endpoint}", params=params or {}, headers=self._headers()
+            f"/{normalized_endpoint}", params=params or {}, headers=headers
         )
         if response.status_code == 429:
             raise ApiFootballHttpError(429, "Rate limit reached; request was not retried.")
