@@ -1,7 +1,0 @@
-fastapi
-uvicorn
-requests
-supabase
-numpy
-scipy
-google-genai
