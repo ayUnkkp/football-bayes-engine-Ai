@@ -125,7 +125,7 @@ class RequestBudgetLedger:
         utc_day = instant.date().isoformat()
         reservation_id = str(uuid4())
 
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             daily = connection.execute(
                 """
@@ -178,7 +178,7 @@ class RequestBudgetLedger:
         self._transition(reservation.reservation_id, "reserved", "released")
 
     def _transition(self, reservation_id: str, expected: str, target: str) -> None:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             cursor = connection.execute(
                 """
                 UPDATE api_request_reservations
@@ -197,7 +197,7 @@ class RequestBudgetLedger:
         instant = self._utc_now(now)
         timestamp = instant.timestamp()
         utc_day = instant.date().isoformat()
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             daily = connection.execute(
                 """
                 SELECT COUNT(*) AS used
