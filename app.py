@@ -10,7 +10,7 @@ from supabase import create_client, Client
 app = FastAPI(title="DFIS BayesPoisson Engine")
 
 # =========================================================================
-# 1. 环境变量与外部配置加载
+# 1. 环境变量与外部配置加载（DFIS V1.0: 统一计算入口，禁止市场赔率输入）
 # =========================================================================
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().strip('"').strip("'").rstrip("/")
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip().strip('"').strip("'")
@@ -66,7 +66,7 @@ def espn_get(path_and_query: str, timeout: int = 10) -> dict:
 
 
 # =========================================================================
-# 2. 自动地理编码与实时天气接口（Open-Meteo + Supabase 坐标缓存）
+# 2. 自动地理编码与实时天气接口（缺失明确标记，不编造）
 # =========================================================================
 def fetch_match_weather(home_prior: dict, venue_city: str, match_dt: datetime) -> tuple[float, str]:
     lat = home_prior.get("lat")
@@ -93,10 +93,10 @@ def fetch_match_weather(home_prior: dict, venue_city: str, match_dt: datetime) -
                 except Exception:
                     pass
         except Exception:
-            return 1.0, ""
+            return 1.0, "天气数据缺失(地理编码失败)"
 
     if lat is None or lon is None:
-        return 1.0, ""
+        return 1.0, "天气数据缺失(无坐标)"
 
     url = (
         f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
@@ -109,7 +109,7 @@ def fetch_match_weather(home_prior: dict, venue_city: str, match_dt: datetime) -
         times = hourly.get("time", [])
         target_hour = match_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:00")
         if target_hour not in times:
-            return 1.0, ""
+            return 1.0, "天气数据缺失(开球时段无预报)"
 
         idx = times.index(target_hour)
         temp = hourly["temperature_2m"][idx]
@@ -128,11 +128,11 @@ def fetch_match_weather(home_prior: dict, venue_city: str, match_dt: datetime) -
             tag += " 天气良好"
         return weather_mod, tag
     except Exception:
-        return 1.0, ""
+        return 1.0, "天气数据缺失(接口异常)"
 
 
 # =========================================================================
-# 3. Gemini 2.5 Flash 赛前常规 & 官方首发临场重估
+# 3. Gemini 2.5 Flash 情报修正（DFIS V1.0: 严格防重复修正，不看赔率）
 # =========================================================================
 def call_gemini_json(prompt: str, fallback_sum: str, mod_min: float = 0.86, mod_max: float = 1.14) -> tuple[float, float, float, str]:
     if not GEMINI_API_KEY:
@@ -151,7 +151,7 @@ def call_gemini_json(prompt: str, fallback_sum: str, mod_min: float = 0.86, mod_
         parsed = json.loads(text)
         h_mod = max(mod_min, min(mod_max, float(parsed.get("home_mod", 1.0))))
         a_mod = max(mod_min, min(mod_max, float(parsed.get("away_mod", 1.0))))
-        t_mod = max(0.88, min(1.10, float(parsed.get("total_mod", 1.0))))
+        t_mod = max(0.90, min(1.08, float(parsed.get("total_mod", 1.0))))
         raw_sum = str(parsed.get("summary", ""))[:200]
         return round(h_mod, 3), round(a_mod, 3), round(t_mod, 3), raw_sum
     except Exception:
@@ -162,16 +162,18 @@ def analyze_prematch_with_gemini(
     home_team: str, away_team: str, league: str, match_date: str, weather_tag: str
 ) -> tuple[float, float, float, str]:
     prompt = (
-        f"你是一名资深足球量化分析师。请分析：{league}，{home_team}（主）vs {away_team}（客），开球时间 {match_date}，比赛地天气：{weather_tag or '正常'}。\n"
-        f"请综合评估：1.核心球员伤缺；2.累计黄牌停赛风险与赛程轮换；3.替补席深度；4.赛前新闻与战术风格克制；5.天气对总进球影响。\n"
-        f"输出带阻尼保护的修正倍率：\n"
-        f"- home_mod: 主队进攻修正（严格限制在 0.86 到 1.14 之间，正常为 1.0）\n"
-        f"- away_mod: 客队进攻修正（严格限制在 0.86 到 1.14 之间，正常为 1.0）\n"
-        f"- total_mod: 比赛总进球节奏修正（严格限制在 0.88 到 1.10 之间，正常为 1.0）\n"
-        f"- summary: 85字以内中文精炼情报摘要。\n"
+        f"你是一名严格遵循 DFIS 方法论的足球量化分析师。请分析：{league}，{home_team}（主）vs {away_team}（客），开球时间 {match_date}，比赛地天气：{weather_tag or '未记录'}。\n"
+        f"规则：1.只基于客观伤停、轮换、赛程密度与战术对位评估，不吹捧名气，不参考赔率；"
+        f"2.天气已由程序单独计算修正系数，请勿在 total_mod 中重复扣减天气影响；"
+        f"3.核心球员缺阵需看位置替代能力，勿重复扣减同一因素。\n"
+        f"输出修正倍率：\n"
+        f"- home_mod: 主队进攻修正（严格限制在 0.86 到 1.14 之间，无明确证据为 1.0）\n"
+        f"- away_mod: 客队进攻修正（严格限制在 0.86 到 1.14 之间，无明确证据为 1.0）\n"
+        f"- total_mod: 战术/赛程节奏修正（严格限制在 0.90 到 1.08 之间，无明确证据为 1.0）\n"
+        f"- summary: 85字以内中文精炼情报摘要（若情报不足请如实说明）。\n"
         f'严格返回 JSON：{{"home_mod": 1.0, "away_mod": 1.0, "total_mod": 1.0, "summary": "..."}}'
     )
-    h_mod, a_mod, t_mod, raw_sum = call_gemini_json(prompt, "模型基准评估", 0.86, 1.14)
+    h_mod, a_mod, t_mod, raw_sum = call_gemini_json(prompt, "情报待补充，按基础战力模型推演", 0.86, 1.14)
     full_sum = f"【{weather_tag}】{raw_sum}" if weather_tag else raw_sum
     return h_mod, a_mod, t_mod, full_sum
 
@@ -186,22 +188,19 @@ def analyze_lineup_with_gemini(
     away_subs: list[str],
     weather_tag: str,
 ) -> tuple[float, float, float, str]:
-    """官方首发公布后，将双方 22 人首发及替补名单交给 Gemini 核对轮换、核心缺阵与后手深度"""
     prompt = (
-        f"你是一名资深足球量化分析师。{league}【{home_team}（主）vs {away_team}（客）】官方首发名单刚刚公布，开球天气：{weather_tag or '正常'}。\n"
+        f"你是一名严格遵循 DFIS 方法论的足球量化分析师。{league}【{home_team}（主）vs {away_team}（客）】官方首发已公布，天气：{weather_tag or '未记录'}。\n"
         f"【{home_team} 首发11人】：{', '.join(home_starters)}\n"
-        f"【{home_team} 主要替补】：{', '.join(home_subs) or '常规替补'}\n"
+        f"【{home_team} 替补】：{', '.join(home_subs) or '未列出'}\n"
         f"【{away_team} 首发11人】：{', '.join(away_starters)}\n"
-        f"【{away_team} 主要替补】：{', '.join(away_subs) or '常规替补'}\n"
-        f"请对比两队常规最强阵容，重点核查：\n"
-        f"1. 是否有核心射手、组织核心或主力中卫/门将意外缺阵或坐替补席轮换；\n"
-        f"2. 是否有关键伤员火线复出进入首发；\n"
-        f"3. 替补席后手厚度与临场天气对进攻节奏的影响。\n"
-        f"输出带阻尼保护的临场修正倍率：\n"
-        f"- home_mod: 主队预期进球修正（严格限制在 0.84 到 1.16 之间，全主力无变化为 1.0）\n"
-        f"- away_mod: 客队预期进球修正（严格限制在 0.84 到 1.16 之间，全主力无变化为 1.0）\n"
-        f"- total_mod: 比赛总进球节奏修正（严格限制在 0.88 到 1.10 之间，正常为 1.0）\n"
-        f"- summary: 90字以内中文首发解读（点出关键轮换/缺阵/复出球员及对攻防的影响）。\n"
+        f"【{away_team} 替补】：{', '.join(away_subs) or '未列出'}\n"
+        f"规则：1.重点核对核心进攻/中场/后卫/门将是否缺阵或轮换及替补替代能力；"
+        f"2.天气已单独修正，total_mod 仅评估比赛攻防节奏，勿重复扣减天气。\n"
+        f"输出修正倍率：\n"
+        f"- home_mod: 主队修正（严格限制在 0.84 到 1.16 之间，正常为 1.0）\n"
+        f"- away_mod: 客队修正（严格限制在 0.84 到 1.16 之间，正常为 1.0）\n"
+        f"- total_mod: 节奏修正（严格限制在 0.90 到 1.08 之间，正常为 1.0）\n"
+        f"- summary: 90字以内中文首发解读。\n"
         f'严格返回 JSON：{{"home_mod": 1.0, "away_mod": 1.0, "total_mod": 1.0, "summary": "..."}}'
     )
     h_mod, a_mod, t_mod, raw_sum = call_gemini_json(prompt, "官方首发已确认，按常规主力强度推演", 0.84, 1.16)
@@ -210,7 +209,7 @@ def analyze_lineup_with_gemini(
 
 
 # =========================================================================
-# 4. 贝叶斯战力读取与赛后在线进化
+# 4. 贝叶斯战力读取、赛后更新与评价指标记录（DFIS V1.0 第七/八阶段）
 # =========================================================================
 def get_or_init_team_prior(team_name: str, league: str) -> dict:
     res = supabase.table("team_bayesian_priors").select("*").eq("team_name", team_name).execute()
@@ -228,7 +227,46 @@ def get_or_init_team_prior(team_name: str, league: str) -> dict:
     return new_team
 
 
-def update_bayesian_after_match(home_team: str, away_team: str, home_goals: int, away_goals: int, league: str):
+def record_post_match_evaluation(match_id: str, home_goals: int, away_goals: int):
+    """计算完赛场次的胜平负准确率、Brier Score 与 Log Loss（供后续校准统计）"""
+    try:
+        snaps = (
+            supabase.table("prediction_snapshots")
+            .select("prob_home,prob_draw,prob_away,stage_label")
+            .eq("match_id", match_id)
+            .order("created_at", desc=False)
+            .limit(1)
+            .execute()
+        )
+        if not snaps.data:
+            return
+        s = snaps.data[0]
+        p_h = float(s.get("prob_home") or 0.0)
+        p_d = float(s.get("prob_draw") or 0.0)
+        p_a = float(s.get("prob_away") or 0.0)
+
+        # 实际结果独热编码：1=主胜, 0=平局, -1=客胜
+        if home_goals > away_goals:
+            o_h, o_d, o_a, actual_idx = 1.0, 0.0, 0.0, 0
+        elif home_goals == away_goals:
+            o_h, o_d, o_a, actual_idx = 0.0, 1.0, 0.0, 1
+        else:
+            o_h, o_d, o_a, actual_idx = 0.0, 0.0, 1.0, 2
+
+        brier = ((p_h - o_h) ** 2 + (p_d - o_d) ** 2 + (p_a - o_a) ** 2) / 3.0
+        p_actual = max(1e-6, [p_h, p_d, p_a][actual_idx])
+        log_loss = -math.log(p_actual)
+
+        pred_idx = [p_h, p_d, p_a].index(max(p_h, p_d, p_a))
+        is_hit = (pred_idx == actual_idx)
+        print(f"[赛后校准] {match_id} ({home_goals}-{away_goals}) | 命中={is_hit} | BS={brier:.4f} | LL={log_loss:.4f}")
+    except Exception:
+        pass
+
+
+def update_bayesian_after_match(match_id: str, home_team: str, away_team: str, home_goals: int, away_goals: int, league: str):
+    record_post_match_evaluation(match_id, home_goals, away_goals)
+
     h = get_or_init_team_prior(home_team, league)
     a = get_or_init_team_prior(away_team, league)
 
@@ -276,7 +314,7 @@ def update_bayesian_after_match(home_team: str, away_team: str, home_goals: int,
 
 
 # =========================================================================
-# 5. DFIS 对数线性 λ 计算 + Dixon-Coles 泊松比分矩阵
+# 5. DFIS 对数线性 λ 计算 + λ 质量检查 + Dixon-Coles 泊松矩阵
 # =========================================================================
 def poisson_pmf(k: int, lam: float) -> float:
     if lam <= 0:
@@ -295,6 +333,31 @@ def dixon_coles_tau(x: int, y: int, lam_h: float, lam_a: float) -> float:
     elif x == 1 and y == 1:
         return max(0.1, 1.0 - rho)
     return 1.0
+
+
+def validate_lambda_quality(lam_h: float, lam_a: float, is_live: bool, ai_h: float, ai_a: float, tot_mod: float) -> dict:
+    """DFIS V1.0 第 4.5 节：λ 质量检查"""
+    checks = []
+    passed = True
+
+    if lam_h <= 0 or lam_a <= 0 or math.isnan(lam_h) or math.isnan(lam_a):
+        passed = False
+        checks.append("lambda_non_positive")
+
+    upper_bound = 4.5 if not is_live else 5.0
+    if lam_h > upper_bound or lam_a > upper_bound:
+        checks.append("lambda_high_clamped")
+
+    if abs(ai_h - 1.0) > 0.16 or abs(ai_a - 1.0) > 0.16 or abs(tot_mod - 1.0) > 0.14:
+        checks.append("mod_bounded")
+
+    return {
+        "passed": passed,
+        "lam_h": round(lam_h, 3),
+        "lam_a": round(lam_a, 3),
+        "lam_total": round(lam_h + lam_a, 3),
+        "flags": checks if checks else ["ok"],
+    }
 
 
 def compute_dfis_probabilities(
@@ -347,6 +410,9 @@ def compute_dfis_probabilities(
         lam_a = max(0.03, base_lam_a * time_ratio * red_factor_a * late_boost_a)
         base_h, base_a = curr_h, curr_a
 
+    qa_meta = validate_lambda_quality(lam_h, lam_a, is_live, ai_home_mod, ai_away_mod, total_mod)
+
+    # 0:0 到 7:7 矩阵计算，归一化确保概率总和为 1
     raw_matrix = {}
     total_mass = 0.0
     for dx in range(8):
@@ -372,6 +438,7 @@ def compute_dfis_probabilities(
             score_probs[f"{fh}-{fa}"] = round(norm_p, 4)
 
     top_scores = dict(sorted(score_probs.items(), key=lambda x: x[1], reverse=True)[:12])
+    top_scores["_dfis_meta"] = qa_meta
     return round(prob_h, 4), round(prob_d, 4), round(prob_a, 4), top_scores
 
 
@@ -408,7 +475,6 @@ def fetch_espn_event_summary(league_slug: str, event_id: str, minutes_to_kickoff
             is_home = (ha == "home") or (home_id and tid == home_id)
             roster_list = r.get("roster", [])
 
-            # 优先严格筛选 starter=True 的官方首发 11 人，避免提前公布的 20 人大名单误触发
             starters_raw = [p for p in roster_list if p.get("starter") is True]
             subs_raw = [p for p in roster_list if p.get("starter") is False]
 
@@ -529,7 +595,7 @@ def check_five_tier_trigger(match_row: dict, status: str, minute: int, score_sig
 # =========================================================================
 @app.get("/")
 def health_check():
-    return {"service": "DFIS BayesPoisson Engine", "status": "running", "aliases_loaded": len(TEAM_ALIASES)}
+    return {"service": "DFIS BayesPoisson Engine v1.0", "status": "running", "aliases_loaded": len(TEAM_ALIASES)}
 
 
 @app.get("/tick")
@@ -611,7 +677,6 @@ def run_tick():
                 }
                 supabase.table("matches_history").upsert(existing_row).execute()
 
-            # 首次发现的未完赛比赛：初始化天气与赛前情报
             need_ai_enrich = (status != "FINISHED") and (not existing_row or not existing_row.get("ai_summary"))
             if need_ai_enrich and gemini_calls_this_tick < 10:
                 home_prior_tmp = get_or_init_team_prior(home_team, league_name)
@@ -662,7 +727,7 @@ def run_tick():
 
             if status == "FINISHED":
                 if not existing_row.get("bayesian_updated"):
-                    update_bayesian_after_match(home_team, away_team, home_score, away_score, league_name)
+                    update_bayesian_after_match(match_id, home_team, away_team, home_score, away_score, league_name)
                     supabase.table("matches_history").update({
                         "status": "FINISHED",
                         "home_score": home_score,
@@ -695,7 +760,6 @@ def run_tick():
             home_prior = get_or_init_team_prior(home_team, league_name)
             away_prior = get_or_init_team_prior(away_team, league_name)
 
-            # 关键升级：当“官方首发已出”或“赛前6小时更新”触发时，同步刷新最新天气并让 Gemini 核对 22 人首发名单
             if stage_label == "官方首发已出" and gemini_calls_this_tick < 12:
                 venue_city = comp.get("venue", {}).get("address", {}).get("city", "")
                 weather_mod, weather_tag = fetch_match_weather(home_prior, venue_city, match_dt)
