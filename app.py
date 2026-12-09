@@ -51,7 +51,7 @@ def normalize_team_name(raw_name: str) -> str:
 
 
 def espn_get(path_and_query: str, timeout: int = 10) -> dict:
-    """不伪装浏览器 User-Agent（避免触发 Akamai 403），并支持 site.web.api.espn.com 自动切换"""
+    """不伪装浏览器 User-Agent（避免触发 Akamai 403），并支持备用域名切换"""
     last_resp = None
     for host in ("https://site.api.espn.com", "https://site.web.api.espn.com"):
         resp = requests.get(f"{host}{path_and_query}", timeout=timeout)
@@ -132,14 +132,35 @@ def fetch_match_weather(home_prior: dict, venue_city: str, match_dt: datetime) -
 
 
 # =========================================================================
-# 3. Gemini 2.5 Flash 全维度情报评估
+# 3. Gemini 2.5 Flash 赛前常规 & 官方首发临场重估
 # =========================================================================
+def call_gemini_json(prompt: str, fallback_sum: str, mod_min: float = 0.86, mod_max: float = 1.14) -> tuple[float, float, float, str]:
+    if not GEMINI_API_KEY:
+        return 1.0, 1.0, 1.0, fallback_sum
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
+    }
+
+    try:
+        resp = requests.post(url, json=payload, timeout=14)
+        resp.raise_for_status()
+        text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+        parsed = json.loads(text)
+        h_mod = max(mod_min, min(mod_max, float(parsed.get("home_mod", 1.0))))
+        a_mod = max(mod_min, min(mod_max, float(parsed.get("away_mod", 1.0))))
+        t_mod = max(0.88, min(1.10, float(parsed.get("total_mod", 1.0))))
+        raw_sum = str(parsed.get("summary", ""))[:200]
+        return round(h_mod, 3), round(a_mod, 3), round(t_mod, 3), raw_sum
+    except Exception:
+        return 1.0, 1.0, 1.0, fallback_sum
+
+
 def analyze_prematch_with_gemini(
     home_team: str, away_team: str, league: str, match_date: str, weather_tag: str
 ) -> tuple[float, float, float, str]:
-    if not GEMINI_API_KEY:
-        return 1.0, 1.0, 1.0, f"【{weather_tag}】模型基准评估" if weather_tag else "模型基准评估"
-
     prompt = (
         f"你是一名资深足球量化分析师。请分析：{league}，{home_team}（主）vs {away_team}（客），开球时间 {match_date}，比赛地天气：{weather_tag or '正常'}。\n"
         f"请综合评估：1.核心球员伤缺；2.累计黄牌停赛风险与赛程轮换；3.替补席深度；4.赛前新闻与战术风格克制；5.天气对总进球影响。\n"
@@ -150,26 +171,42 @@ def analyze_prematch_with_gemini(
         f"- summary: 85字以内中文精炼情报摘要。\n"
         f'严格返回 JSON：{{"home_mod": 1.0, "away_mod": 1.0, "total_mod": 1.0, "summary": "..."}}'
     )
+    h_mod, a_mod, t_mod, raw_sum = call_gemini_json(prompt, "模型基准评估", 0.86, 1.14)
+    full_sum = f"【{weather_tag}】{raw_sum}" if weather_tag else raw_sum
+    return h_mod, a_mod, t_mod, full_sum
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
-    }
 
-    try:
-        resp = requests.post(url, json=payload, timeout=12)
-        resp.raise_for_status()
-        text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-        parsed = json.loads(text)
-        h_mod = max(0.86, min(1.14, float(parsed.get("home_mod", 1.0))))
-        a_mod = max(0.86, min(1.14, float(parsed.get("away_mod", 1.0))))
-        t_mod = max(0.88, min(1.10, float(parsed.get("total_mod", 1.0))))
-        raw_sum = str(parsed.get("summary", ""))[:200]
-        full_sum = f"【{weather_tag}】{raw_sum}" if weather_tag else raw_sum
-        return round(h_mod, 3), round(a_mod, 3), round(t_mod, 3), full_sum
-    except Exception:
-        return 1.0, 1.0, 1.0, f"【{weather_tag}】模型基准评估" if weather_tag else "模型基准评估"
+def analyze_lineup_with_gemini(
+    home_team: str,
+    away_team: str,
+    league: str,
+    home_starters: list[str],
+    away_starters: list[str],
+    home_subs: list[str],
+    away_subs: list[str],
+    weather_tag: str,
+) -> tuple[float, float, float, str]:
+    """官方首发公布后，将双方 22 人首发及替补名单交给 Gemini 核对轮换、核心缺阵与后手深度"""
+    prompt = (
+        f"你是一名资深足球量化分析师。{league}【{home_team}（主）vs {away_team}（客）】官方首发名单刚刚公布，开球天气：{weather_tag or '正常'}。\n"
+        f"【{home_team} 首发11人】：{', '.join(home_starters)}\n"
+        f"【{home_team} 主要替补】：{', '.join(home_subs) or '常规替补'}\n"
+        f"【{away_team} 首发11人】：{', '.join(away_starters)}\n"
+        f"【{away_team} 主要替补】：{', '.join(away_subs) or '常规替补'}\n"
+        f"请对比两队常规最强阵容，重点核查：\n"
+        f"1. 是否有核心射手、组织核心或主力中卫/门将意外缺阵或坐替补席轮换；\n"
+        f"2. 是否有关键伤员火线复出进入首发；\n"
+        f"3. 替补席后手厚度与临场天气对进攻节奏的影响。\n"
+        f"输出带阻尼保护的临场修正倍率：\n"
+        f"- home_mod: 主队预期进球修正（严格限制在 0.84 到 1.16 之间，全主力无变化为 1.0）\n"
+        f"- away_mod: 客队预期进球修正（严格限制在 0.84 到 1.16 之间，全主力无变化为 1.0）\n"
+        f"- total_mod: 比赛总进球节奏修正（严格限制在 0.88 到 1.10 之间，正常为 1.0）\n"
+        f"- summary: 90字以内中文首发解读（点出关键轮换/缺阵/复出球员及对攻防的影响）。\n"
+        f'严格返回 JSON：{{"home_mod": 1.0, "away_mod": 1.0, "total_mod": 1.0, "summary": "..."}}'
+    )
+    h_mod, a_mod, t_mod, raw_sum = call_gemini_json(prompt, "官方首发已确认，按常规主力强度推演", 0.84, 1.16)
+    prefix = f"首发确认·{weather_tag}" if weather_tag else "首发确认"
+    return h_mod, a_mod, t_mod, f"【{prefix}】{raw_sum}"
 
 
 # =========================================================================
@@ -339,7 +376,7 @@ def compute_dfis_probabilities(
 
 
 # =========================================================================
-# 6. ESPN 实时事件提取与五级节流控制
+# 6. ESPN 实时事件与官方 11 人首发名单提取
 # =========================================================================
 def parse_match_minute(display_clock: str, period: int) -> int:
     if not display_clock:
@@ -350,16 +387,9 @@ def parse_match_minute(display_clock: str, period: int) -> int:
     return nums[0] + (nums[1] if len(nums) > 1 else 0)
 
 
-def fetch_espn_event_summary(league_slug: str, event_id: str) -> dict:
+def fetch_espn_event_summary(league_slug: str, event_id: str, minutes_to_kickoff: float = 0.0) -> dict:
     try:
         data = espn_get(f"/apis/site/v2/sports/soccer/{league_slug}/summary?event={event_id}", timeout=8)
-
-        rosters = data.get("rosters", [])
-        lineup_ready = (
-            len(rosters) >= 2
-            and len(rosters[0].get("roster", [])) >= 11
-            and len(rosters[1].get("roster", [])) >= 11
-        )
 
         comp = data.get("header", {}).get("competitions", [{}])[0]
         home_id, away_id = "", ""
@@ -368,6 +398,42 @@ def fetch_espn_event_summary(league_slug: str, event_id: str) -> dict:
                 home_id = str(c.get("id", ""))
             elif c.get("homeAway") == "away":
                 away_id = str(c.get("id", ""))
+
+        home_starters, away_starters = [], []
+        home_subs, away_subs = [], []
+
+        for r in data.get("rosters", []):
+            ha = r.get("homeAway", "")
+            tid = str(r.get("team", {}).get("id", ""))
+            is_home = (ha == "home") or (home_id and tid == home_id)
+            roster_list = r.get("roster", [])
+
+            # 优先严格筛选 starter=True 的官方首发 11 人，避免提前公布的 20 人大名单误触发
+            starters_raw = [p for p in roster_list if p.get("starter") is True]
+            subs_raw = [p for p in roster_list if p.get("starter") is False]
+
+            if len(starters_raw) < 11 and len(roster_list) >= 11 and minutes_to_kickoff <= 75:
+                starters_raw = roster_list[:11]
+                subs_raw = roster_list[11:]
+
+            def fmt_players(plist: list, limit: int) -> list[str]:
+                out = []
+                for p in plist[:limit]:
+                    athlete = p.get("athlete", {})
+                    name = athlete.get("displayName") or athlete.get("shortName") or ""
+                    pos = p.get("position", {}).get("abbreviation", "")
+                    if name:
+                        out.append(f"{name}({pos})" if pos else name)
+                return out
+
+            if is_home:
+                home_starters = fmt_players(starters_raw, 11)
+                home_subs = fmt_players(subs_raw, 7)
+            else:
+                away_starters = fmt_players(starters_raw, 11)
+                away_subs = fmt_players(subs_raw, 7)
+
+        lineup_ready = len(home_starters) >= 11 and len(away_starters) >= 11
 
         key_events = []
         red_h, red_a = 0, 0
@@ -385,12 +451,25 @@ def fetch_espn_event_summary(league_slug: str, event_id: str) -> dict:
 
         return {
             "lineup_ready": lineup_ready,
+            "home_starters": home_starters,
+            "away_starters": away_starters,
+            "home_subs": home_subs,
+            "away_subs": away_subs,
             "red_home": red_h,
             "red_away": red_a,
             "events_sig": ",".join(sorted(key_events)),
         }
     except Exception:
-        return {"lineup_ready": False, "red_home": 0, "red_away": 0, "events_sig": ""}
+        return {
+            "lineup_ready": False,
+            "home_starters": [],
+            "away_starters": [],
+            "home_subs": [],
+            "away_subs": [],
+            "red_home": 0,
+            "red_away": 0,
+            "events_sig": "",
+        }
 
 
 def check_five_tier_trigger(match_row: dict, status: str, minute: int, score_sig: str, espn_state: dict) -> tuple[bool, str, dict]:
@@ -532,6 +611,7 @@ def run_tick():
                 }
                 supabase.table("matches_history").upsert(existing_row).execute()
 
+            # 首次发现的未完赛比赛：初始化天气与赛前情报
             need_ai_enrich = (status != "FINISHED") and (not existing_row or not existing_row.get("ai_summary"))
             if need_ai_enrich and gemini_calls_this_tick < 10:
                 home_prior_tmp = get_or_init_team_prior(home_team, league_name)
@@ -593,8 +673,8 @@ def run_tick():
                 continue
 
             minutes_to_kickoff = (match_dt - now).total_seconds() / 60.0
-            need_summary = (status == "IN_PLAY") or (-15 <= minutes_to_kickoff <= 100 and not existing_row.get("lineup_confirmed"))
-            espn_state = fetch_espn_event_summary(slug, event_id) if need_summary else {}
+            need_summary = (status == "IN_PLAY") or (-15 <= minutes_to_kickoff <= 105 and not existing_row.get("lineup_confirmed"))
+            espn_state = fetch_espn_event_summary(slug, event_id, minutes_to_kickoff) if need_summary else {}
 
             score_sig = f"{home_score}-{away_score}"
             should_run, stage_label, state_updates = check_five_tier_trigger(
@@ -614,6 +694,52 @@ def run_tick():
 
             home_prior = get_or_init_team_prior(home_team, league_name)
             away_prior = get_or_init_team_prior(away_team, league_name)
+
+            # 关键升级：当“官方首发已出”或“赛前6小时更新”触发时，同步刷新最新天气并让 Gemini 核对 22 人首发名单
+            if stage_label == "官方首发已出" and gemini_calls_this_tick < 12:
+                venue_city = comp.get("venue", {}).get("address", {}).get("city", "")
+                weather_mod, weather_tag = fetch_match_weather(home_prior, venue_city, match_dt)
+                ai_h, ai_a, ai_tot, ai_sum = analyze_lineup_with_gemini(
+                    home_team=home_team,
+                    away_team=away_team,
+                    league=league_name,
+                    home_starters=espn_state.get("home_starters", []),
+                    away_starters=espn_state.get("away_starters", []),
+                    home_subs=espn_state.get("home_subs", []),
+                    away_subs=espn_state.get("away_subs", []),
+                    weather_tag=weather_tag,
+                )
+                gemini_calls_this_tick += 1
+                combined_total_mod = round(weather_mod * ai_tot, 3)
+
+                existing_row["ai_home_mod"] = ai_h
+                existing_row["ai_away_mod"] = ai_a
+                existing_row["total_goals_mod"] = combined_total_mod
+                existing_row["ai_summary"] = ai_sum
+
+                base_update["ai_home_mod"] = ai_h
+                base_update["ai_away_mod"] = ai_a
+                base_update["total_goals_mod"] = combined_total_mod
+                base_update["ai_summary"] = ai_sum
+
+            elif stage_label == "赛前6小时更新" and gemini_calls_this_tick < 12:
+                venue_city = comp.get("venue", {}).get("address", {}).get("city", "")
+                weather_mod, weather_tag = fetch_match_weather(home_prior, venue_city, match_dt)
+                ai_h, ai_a, ai_tot, ai_sum = analyze_prematch_with_gemini(
+                    home_team, away_team, league_name, match_date_str, weather_tag
+                )
+                gemini_calls_this_tick += 1
+                combined_total_mod = round(weather_mod * ai_tot, 3)
+
+                existing_row["ai_home_mod"] = ai_h
+                existing_row["ai_away_mod"] = ai_a
+                existing_row["total_goals_mod"] = combined_total_mod
+                existing_row["ai_summary"] = ai_sum
+
+                base_update["ai_home_mod"] = ai_h
+                base_update["ai_away_mod"] = ai_a
+                base_update["total_goals_mod"] = combined_total_mod
+                base_update["ai_summary"] = ai_sum
 
             prob_h, prob_d, prob_a, top_scores = compute_dfis_probabilities(
                 home_prior=home_prior,
