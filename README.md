@@ -214,6 +214,17 @@ Run tests:
 pytest
 ```
 
+## Public read-only API
+
+The FastAPI service exposes anonymous read-only endpoints. Browsers never receive the API-Football key and public requests never trigger provider calls.
+
+- `GET /health` — service health.
+- `GET /api/fixtures` — canonical fixtures, optionally filtered with timezone-aware `from_date`, `to_date`, `status`, and bounded `limit` parameters.
+- `GET /api/matches/{match_id}/prediction` — latest persisted prediction snapshot.
+- `GET /api/teams/{team_id}/strength` — latest persisted dynamic team-strength state.
+
+Apply `supabase/migrations/0002_public_read_models.sql` before using prediction and team-strength endpoints. These endpoints return 404 until a prediction/model pipeline has persisted a result. The new tables use the `dfis_` prefix to avoid colliding with any legacy tables. Only the trusted backend service role can write; public users can read.
+
 ## Planned architecture
 
 - `app/api`: HTTP interface
