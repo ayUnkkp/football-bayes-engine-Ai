@@ -2,20 +2,25 @@
 
 **Dynamic Football Intelligence System**
 
-A clean rebuild of the football prediction platform. The system's sole prediction objective is to estimate the probabilities of **home win, draw, and away win** as accurately as possible.
+A clean rebuild of a football prediction platform. Its primary objective is to estimate **home win, draw, and away win** probabilities as accurately as possible.
 
-## Design principles
+## Prediction principles
 
-- Match evidence, not betting odds, drives every prediction. Odds are prohibited as model inputs.
+- Football evidence is the primary signal: team strength, attack/defence, home advantage, recent form, lineups, schedule, and match statistics.
+- Betting odds are permitted only as a **secondary reference**, never as the dominant prediction signal.
+- Keep two probability tracks: model-only probabilities and odds-informed probabilities. Never overwrite the model-only forecast.
+- Convert odds to implied probabilities with margin removal before comparison.
+- Odds influence must be configurable, capped, logged, and testable. The market reference must never silently override the football model.
+- Measure whether odds-informed forecasts actually improve out-of-sample results; disable the adjustment if they do not.
 - Separate data acquisition, domain logic, probability models, API services, and evaluation.
-- Keep model calculations deterministic and independently testable.
+- Keep calculations deterministic and independently testable.
 - Preserve uncertainty; do not treat default priors as learned team strength.
 - Evaluate with time-ordered walk-forward backtests and proper scoring rules.
 - Never update team strength twice for the same completed match.
 
 ## Initial status
 
-This repository is being rebuilt from a new application foundation. Existing production files and database records are not used by this new application.
+This repository is being rebuilt from a new application foundation. Legacy application code is not part of the new architecture. Legacy database records are not automatically imported or modified.
 
 ## Development
 
@@ -47,5 +52,13 @@ pytest
 - `app/engines`: pre-match, live, and post-match orchestration
 - `app/evaluation`: walk-forward backtesting, metrics, calibration
 - `tests`: unit and integration tests
+
+## Prediction pipeline
+
+1. Build a model-only forecast from football data.
+2. Independently calculate a de-vigged market-implied reference when odds are available.
+3. Produce an optional odds-informed forecast using a bounded adjustment.
+4. Store and expose both forecasts, their inputs, and the size of the adjustment.
+5. Compare both tracks in walk-forward evaluation using log loss, Brier score, accuracy, and calibration.
 
 No database migrations or external API integrations are run by the initial scaffold.
