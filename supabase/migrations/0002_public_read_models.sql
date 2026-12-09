@@ -1,5 +1,5 @@
 -- Public read models. Writes are reserved for the trusted backend service role.
-create table if not exists public.prediction_snapshots (
+create table if not exists public.dfis_prediction_snapshots (
     id bigint generated always as identity primary key,
     match_id uuid not null references public.matches(match_id) on delete cascade,
     stage_label text not null default 'PRE_MATCH',
@@ -16,10 +16,10 @@ create table if not exists public.prediction_snapshots (
         check (abs(prob_home + prob_draw + prob_away - 1.0) < 0.000001)
 );
 
-create index if not exists prediction_snapshots_match_created_idx
-    on public.prediction_snapshots (match_id, created_at desc);
+create index if not exists dfis_prediction_snapshots_match_created_idx
+    on public.dfis_prediction_snapshots (match_id, created_at desc);
 
-create table if not exists public.team_strength_states (
+create table if not exists public.dfis_team_strength_states (
     id bigint generated always as identity primary key,
     team_id uuid not null references public.teams(team_id) on delete cascade,
     attack_rating double precision not null,
@@ -31,19 +31,19 @@ create table if not exists public.team_strength_states (
     updated_at timestamptz not null default now()
 );
 
-create index if not exists team_strength_states_team_updated_idx
-    on public.team_strength_states (team_id, updated_at desc);
+create index if not exists dfis_team_strength_states_team_updated_idx
+    on public.dfis_team_strength_states (team_id, updated_at desc);
 
-alter table public.prediction_snapshots enable row level security;
-alter table public.team_strength_states enable row level security;
+alter table public.dfis_prediction_snapshots enable row level security;
+alter table public.dfis_team_strength_states enable row level security;
 
-drop policy if exists "public can read prediction snapshots" on public.prediction_snapshots;
-create policy "public can read prediction snapshots"
-    on public.prediction_snapshots for select to anon, authenticated using (true);
+drop policy if exists "public can read DFIS prediction snapshots" on public.dfis_prediction_snapshots;
+create policy "public can read DFIS prediction snapshots"
+    on public.dfis_prediction_snapshots for select to anon, authenticated using (true);
 
-drop policy if exists "public can read team strength states" on public.team_strength_states;
-create policy "public can read team strength states"
-    on public.team_strength_states for select to anon, authenticated using (true);
+drop policy if exists "public can read DFIS team strength states" on public.dfis_team_strength_states;
+create policy "public can read DFIS team strength states"
+    on public.dfis_team_strength_states for select to anon, authenticated using (true);
 
 -- No anon/authenticated insert, update, or delete policies are created.
 -- Trusted server-side service-role writes bypass RLS.
