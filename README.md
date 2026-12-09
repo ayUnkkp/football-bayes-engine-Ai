@@ -35,6 +35,25 @@ DFIS_API_DAILY_REQUEST_BUDGET=100
 
 The `.env` file is excluded by `.gitignore`. The tracked `.env.example` contains an empty slot and safe defaults only.
 
+
+## Shared API request budget
+
+All API-Football clients use the same local SQLite ledger at
+`data/dfis_request_budget.sqlite3` by default. Reservations are atomic across
+concurrent workers, charged against a UTC calendar day, and retained after
+dispatch even when the network request fails. A reservation can be released
+only before dispatch. The database is local runtime state and is excluded from Git.
+
+- `DFIS_API_DAILY_REQUEST_BUDGET`: global daily cap (default: 100).
+- `DFIS_API_MINUTE_REQUEST_LIMIT`: optional per-minute cap; leave blank until
+  the account's actual provider limit is known.
+- `DFIS_API_BUDGET_DB_PATH`: persistent ledger path.
+
+The provider's `status` endpoint is excluded from the request budget because it
+is documented as quota-free. Provider response headers are still captured for
+monitoring. A request is charged immediately before dispatch; failed or
+rate-limited dispatched requests are not refunded.
+
 ## Development
 
 Requires Python 3.11 or newer.
