@@ -3,7 +3,9 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from app.data.scheduling.update_policy import (
-    daily_refresh_batch,\n    fixtures_due_for_lineup_batch,\n    is_major_match_event,
+    daily_refresh_batch,
+    fixtures_due_for_lineup_batch,
+    is_major_match_event,
     live_poll_interval_seconds,
     major_event_fingerprint,
     pre_match_refreshes_due,
