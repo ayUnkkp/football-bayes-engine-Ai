@@ -27,7 +27,7 @@ def test_six_hour_refresh_runs_as_one_coordinated_batch():
     )
 
 
-def test_lineups_are_collected_together_50_minutes_before_kickoff():
+def test_lineup_refresh_batch_includes_uncompleted_fixtures_within_50_minutes():
     now = datetime(2026, 12, 9, 18, 10, tzinfo=timezone.utc)
     kickoffs = {
         101: now + timedelta(minutes=45),
@@ -37,7 +37,7 @@ def test_lineups_are_collected_together_50_minutes_before_kickoff():
     }
     assert fixtures_due_for_lineup_batch(
         now=now, kickoffs=kickoffs, completed_fixture_ids={101}
-    ) == (102,)
+    ) == (102, 104)
 
 
 def test_schedule_window_rolls_forward_with_local_calendar_day():
