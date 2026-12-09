@@ -18,6 +18,7 @@ CANCELLED_STATUSES = {"CANC", "ABD", "AWD", "WO"}
 @dataclass(frozen=True, slots=True)
 class NormalizedFixture:
     provider_match_id: str
+    league_id: int
     competition_name: str
     competition_country: str | None
     season: str
@@ -44,6 +45,7 @@ def normalize_api_football_fixture(payload: Mapping[str, Any]) -> NormalizedFixt
 
     provider_id = fixture.get("id")
     kickoff_raw = fixture.get("date")
+    league_id = league.get("id")
     league_name = league.get("name")
     season = league.get("season")
     home_name = home.get("name")
@@ -54,6 +56,8 @@ def normalize_api_football_fixture(payload: Mapping[str, Any]) -> NormalizedFixt
         raise ValueError("fixture.id is required")
     if not isinstance(kickoff_raw, str):
         raise ValueError("fixture.date must be an ISO-8601 string")
+    if isinstance(league_id, bool) or not isinstance(league_id, int) or league_id <= 0:
+        raise ValueError("league.id must be a positive integer")
     if not isinstance(league_name, str) or not league_name.strip():
         raise ValueError("league.name is required")
     if season is None:
@@ -90,6 +94,7 @@ def normalize_api_football_fixture(payload: Mapping[str, Any]) -> NormalizedFixt
 
     return NormalizedFixture(
         provider_match_id=str(provider_id),
+        league_id=league_id,
         competition_name=league_name.strip(),
         competition_country=_optional_text(league.get("country")),
         season=str(season),
