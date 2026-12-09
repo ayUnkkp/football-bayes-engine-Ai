@@ -94,6 +94,7 @@ def provider_fixture():
             "status": {"short": "NS"},
         },
         "league": {
+            "id": 135,
             "name": "Serie A",
             "country": "Italy",
             "season": 2026,
