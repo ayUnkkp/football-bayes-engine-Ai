@@ -18,11 +18,6 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip().strip('"').strip("
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
-BROWSER_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-    "Accept": "application/json",
-}
-
 LEAGUES = {
     "uefa.champions": "Champions League",
     "eng.1": "Premier League",
@@ -55,6 +50,21 @@ def normalize_team_name(raw_name: str) -> str:
     return TEAM_ALIASES.get(raw_name, raw_name)
 
 
+def espn_get(path_and_query: str, timeout: int = 10) -> dict:
+    """不伪装浏览器 User-Agent（避免触发 Akamai 403），并支持 site.web.api.espn.com 自动切换"""
+    last_resp = None
+    for host in ("https://site.api.espn.com", "https://site.web.api.espn.com"):
+        resp = requests.get(f"{host}{path_and_query}", timeout=timeout)
+        last_resp = resp
+        if resp.status_code in (403, 429):
+            continue
+        resp.raise_for_status()
+        return resp.json()
+    if last_resp is not None:
+        last_resp.raise_for_status()
+    return {}
+
+
 # =========================================================================
 # 2. 自动地理编码与实时天气接口（Open-Meteo + Supabase 坐标缓存）
 # =========================================================================
@@ -62,7 +72,6 @@ def fetch_match_weather(home_prior: dict, venue_city: str, match_dt: datetime) -
     lat = home_prior.get("lat")
     lon = home_prior.get("lon")
 
-    # 首次遇到该主场时，按比赛城市自动查询经纬度并持久化到 Supabase
     if (lat is None or lon is None) and venue_city:
         try:
             geo_resp = requests.get(
@@ -342,11 +351,8 @@ def parse_match_minute(display_clock: str, period: int) -> int:
 
 
 def fetch_espn_event_summary(league_slug: str, event_id: str) -> dict:
-    url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{league_slug}/summary?event={event_id}"
     try:
-        resp = requests.get(url, headers=BROWSER_HEADERS, timeout=8)
-        resp.raise_for_status()
-        data = resp.json()
+        data = espn_get(f"/apis/site/v2/sports/soccer/{league_slug}/summary?event={event_id}", timeout=8)
 
         rosters = data.get("rosters", [])
         lineup_ready = (
@@ -465,11 +471,9 @@ def run_tick():
     for slug, league_name in LEAGUES.items():
         events = []
         for ym in sorted(months_to_fetch):
-            sb_url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/scoreboard?dates={ym}&limit=200"
             try:
-                resp = requests.get(sb_url, headers=BROWSER_HEADERS, timeout=10)
-                resp.raise_for_status()
-                events.extend(resp.json().get("events", []))
+                sb_data = espn_get(f"/apis/site/v2/sports/soccer/{slug}/scoreboard?dates={ym}&limit=200", timeout=10)
+                events.extend(sb_data.get("events", []))
             except Exception as e:
                 errors.append(f"{slug}({ym}): {str(e)[:80]}")
 
