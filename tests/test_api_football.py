@@ -105,3 +105,30 @@ async def test_non_success_http_status_raises_typed_error():
                 await api.status()
 
     assert error.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_api_client_enforces_injected_global_budget(tmp_path):
+    from app.data.budget import DailyBudgetExceeded, RequestBudgetLedger
+
+    calls = 0
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={"results": 0, "response": []})
+
+    ledger = RequestBudgetLedger(tmp_path / "budget.sqlite3", daily_limit=1)
+    async with httpx.AsyncClient(
+        base_url="https://v3.football.api-sports.io",
+        transport=httpx.MockTransport(handler),
+    ) as http:
+        async with ApiFootballClient(
+            settings(), http_client=http, budget_ledger=ledger
+        ) as api:
+            await api.fixtures_for_date("2026-12-09")
+            with pytest.raises(DailyBudgetExceeded):
+                await api.live_fixtures()
+
+    assert calls == 1
+    assert ledger.snapshot().daily_used == 1
