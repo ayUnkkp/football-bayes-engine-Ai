@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 
 from app.core.config import Settings, get_settings
+from app.data.budget import RequestBudgetLedger
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,8 +61,14 @@ class ApiFootballClient:
         settings: Settings | None = None,
         *,
         http_client: httpx.AsyncClient | None = None,
+        budget_ledger: RequestBudgetLedger | None = None,
     ) -> None:
         self.settings = settings or get_settings()
+        self.budget_ledger = budget_ledger or RequestBudgetLedger(
+            self.settings.api_budget_db_path,
+            daily_limit=self.settings.api_daily_request_budget,
+            minute_limit=self.settings.api_minute_request_limit,
+        )
         self._http = http_client
         self._owns_http = http_client is None
 
@@ -92,8 +99,14 @@ class ApiFootballClient:
     ) -> ApiFootballResponse:
         if self._http is None:
             raise RuntimeError("Use ApiFootballClient as an async context manager.")
+        normalized_endpoint = endpoint.lstrip("/")
+        reservation = None
+        # API-Football documents the status endpoint as quota-free.
+        if normalized_endpoint.casefold() != "status":
+            reservation = self.budget_ledger.reserve(normalized_endpoint)
+            self.budget_ledger.mark_dispatched(reservation)
         response = await self._http.get(
-            f"/{endpoint.lstrip('/')}", params=params or {}, headers=self._headers()
+            f"/{normalized_endpoint}", params=params or {}, headers=self._headers()
         )
         if response.status_code == 429:
             raise ApiFootballHttpError(429, "Rate limit reached; request was not retried.")
