@@ -3,43 +3,54 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>AI 贝叶斯泊松足球预测终端</title>
+  <title>DFIS · 贝叶斯泊松量化预测终端</title>
   <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <style>
     body {
-      background-color: #0b0f19;
+      background-color: #090d16;
       color: #e2e8f0;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
     }
-    /* 自定义滚动条 */
+    .font-mono {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
     ::-webkit-scrollbar { width: 6px; height: 6px; }
     ::-webkit-scrollbar-track { background: #0f172a; }
     ::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
     .matrix-cell {
-      transition: transform 0.15s ease, box-shadow 0.15s ease;
+      transition: transform 0.12s ease, box-shadow 0.12s ease;
     }
     .matrix-cell:hover {
-      transform: scale(1.06);
+      transform: scale(1.07);
       z-index: 10;
       box-shadow: 0 0 0 2px #38bdf8;
+    }
+    .hud-glass {
+      background: rgba(11, 17, 32, 0.94);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
     }
   </style>
 </head>
 <body class="min-h-screen flex flex-col">
 
   <!-- 顶部导航栏 -->
-  <header class="sticky top-0 z-30 bg-slate-900/90 backdrop-blur border-b border-slate-800 px-4 py-3">
+  <header class="sticky top-0 z-30 bg-slate-950/90 backdrop-blur border-b border-slate-800/90 px-4 py-3">
     <div class="max-w-7xl mx-auto flex items-center justify-between gap-2">
       <div class="flex items-center gap-2.5">
         <div class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></div>
         <h1 class="text-base sm:text-lg font-bold tracking-tight text-white">
-          BayesPoisson <span class="text-sky-400 font-normal text-xs sm:text-sm ml-1">AI 赛果概率终端</span>
+          DFIS · BayesPoisson <span class="text-sky-400 font-mono font-normal text-xs ml-1.5">GLM-DixonColes v2</span>
         </h1>
       </div>
       <div class="flex items-center gap-2">
-        <span id="last-updated" class="text-[11px] text-slate-400 hidden sm:inline">同步中...</span>
-        <button onclick="loadAllData()" class="px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700 rounded-lg transition active:scale-95">
-          刷新数据
+        <span id="last-updated" class="text-[11px] font-mono text-slate-400 hidden sm:inline">SYNCING...</span>
+        <button onclick="loadAllData()" class="px-3 py-1.5 text-xs font-mono font-medium bg-slate-900 hover:bg-slate-800 text-sky-400 border border-slate-700 rounded-lg transition active:scale-95">
+          ↻ REFRESH
         </button>
       </div>
     </div>
@@ -57,42 +68,90 @@
     </div>
   </header>
 
-  <!-- 主体内容区：电脑端左右分栏，手机端列表/详情切换 -->
+  <!-- 主体内容区 -->
   <main class="flex-1 max-w-7xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-4 p-3 sm:p-4">
 
     <!-- 左侧：比赛列表 -->
     <section id="match-list-panel" class="lg:col-span-5 flex flex-col gap-2.5">
       <div id="match-list" class="flex flex-col gap-2.5">
-        <div class="p-8 text-center text-slate-400 text-sm bg-slate-900/50 rounded-xl border border-slate-800">
-          正在连接 Supabase 加载比赛数据...
+        <div class="p-8 text-center text-slate-400 text-sm font-mono bg-slate-900/50 rounded-xl border border-slate-800">
+          Connecting to Supabase telemetry...
         </div>
       </div>
     </section>
 
-    <!-- 右侧：比赛概率矩阵与深度详情 -->
+    <!-- 右侧：比赛概率矩阵与深度量化详情 -->
     <section id="match-detail-panel" class="hidden lg:block lg:col-span-7">
       <div id="detail-content" class="sticky top-28 bg-slate-900/80 border border-slate-800 rounded-2xl p-4 sm:p-6 shadow-xl">
-        <div class="py-20 text-center text-slate-500 text-sm">
-          请在左侧选择一场比赛查看精确比分概率矩阵
+        <div class="py-20 text-center text-slate-500 text-sm font-mono">
+          ← Select a fixture to inspect λ parameters &amp; Poisson matrix
         </div>
       </div>
     </section>
 
   </main>
 
+  <!-- 悬浮窗 1：波胆矩阵鼠标跟随数学透视 HUD -->
+  <div id="matrix-hud" class="hidden fixed z-50 pointer-events-none w-72 hud-glass border border-sky-500/60 rounded-xl p-3.5 shadow-2xl shadow-sky-950/60 text-xs">
+    <div class="flex items-center justify-between border-b border-slate-800 pb-1.5 mb-2">
+      <span class="font-mono font-bold text-sky-400" id="hud-score-title">SCORE 0-0</span>
+      <span class="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-emerald-300" id="hud-prob-badge">0.00%</span>
+    </div>
+    <div class="space-y-1.5 font-mono text-[11px]">
+      <div class="text-slate-400" id="hud-formula">P(H=0,A=0) = P(H)·P(A)·τ</div>
+      <div class="flex justify-between">
+        <span class="text-slate-400">边缘概率 P(H) / P(A):</span>
+        <span class="text-slate-200" id="hud-marginals">-- / --</span>
+      </div>
+      <div class="flex justify-between">
+        <span class="text-slate-400">Dixon-Coles 修正 τ:</span>
+        <span class="text-amber-300" id="hud-tau">1.000</span>
+      </div>
+      <div class="flex justify-between border-t border-slate-800/80 pt-1.5">
+        <span class="text-slate-400">无抽水公平赔率 (1/P):</span>
+        <span class="text-white font-bold" id="hud-odds">--</span>
+      </div>
+      <div class="flex justify-between">
+        <span class="text-slate-400">+EV 最低可投赔率:</span>
+        <span class="text-emerald-400" id="hud-ev-odds">--</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 悬浮窗 2：DFIS 对数线性方程与贝叶斯先验参数透视 Modal -->
+  <div id="dfis-modal" class="hidden fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4" onclick="if(event.target===this) toggleDfisModal(false)">
+    <div class="w-full max-w-2xl hud-glass border border-sky-500/50 rounded-2xl p-5 sm:p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+        <div>
+          <span class="text-[11px] font-mono text-sky-400 uppercase tracking-wider">DFIS LOG-LINEAR POISSON TELEMETRY</span>
+          <h3 class="text-base font-bold text-white mt-0.5" id="modal-match-title">DFIS 数学参数拆解</h3>
+        </div>
+        <button onclick="toggleDfisModal(false)" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono text-xs">
+          ✕ ESC
+        </button>
+      </div>
+      <div id="dfis-modal-body" class="space-y-4 text-xs"></div>
+    </div>
+  </div>
+
   <script>
-    // =========================================================================
-    // 1. 填入你的 Supabase 配置（务必使用 anon public 公钥，切勿使用 secret 密钥）
-    // =========================================================================
     const SUPABASE_URL = "https://gsucexlwxeuzlwnmlnbt.supabase.co";
-    const SUPABASE_ANON_KEY = "sb_publishable_iLco-p-9OOLAvhF-KEQiWw_hnvXd4sb";
+    const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_iLco-p-9OOLAvhF-KEQiWw_hnvXd4sb";
+    const sbClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+
+    // DFIS 模型全局常数（与后端 app.py 严格一致）
+    const LEAGUE_AVG_GOALS = 1.35;
+    const BETA_0 = Math.log(LEAGUE_AVG_GOALS); // 0.3001
+    const BETA_H = Math.log(1.12);             // 0.1133
+    const DIXON_COLES_RHO = -0.11;
 
     let allMatches = [];
     let snapshotsByMatch = {};
+    let priorsByTeam = {};
     let currentFilter = "ALL";
     let selectedMatchId = null;
+    let currentCellMap = {};
 
-    // 汉化联赛名映射
     const LEAGUE_CN = {
       "UEFA Champions League": "欧冠",
       "Champions League": "欧冠",
@@ -123,28 +182,30 @@
     }
 
     // =========================================================================
-    // 2. 拉取 Supabase 数据
+    // 1. 拉取 Supabase 数据（含可选的 team_bayesian_priors 贝叶斯参数）
     // =========================================================================
-    async function supabaseGet(path) {
-  	const res = await fetch(`${SUPABASE_URL.replace(/\/$/, "")}/rest/v1/${path}`, {
-    		headers: {
-      			"apikey": SUPABASE_ANON_KEY
-  		  }
-  	});
- 	 if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
- 	 return res.json();
-}
-
     async function loadAllData() {
       try {
-        const [matches, snapshots] = await Promise.all([
-          supabaseGet("matches_history?select=*&order=match_date.desc&limit=120"),
-          supabaseGet("prediction_snapshots?select=*&order=created_at.desc&limit=600")
+        const [
+          { data: matches, error: errM },
+          { data: snapshots, error: errS },
+          { data: priors, error: errP }
+        ] = await Promise.all([
+          sbClient.from("matches_history").select("*").order("match_date", { ascending: false }).limit(120),
+          sbClient.from("prediction_snapshots").select("*").order("created_at", { ascending: false }).limit(600),
+          sbClient.from("team_bayesian_priors").select("*").limit(300)
         ]);
 
-        // 按时间排序：进行中 > 未开赛(按开球升序) > 已完赛(按时间降序)
+        if (errM) throw errM;
+        if (errS) throw errS;
+
+        if (!errP && priors) {
+          priorsByTeam = {};
+          for (const p of priors) priorsByTeam[p.team_name] = p;
+        }
+
         const statusWeight = { "IN_PLAY": 1, "PAUSED": 1, "LIVE": 1, "SCHEDULED": 2, "TIMED": 2, "FINISHED": 3 };
-        allMatches = matches.sort((a, b) => {
+        allMatches = (matches || []).sort((a, b) => {
           const wa = statusWeight[a.status] || 2;
           const wb = statusWeight[b.status] || 2;
           if (wa !== wb) return wa - wb;
@@ -153,15 +214,14 @@
         });
 
         snapshotsByMatch = {};
-        for (const s of snapshots) {
+        for (const s of (snapshots || [])) {
           if (!snapshotsByMatch[s.match_id]) snapshotsByMatch[s.match_id] = [];
           snapshotsByMatch[s.match_id].push(s);
         }
 
-        document.getElementById("last-updated").textContent = `更新于 ${new Date().toLocaleTimeString()}`;
+        document.getElementById("last-updated").textContent = `SYNC ${new Date().toLocaleTimeString()}`;
         renderMatchList();
 
-        // 电脑端默认自动选中第一场
         if (window.innerWidth >= 1024 && !selectedMatchId && allMatches.length > 0) {
           selectMatch(allMatches[0].match_id, false);
         } else if (selectedMatchId) {
@@ -171,14 +231,13 @@
         document.getElementById("match-list").innerHTML = `
           <div class="p-5 bg-rose-950/40 border border-rose-800/60 rounded-xl text-rose-300 text-xs leading-relaxed">
             <div class="font-bold text-sm mb-1">读取 Supabase 失败</div>
-            <div>请检查代码中的 <code>SUPABASE_ANON_KEY</code> 是否已填入，以及 Supabase 表是否已开启公开 SELECT 权限。</div>
-            <div class="mt-2 text-rose-400/80 font-mono">${err.message}</div>
+            <div class="font-mono">${err.message || JSON.stringify(err)}</div>
           </div>`;
       }
     }
 
     // =========================================================================
-    // 3. 渲染左侧比赛列表
+    // 2. 渲染左侧比赛列表（增加 λ 速览角标）
     // =========================================================================
     function renderMatchList() {
       const container = document.getElementById("match-list");
@@ -208,10 +267,16 @@
         const wD = latest ? Math.max(8, latest.prob_draw * 100) : 33.3;
         const wA = latest ? Math.max(8, latest.prob_away * 100) : 33.3;
 
-        let badgeHtml = `<span class="text-slate-400">${formatLocalTime(m.match_date)}</span>`;
+        // 快速计算该场预期 λ 展示在列表卡片上
+        const mathParams = computeMatchMathDetails(m, latest);
+        const lamTag = latest
+          ? `<span class="text-[10px] font-mono text-sky-400/90 bg-sky-950/50 border border-sky-800/40 px-1.5 py-0.5 rounded">λ ${mathParams.lamH.toFixed(2)} : ${mathParams.lamA.toFixed(2)}</span>`
+          : "";
+
+        let badgeHtml = `<span class="text-slate-400 font-mono">${formatLocalTime(m.match_date)}</span>`;
         if (isLive) {
           const minText = latest && latest.minute ? `${latest.minute}'` : "LIVE";
-          badgeHtml = `<span class="px-2 py-0.5 rounded bg-rose-500/20 text-rose-400 font-semibold animate-pulse">● ${minText}</span>`;
+          badgeHtml = `<span class="px-2 py-0.5 rounded bg-rose-500/20 text-rose-400 font-mono font-semibold animate-pulse">● ${minText}</span>`;
         } else if (isFinished) {
           badgeHtml = `<span class="px-2 py-0.5 rounded bg-slate-800 text-slate-400">已完赛</span>`;
         } else if (latest && latest.stage_label) {
@@ -225,8 +290,11 @@
         return `
           <div onclick="selectMatch('${m.match_id}', true)"
                class="cursor-pointer rounded-xl p-3.5 border transition ${isSelected ? 'bg-slate-800/90 border-sky-500 shadow-lg shadow-sky-950/30' : 'bg-slate-900/70 border-slate-800/90 hover:border-slate-700'}">
-            <div class="flex items-center justify-between text-[11px] mb-2">
-              <span class="font-medium text-slate-400">${formatLeague(m.league)}</span>
+            <div class="flex items-center justify-between text-[11px] mb-2 gap-1">
+              <div class="flex items-center gap-1.5">
+                <span class="font-medium text-slate-400">${formatLeague(m.league)}</span>
+                ${lamTag}
+              </div>
               ${badgeHtml}
             </div>
 
@@ -236,12 +304,11 @@
               <div class="col-span-4 text-left font-semibold text-sm text-white truncate">${m.away_team}</div>
             </div>
 
-            <!-- 胜平负概率条 -->
             <div class="mt-3">
               <div class="flex justify-between text-[11px] font-mono mb-1">
-                <span class="text-emerald-400">主 ${pH}%</span>
-                <span class="text-slate-400">平 ${pD}%</span>
-                <span class="text-amber-400">客 ${pA}%</span>
+                <span class="text-emerald-400">1: ${pH}%</span>
+                <span class="text-slate-400">X: ${pD}%</span>
+                <span class="text-amber-400">2: ${pA}%</span>
               </div>
               <div class="w-full h-1.5 rounded-full overflow-hidden flex bg-slate-800">
                 <div style="width:${wH}%" class="bg-emerald-500"></div>
@@ -255,31 +322,44 @@
     }
 
     // =========================================================================
-    // 4. 泊松比分概率矩阵还原引擎（同时兼容赛前与滚球实时比分）
+    // 3. DFIS 数学参数推演与 Dixon-Coles 泊松矩阵引擎
     // =========================================================================
     function poissonPmf(k, lambda) {
       if (k < 0) return 0;
+      if (lambda <= 0) return k === 0 ? 1 : 0;
       let p = Math.exp(-lambda);
       for (let i = 1; i <= k; i++) p = (p * lambda) / i;
       return p;
     }
 
-    function solveExpectedGoals(probH, probD, probA, baseH = 0, baseA = 0) {
-      // 反推与当前快照胜平负最匹配的剩余期望进球 (lambdaH, lambdaA)
+    function dixonColesTau(x, y, lamH, lamA, isLive) {
+      if (isLive) return 1.0;
+      const rho = DIXON_COLES_RHO;
+      if (x === 0 && y === 0) return Math.max(0.1, 1.0 - lamH * lamA * rho);
+      if (x === 0 && y === 1) return Math.max(0.1, 1.0 + lamH * rho);
+      if (x === 1 && y === 0) return Math.max(0.1, 1.0 + lamA * rho);
+      if (x === 1 && y === 1) return Math.max(0.1, 1.0 - rho);
+      return 1.0;
+    }
+
+    function solveExpectedGoals(probH, probD, probA, baseH = 0, baseA = 0, isLive = false) {
       let bestLH = 1.35, bestLA = 1.15, minErr = Infinity;
-      for (let lH = 0.05; lH <= 3.6; lH += 0.12) {
-        for (let lA = 0.05; lA <= 3.6; lA += 0.12) {
-          let pH = 0, pD = 0, pA = 0;
+      for (let lH = 0.04; lH <= 3.8; lH += 0.08) {
+        for (let lA = 0.04; lA <= 3.8; lA += 0.08) {
+          let pH = 0, pD = 0, pA = 0, mass = 0;
           for (let dx = 0; dx <= 7; dx++) {
             const px = poissonPmf(dx, lH);
             for (let dy = 0; dy <= 7; dy++) {
-              const p = px * poissonPmf(dy, lA);
+              const tau = dixonColesTau(dx, dy, lH, lA, isLive);
+              const p = px * poissonPmf(dy, lA) * tau;
+              mass += p;
               const fh = baseH + dx, fa = baseA + dy;
               if (fh > fa) pH += p;
               else if (fh === fa) pD += p;
               else pA += p;
             }
           }
+          pH /= mass; pD /= mass; pA /= mass;
           const err = (pH - probH) ** 2 + (pD - probD) ** 2 + (pA - probA) ** 2;
           if (err < minErr) {
             minErr = err;
@@ -291,7 +371,7 @@
       return { lambdaH: bestLH, lambdaA: bestLA };
     }
 
-    function buildScoreMatrix(match, latestSnap) {
+    function computeMatchMathDetails(match, latestSnap) {
       const isLive = ["IN_PLAY", "PAUSED", "LIVE"].includes(match.status);
       const baseH = isLive && match.home_score !== null ? Number(match.home_score) : 0;
       const baseA = isLive && match.away_score !== null ? Number(match.away_score) : 0;
@@ -300,77 +380,210 @@
       const pD = latestSnap ? Number(latestSnap.prob_draw) : 0.28;
       const pA = latestSnap ? Number(latestSnap.prob_away) : 0.30;
 
-      const { lambdaH, lambdaA } = solveExpectedGoals(pH, pD, pA, baseH, baseA);
+      const aiH = Number(match.ai_home_mod || 1.0);
+      const aiA = Number(match.ai_away_mod || 1.0);
+      const totMod = Number(match.total_goals_mod || 1.0);
 
-      // 如果快照里有 top_scores，解析成字典以便精确覆盖
-      const overrideMap = {};
-      if (latestSnap && latestSnap.top_scores) {
-        let ts = latestSnap.top_scores;
-        if (typeof ts === "string") {
-          try { ts = JSON.parse(ts); } catch (e) { ts = null; }
-        }
-        if (Array.isArray(ts)) {
-          ts.forEach(item => {
-            const key = item.score || item.name;
-            let val = Number(item.prob ?? item.probability ?? item.p);
-            if (key && !isNaN(val)) overrideMap[key] = val > 1 ? val / 100 : val;
-          });
-        } else if (ts && typeof ts === "object") {
-          Object.entries(ts).forEach(([k, v]) => {
-            const val = Number(v);
-            if (!isNaN(val)) overrideMap[k] = val > 1 ? val / 100 : val;
-          });
+      const hPrior = priorsByTeam[match.home_team];
+      const aPrior = priorsByTeam[match.away_team];
+      const hasDbPriors = Boolean(hPrior && aPrior);
+
+      let lamH, lamA, A_H, D_H, A_A, D_A, preLamH, preLamA;
+
+      if (hasDbPriors) {
+        A_H = Math.log(Math.max(0.35, Number(hPrior.attack_mean)) / LEAGUE_AVG_GOALS);
+        D_H = -Math.log(Math.max(0.35, Number(hPrior.defense_mean)) / LEAGUE_AVG_GOALS);
+        A_A = Math.log(Math.max(0.35, Number(aPrior.attack_mean)) / LEAGUE_AVG_GOALS);
+        D_A = -Math.log(Math.max(0.35, Number(aPrior.defense_mean)) / LEAGUE_AVG_GOALS);
+
+        const lnLamH = BETA_0 + A_H - D_A + BETA_H + Math.log(Math.max(0.5, aiH * totMod));
+        const lnLamA = BETA_0 + A_A - D_H + Math.log(Math.max(0.5, aiA * totMod));
+        preLamH = Math.max(0.15, Math.min(4.2, Math.exp(lnLamH)));
+        preLamA = Math.max(0.15, Math.min(4.2, Math.exp(lnLamA)));
+      }
+
+      if (!isLive && hasDbPriors) {
+        lamH = preLamH;
+        lamA = preLamA;
+      } else {
+        const solved = solveExpectedGoals(pH, pD, pA, baseH, baseA, isLive);
+        lamH = solved.lambdaH;
+        lamA = solved.lambdaA;
+        if (!hasDbPriors) {
+          preLamH = lamH;
+          preLamA = lamA;
+          // 从 λ 反推等效净评级差
+          A_H = Math.log(lamH) - BETA_0 - BETA_H - Math.log(Math.max(0.5, aiH * totMod));
+          D_A = 0;
+          A_A = Math.log(lamA) - BETA_0 - Math.log(Math.max(0.5, aiA * totMod));
+          D_H = 0;
         }
       }
 
-      // 构建 6x6 (0..5球) 矩阵
+      // 计算香农信息熵 H(X) = -Σ p * log2(p)
+      const probs = [pH, pD, pA].filter(p => p > 0);
+      const entropy = -probs.reduce((acc, p) => acc + p * Math.log2(p), 0);
+      const maxEntropy = Math.log2(3); // 1.58496 bits
+      const certaintyPct = Math.max(0, Math.min(100, (1 - entropy / maxEntropy) * 100));
+
+      return {
+        isLive,
+        baseH,
+        baseA,
+        pH,
+        pD,
+        pA,
+        lamH,
+        lamA,
+        preLamH,
+        preLamA,
+        A_H,
+        D_H,
+        A_A,
+        D_A,
+        aiH,
+        aiA,
+        totMod,
+        hasDbPriors,
+        hPrior,
+        aPrior,
+        entropy,
+        certaintyPct
+      };
+    }
+
+    function buildScoreMatrix(match, latestSnap) {
+      const details = computeMatchMathDetails(match, latestSnap);
+      const { isLive, baseH, baseA, lamH, lamA } = details;
+
+      const rawGrid = [];
+      let totalMass = 0;
+      for (let h = 0; h <= 5; h++) {
+        const row = [];
+        for (let a = 0; a <= 5; a++) {
+          let rawP = 0, pH_marg = 0, pA_marg = 0, tau = 1.0;
+          if (h >= baseH && a >= baseA) {
+            const dx = h - baseH;
+            const dy = a - baseA;
+            pH_marg = poissonPmf(dx, lamH);
+            pA_marg = poissonPmf(dy, lamA);
+            tau = dixonColesTau(dx, dy, lamH, lamA, isLive);
+            rawP = pH_marg * pA_marg * tau;
+            totalMass += rawP;
+          }
+          row.push({ h, a, score: `${h}-${a}`, rawP, pH_marg, pA_marg, tau });
+        }
+        rawGrid.push(row);
+      }
+
+      // 归一化并组装完整格子遥测数据
       const matrix = [];
-      let maxProb = 0;
-      let over25 = 0;
-      let bttsYes = 0;
       const allCells = [];
+      currentCellMap = {};
+      let maxProb = 0, over25 = 0, bttsYes = 0;
 
       for (let h = 0; h <= 5; h++) {
         const row = [];
         for (let a = 0; a <= 5; a++) {
-          let prob = 0;
-          if (h >= baseH && a >= baseA) {
-            prob = poissonPmf(h - baseH, lambdaH) * poissonPmf(a - baseA, lambdaA);
-          }
-          const key = `${h}-${a}`;
-          if (overrideMap[key] !== undefined) prob = overrideMap[key];
-
+          const item = rawGrid[h][a];
+          const prob = totalMass > 0 ? item.rawP / totalMass : 0;
           if (prob > maxProb) maxProb = prob;
           if (h + a >= 3) over25 += prob;
           if (h >= 1 && a >= 1) bttsYes += prob;
 
-          const cell = { h, a, score: key, prob };
-          row.push(cell);
-          allCells.push(cell);
+          const cellObj = {
+            ...item,
+            prob,
+            fairOdds: prob > 0.002 ? (1 / prob).toFixed(2) : "∞",
+            evOdds: prob > 0.002 ? (1.05 / prob).toFixed(2) : "∞"
+          };
+          row.push(cellObj);
+          allCells.push(cellObj);
+          currentCellMap[item.score] = cellObj;
         }
         matrix.push(row);
       }
 
       allCells.sort((x, y) => y.prob - x.prob);
       return {
+        details,
         matrix,
         maxProb: maxProb || 0.15,
         top5: allCells.slice(0, 6),
         over25: Math.min(0.99, over25),
         bttsYes: Math.min(0.99, bttsYes),
-        expTotalGoals: (baseH + lambdaH + baseA + lambdaA).toFixed(2)
+        expTotalGoals: (baseH + lamH + baseA + lamA).toFixed(2)
       };
     }
 
     // =========================================================================
-    // 5. 渲染右侧比赛详情与 6x6 波胆概率矩阵
+    // 4. 悬浮窗交互控制（矩阵跟随浮窗 + DFIS 公式透视窗）
+    // =========================================================================
+    function showCellHud(e, scoreKey) {
+      const cell = currentCellMap[scoreKey];
+      if (!cell) return;
+      const hud = document.getElementById("matrix-hud");
+
+      document.getElementById("hud-score-title").textContent = `SCORE ${cell.score}`;
+      document.getElementById("hud-prob-badge").textContent = `${(cell.prob * 100).toFixed(2)}%`;
+      document.getElementById("hud-formula").textContent =
+        `P(${cell.h},${cell.a}) = ${(cell.pH_marg * 100).toFixed(1)}% × ${(cell.pA_marg * 100).toFixed(1)}% × ${cell.tau.toFixed(3)}`;
+      document.getElementById("hud-marginals").textContent =
+        `${(cell.pH_marg * 100).toFixed(1)}% / ${(cell.pA_marg * 100).toFixed(1)}%`;
+      document.getElementById("hud-tau").textContent =
+        cell.tau === 1.0 ? "1.000 (无低分修正)" : `${cell.tau.toFixed(4)} (ρ=-0.11)`;
+      document.getElementById("hud-odds").textContent = cell.fairOdds;
+      document.getElementById("hud-ev-odds").textContent = `> ${cell.evOdds} (+5% EV)`;
+
+      hud.classList.remove("hidden");
+      moveCellHud(e);
+    }
+
+    function moveCellHud(e) {
+      const hud = document.getElementById("matrix-hud");
+      if (hud.classList.contains("hidden")) return;
+
+      const pad = 16;
+      const rect = hud.getBoundingClientRect();
+      let x = (e.clientX || 20) + pad;
+      let y = (e.clientY || 20) + pad;
+
+      if (x + rect.width > window.innerWidth - 10) {
+        x = Math.max(10, (e.clientX || window.innerWidth) - rect.width - pad);
+      }
+      if (y + rect.height > window.innerHeight - 10) {
+        y = Math.max(10, (e.clientY || window.innerHeight) - rect.height - pad);
+      }
+      hud.style.left = `${x}px`;
+      hud.style.top = `${y}px`;
+    }
+
+    function hideCellHud() {
+      document.getElementById("matrix-hud").classList.add("hidden");
+    }
+
+    function toggleDfisModal(show) {
+      const modal = document.getElementById("dfis-modal");
+      if (show) modal.classList.remove("hidden");
+      else modal.classList.add("hidden");
+    }
+
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape") {
+        toggleDfisModal(false);
+        hideCellHud();
+      }
+    });
+
+    // =========================================================================
+    // 5. 渲染右侧比赛详情
     // =========================================================================
     function selectMatch(matchId, scrollMobile = true) {
       selectedMatchId = matchId;
+      hideCellHud();
       renderMatchList();
       renderMatchDetail(matchId);
 
-      // 手机端：隐藏列表，全屏显示详情页
       if (window.innerWidth < 1024 && scrollMobile) {
         document.getElementById("match-list-panel").classList.add("hidden");
         document.getElementById("match-detail-panel").classList.remove("hidden");
@@ -379,6 +592,7 @@
     }
 
     function backToMobileList() {
+      hideCellHud();
       document.getElementById("match-detail-panel").classList.add("hidden");
       document.getElementById("match-list-panel").classList.remove("hidden");
     }
@@ -389,15 +603,60 @@
 
       const snaps = snapshotsByMatch[matchId] || [];
       const latest = snaps[0];
-      const { matrix, maxProb, top5, over25, bttsYes, expTotalGoals } = buildScoreMatrix(m, latest);
-
-      const pH = latest ? latest.prob_home : 0.42;
-      const pD = latest ? latest.prob_draw : 0.28;
-      const pA = latest ? latest.prob_away : 0.30;
+      const { details, matrix, maxProb, top5, over25, bttsYes, expTotalGoals } = buildScoreMatrix(m, latest);
+      const { pH, pD, pA, lamH, lamA, preLamH, preLamA, A_H, D_H, A_A, D_A, aiH, aiA, totMod, hasDbPriors, hPrior, aPrior, entropy, certaintyPct, isLive } = details;
 
       const fairOdds = p => (p > 0.01 ? (1 / p).toFixed(2) : "--");
+      const cleanSheetH = (Math.exp(-lamA) * 100).toFixed(1);
+      const cleanSheetA = (Math.exp(-lamH) * 100).toFixed(1);
 
-      // 生成 6x6 矩阵表格 HTML
+      // 填充 DFIS 数学透视悬浮窗内容
+      document.getElementById("modal-match-title").textContent = `${m.home_team} vs ${m.away_team} · 参数追踪`;
+      document.getElementById("dfis-modal-body").innerHTML = `
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 font-mono space-y-1.5">
+          <div class="text-sky-400 font-bold mb-1">1. DFIS 对数线性预期进球方程 (Log-Linear GLM)</div>
+          <div class="text-slate-300">ln(λ_H) = β₀ + A_H - D_A + β_h + ln(mod_H · mod_tot)</div>
+          <div class="text-emerald-400">
+            ln(λ_H) = ${BETA_0.toFixed(3)} + (${A_H.toFixed(3)}) - (${D_A.toFixed(3)}) + ${BETA_H.toFixed(3)} + (${Math.log(aiH * totMod).toFixed(3)}) = ${Math.log(preLamH).toFixed(3)}
+            ⇒ <span class="font-bold underline">λ_H = ${preLamH.toFixed(3)}</span>
+          </div>
+          <div class="text-slate-300 pt-1">ln(λ_A) = β₀ + A_A - D_H + ln(mod_A · mod_tot)</div>
+          <div class="text-amber-400">
+            ln(λ_A) = ${BETA_0.toFixed(3)} + (${A_A.toFixed(3)}) - (${D_H.toFixed(3)}) + (${Math.log(aiA * totMod).toFixed(3)}) = ${Math.log(preLamA).toFixed(3)}
+            ⇒ <span class="font-bold underline">λ_A = ${preLamA.toFixed(3)}</span>
+          </div>
+          ${isLive ? `<div class="text-rose-400 pt-1">● 滚球剩余时间衰减后当前有效值：λ_H(rem) = ${lamH.toFixed(3)}, λ_A(rem) = ${lamA.toFixed(3)}</div>` : ""}
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 font-mono">
+          <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5">
+            <div class="text-emerald-400 font-bold mb-1.5">2. 主队贝叶斯先验 (${m.home_team})</div>
+            ${hasDbPriors ? `
+              <div>进攻均值 μ_att: <span class="text-white">${Number(hPrior.attack_mean).toFixed(3)}</span> (方差 σ²=${Number(hPrior.attack_var).toFixed(3)})</div>
+              <div>防守失球 μ_def: <span class="text-white">${Number(hPrior.defense_mean).toFixed(3)}</span> (方差 σ²=${Number(hPrior.defense_var).toFixed(3)})</div>
+              <div>对数攻击评级 A_H: <span class="text-emerald-300">${A_H >= 0 ? '+' : ''}${A_H.toFixed(3)}</span></div>
+              <div>对数防守评级 D_H: <span class="text-emerald-300">${D_H >= 0 ? '+' : ''}${D_H.toFixed(3)}</span></div>
+            ` : `<div class="text-slate-400">当前从快照反推等效 λ（开启 team_bayesian_priors 公开读取后可显示原始 μ 与 σ²）</div>`}
+          </div>
+
+          <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5">
+            <div class="text-amber-400 font-bold mb-1.5">3. 客队贝叶斯先验 (${m.away_team})</div>
+            ${hasDbPriors ? `
+              <div>进攻均值 μ_att: <span class="text-white">${Number(aPrior.attack_mean).toFixed(3)}</span> (方差 σ²=${Number(aPrior.attack_var).toFixed(3)})</div>
+              <div>防守失球 μ_def: <span class="text-white">${Number(aPrior.defense_mean).toFixed(3)}</span> (方差 σ²=${Number(aPrior.defense_var).toFixed(3)})</div>
+              <div>对数攻击评级 A_A: <span class="text-amber-300">${A_A >= 0 ? '+' : ''}${A_A.toFixed(3)}</span></div>
+              <div>对数防守评级 D_A: <span class="text-amber-300">${D_A >= 0 ? '+' : ''}${D_A.toFixed(3)}</span></div>
+            ` : `<div class="text-slate-400">当前从快照反推等效 λ（开启 team_bayesian_priors 公开读取后可显示原始 μ 与 σ²）</div>`}
+          </div>
+        </div>
+
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 font-mono">
+          <div class="text-sky-400 font-bold mb-1">4. 信息熵与外生修正因子</div>
+          <div>AI 进攻修正: 主 <span class="text-white">${aiH.toFixed(3)}x</span> / 客 <span class="text-white">${aiA.toFixed(3)}x</span> | 天气与节奏总球修正: <span class="text-white">${totMod.toFixed(3)}x</span></div>
+          <div class="mt-1">香农熵 H(X) = -Σ p·log₂(p) = <span class="text-amber-300">${entropy.toFixed(3)} bits</span> (上限 1.585 bits · 确定性指数 ${certaintyPct.toFixed(1)}%)</div>
+        </div>
+      `;
+
       let matrixRowsHtml = "";
       for (let h = 0; h <= 5; h++) {
         let cellsHtml = `<th class="p-1.5 text-xs font-mono text-slate-400 bg-slate-950/60">${h}球</th>`;
@@ -406,7 +665,6 @@
           const pct = (cell.prob * 100).toFixed(1);
           const intensity = Math.min(1, cell.prob / maxProb);
 
-          // 主胜偏绿、平局偏蓝灰、客胜偏琥珀色
           let bgStyle = "";
           if (h > a) {
             bgStyle = `background-color: rgba(16, 185, 129, ${(0.08 + intensity * 0.62).toFixed(2)});`;
@@ -420,7 +678,12 @@
           const textClass = intensity > 0.55 ? "text-white font-bold" : "text-slate-200";
 
           cellsHtml += `
-            <td style="${bgStyle}" class="matrix-cell p-1.5 sm:p-2 text-center rounded-lg border ${isTop ? 'border-white/40' : 'border-slate-800/50'}">
+            <td style="${bgStyle}"
+                onmouseenter="showCellHud(event, '${cell.score}')"
+                onmousemove="moveCellHud(event)"
+                onmouseleave="hideCellHud()"
+                onclick="showCellHud(event, '${cell.score}')"
+                class="matrix-cell cursor-crosshair p-1.5 sm:p-2 text-center rounded-lg border ${isTop ? 'border-white/40' : 'border-slate-800/50'}">
               <div class="text-[10px] text-slate-300/80 font-mono">${h}-${a}</div>
               <div class="text-xs sm:text-sm font-mono ${textClass}">${pct}%</div>
             </td>`;
@@ -428,7 +691,6 @@
         matrixRowsHtml += `<tr>${cellsHtml}</tr>`;
       }
 
-      // 概率演变时间轴
       const timelineHtml = snaps.slice(0, 8).map(s => `
         <div class="flex items-center justify-between text-xs py-2 border-b border-slate-800/80 last:border-0">
           <div class="flex items-center gap-2">
@@ -444,36 +706,55 @@
       `).join("");
 
       document.getElementById("detail-content").innerHTML = `
-        <!-- 手机端返回按钮 -->
-        <button onclick="backToMobileList()" class="lg:hidden mb-4 inline-flex items-center gap-1.5 text-xs font-medium text-sky-400 bg-slate-800 px-3 py-1.5 rounded-lg">
-          ← 返回比赛列表
-        </button>
-
-        <!-- 对阵头部 -->
-        <div class="flex items-center justify-between text-xs text-slate-400 mb-2">
-          <span>${formatLeague(m.league)} · ${formatLocalTime(m.match_date)}</span>
-          <span class="text-sky-400 font-medium">${latest ? (latest.stage_label || m.status) : m.status}</span>
+        <div class="flex items-center justify-between gap-2 mb-3">
+          <button onclick="backToMobileList()" class="lg:hidden inline-flex items-center gap-1.5 text-xs font-medium text-sky-400 bg-slate-800 px-3 py-1.5 rounded-lg">
+            ← 返回列表
+          </button>
+          <span class="text-xs font-mono text-slate-400 hidden lg:inline">${formatLeague(m.league)} · ${formatLocalTime(m.match_date)}</span>
+          <button onclick="toggleDfisModal(true)" class="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/40 font-mono text-xs transition">
+            ∑ DFIS 公式与 λ 拆解窗
+          </button>
         </div>
 
-        <div class="grid grid-cols-3 items-center text-center py-3 bg-slate-950/60 rounded-xl border border-slate-800/80 mb-5">
+        <div class="grid grid-cols-3 items-center text-center py-3 bg-slate-950/70 rounded-xl border border-slate-800/80 mb-4">
           <div class="px-2">
             <div class="text-sm sm:text-lg font-bold text-white">${m.home_team}</div>
-            <div class="text-[11px] text-emerald-400 mt-0.5">主队 · AI修正 ${(m.ai_home_mod || 1).toFixed(2)}x</div>
+            <div class="text-[11px] font-mono text-emerald-400 mt-0.5">λ_H = ${lamH.toFixed(2)}</div>
           </div>
           <div>
             <div class="text-xl sm:text-2xl font-mono font-extrabold text-white">
               ${m.home_score !== null ? `${m.home_score} : ${m.away_score}` : "VS"}
             </div>
-            <div class="text-[11px] text-slate-500 mt-0.5">预期总球 ${expTotalGoals}</div>
+            <div class="text-[11px] font-mono text-slate-400 mt-0.5">Σλ = ${expTotalGoals}</div>
           </div>
           <div class="px-2">
             <div class="text-sm sm:text-lg font-bold text-white">${m.away_team}</div>
-            <div class="text-[11px] text-amber-400 mt-0.5">客队 · AI修正 ${(m.ai_away_mod || 1).toFixed(2)}x</div>
+            <div class="text-[11px] font-mono text-amber-400 mt-0.5">λ_A = ${lamA.toFixed(2)}</div>
           </div>
         </div>
 
-        <!-- 1X2 胜平负与公平赔率 -->
-        <div class="grid grid-cols-3 gap-2.5 mb-5">
+        <!-- 理科生核心量化遥测条：λ / 零封概率 / 香农熵 -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4 font-mono text-xs">
+          <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-2.5">
+            <div class="text-[10px] text-slate-400">预期进球 (λ_H / λ_A)</div>
+            <div class="text-sm font-bold text-white mt-0.5">${lamH.toFixed(2)} <span class="text-slate-500">/</span> ${lamA.toFixed(2)}</div>
+          </div>
+          <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-2.5">
+            <div class="text-[10px] text-slate-400">香农熵 H(X) / 确定度</div>
+            <div class="text-sm font-bold text-sky-400 mt-0.5">${entropy.toFixed(2)}b <span class="text-xs text-slate-400">(${certaintyPct.toFixed(0)}%)</span></div>
+          </div>
+          <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-2.5">
+            <div class="text-[10px] text-slate-400">零封 P(A=0) / P(H=0)</div>
+            <div class="text-sm font-bold text-slate-200 mt-0.5">${cleanSheetH}% <span class="text-slate-500">/</span> ${cleanSheetA}%</div>
+          </div>
+          <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-2.5">
+            <div class="text-[10px] text-slate-400">外生修正 (主/客/总)</div>
+            <div class="text-xs font-bold text-indigo-300 mt-1">${aiH.toFixed(2)} / ${aiA.toFixed(2)} / ${totMod.toFixed(2)}</div>
+          </div>
+        </div>
+
+        <!-- 胜平负 1X2 与公平赔率 -->
+        <div class="grid grid-cols-3 gap-2.5 mb-4">
           <div class="bg-emerald-950/30 border border-emerald-800/50 rounded-xl p-3 text-center">
             <div class="text-xs text-emerald-300">主胜 (1)</div>
             <div class="text-lg sm:text-xl font-mono font-bold text-emerald-400 mt-0.5">${(pH * 100).toFixed(1)}%</div>
@@ -491,8 +772,7 @@
           </div>
         </div>
 
-        <!-- 衍生盘口概率（大小球 & 双方进球） -->
-        <div class="grid grid-cols-2 gap-2.5 mb-6 text-xs">
+        <div class="grid grid-cols-2 gap-2.5 mb-5 text-xs">
           <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3 flex justify-between items-center">
             <span class="text-slate-400">大 2.5 球 / 小 2.5 球</span>
             <span class="font-mono font-semibold text-white">${(over25 * 100).toFixed(1)}% / ${((1 - over25) * 100).toFixed(1)}%</span>
@@ -503,10 +783,12 @@
           </div>
         </div>
 
-        <!-- 6x6 波胆比分概率热力矩阵 -->
+        <!-- 6x6 波胆热力矩阵（支持悬浮显示数学公式拆解浮窗） -->
         <div class="mb-6">
           <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-            <h2 class="text-sm font-bold text-white">精确比分概率矩阵 (行: 主队进球 / 列: 客队进球)</h2>
+            <h2 class="text-sm font-bold text-white">
+              泊松波胆概率矩阵 <span class="text-[11px] font-mono font-normal text-sky-400 ml-1">(悬停/点击任意格查看公式拆解)</span>
+            </h2>
             <div class="flex items-center gap-2 text-[11px] text-slate-400">
               <span class="inline-block w-2.5 h-2.5 rounded-sm bg-emerald-500/70"></span>主胜
               <span class="inline-block w-2.5 h-2.5 rounded-sm bg-sky-400/70"></span>平局
@@ -518,7 +800,7 @@
             <table class="w-full border-separate border-spacing-1">
               <thead>
                 <tr>
-                  <th class="p-1 text-[11px] text-slate-500 font-normal">主 \\ 客</th>
+                  <th class="p-1 text-[11px] font-mono text-slate-500 font-normal">H \ A</th>
                   <th class="p-1 text-xs font-mono text-slate-400">0球</th>
                   <th class="p-1 text-xs font-mono text-slate-400">1球</th>
                   <th class="p-1 text-xs font-mono text-slate-400">2球</th>
@@ -533,7 +815,6 @@
             </table>
           </div>
 
-          <!-- 最可能出现的 Top 6 比分 -->
           <div class="mt-3 flex flex-wrap gap-1.5">
             <span class="text-xs text-slate-400 py-1 mr-1">最高概率波胆:</span>
             ${top5.map(t => `
@@ -544,15 +825,13 @@
           </div>
         </div>
 
-        <!-- Gemini AI 基本面摘要 -->
         ${m.ai_summary ? `
           <div class="mb-6 bg-indigo-950/30 border border-indigo-800/50 rounded-xl p-3.5">
-            <div class="text-xs font-bold text-indigo-300 mb-1">Gemini AI 赛前情报与战意评估</div>
+            <div class="text-xs font-bold text-indigo-300 mb-1">Gemini AI 多维情报与环境评估</div>
             <p class="text-xs text-slate-300 leading-relaxed">${m.ai_summary}</p>
           </div>
         ` : ""}
 
-        <!-- 概率演变时间轴 -->
         <div>
           <h3 class="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">节点预测快照演变</h3>
           <div class="bg-slate-950/60 border border-slate-800 rounded-xl px-3.5 py-1">
@@ -562,7 +841,6 @@
       `;
     }
 
-    // 筛选按钮事件绑定
     document.querySelectorAll(".filter-btn").forEach(btn => {
       btn.addEventListener("click", () => {
         document.querySelectorAll(".filter-btn").forEach(b => {
@@ -576,7 +854,6 @@
       });
     });
 
-    // 启动加载 + 每 60 秒自动静默刷新
     loadAllData();
     setInterval(loadAllData, 60000);
   </script>
