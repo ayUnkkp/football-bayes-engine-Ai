@@ -10,7 +10,7 @@ from supabase import create_client, Client
 app = FastAPI(title="DFIS BayesPoisson Engine")
 
 # =========================================================================
-# 1. 环境变量安全读取
+# 1. 环境变量与外部配置加载
 # =========================================================================
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().strip('"').strip("'").rstrip("/")
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip().strip('"').strip("'")
@@ -32,70 +32,18 @@ LEAGUES = {
     "fra.1": "Ligue 1",
 }
 
-TEAM_ALIASES = {
-    "Manchester City": "Man City",
-    "Manchester United": "Man United",
-    "Nottingham Forest": "Nott'm Forest",
-    "Newcastle United": "Newcastle",
-    "Wolverhampton Wanderers": "Wolves",
-    "Tottenham Hotspur": "Tottenham",
-    "West Ham United": "West Ham",
-    "Brighton & Hove Albion": "Brighton",
-    "Leicester City": "Leicester",
-    "Ipswich Town": "Ipswich",
-    "Atlético Madrid": "Ath Madrid",
-    "Athletic Club": "Ath Bilbao",
-    "Real Sociedad": "Sociedad",
-    "Real Betis": "Betis",
-    "Celta Vigo": "Celta",
-    "Deportivo Alavés": "Alaves",
-    "Rayo Vallecano": "Vallecano",
-    "Internazionale": "Inter",
-    "AC Milan": "Milan",
-    "Hellas Verona": "Verona",
-    "AS Roma": "Roma",
-    "Como 1907": "Como",
-    "Paris Saint-Germain": "Paris SG",
-    "Saint-Étienne": "St Etienne",
-    "Olympique Lyonnais": "Lyon",
-    "Olympique de Marseille": "Marseille",
-    "AS Monaco": "Monaco",
-    "Stade Brestois 29": "Brest",
-    "Stade Rennais": "Rennes",
-    "RC Lens": "Lens",
-    "Bayern Munich": "Bayern Munich",
-    "Bayer Leverkusen": "Leverkusen",
-    "Borussia Dortmund": "Dortmund",
-    "Borussia Mönchengladbach": "M'gladbach",
-    "Eintracht Frankfurt": "Ein Frankfurt",
-    "VfB Stuttgart": "Stuttgart",
-    "SC Freiburg": "Freiburg",
-    "1. FC Union Berlin": "Union Berlin",
-    "1. FSV Mainz 05": "Mainz",
-    "FC Augsburg": "Augsburg",
-    "VfL Wolfsburg": "Wolvesburg",
-    "SV Werder Bremen": "Werder Bremen",
-    "1. FC Heidenheim 1846": "Heidenheim",
-    "FC St. Pauli": "St Pauli",
-}
 
-STADIUM_COORDS = {
-    "Arsenal": (51.55, -0.11), "Chelsea": (51.48, -0.19), "Tottenham": (51.60, -0.07),
-    "West Ham": (51.54, -0.02), "Liverpool": (53.43, -2.96), "Everton": (53.44, -2.97),
-    "Man City": (53.48, -2.20), "Man United": (53.46, -2.29), "Newcastle": (54.98, -1.62),
-    "Aston Villa": (52.51, -1.88), "Brighton": (50.86, -0.08), "Real Madrid": (40.45, -3.69),
-    "Ath Madrid": (40.44, -3.60), "Barcelona": (41.38, 2.12), "Girona": (41.96, 2.83),
-    "Ath Bilbao": (43.26, -2.95), "Sociedad": (43.30, -1.97), "Betis": (37.36, -5.98),
-    "Sevilla": (37.38, -5.97), "Inter": (45.48, 9.12), "Milan": (45.48, 9.12),
-    "Juventus": (45.11, 7.64), "Atalanta": (45.71, 9.68), "Bologna": (44.49, 11.31),
-    "Napoli": (40.83, 14.19), "Roma": (41.93, 12.45), "Lazio": (41.93, 12.45),
-    "Bayern Munich": (48.22, 11.62), "Dortmund": (51.49, 7.45), "Leverkusen": (51.04, 7.00),
-    "RB Leipzig": (51.35, 12.35), "Stuttgart": (48.79, 9.23), "Ein Frankfurt": (50.07, 8.65),
-    "Paris SG": (48.84, 2.25), "Monaco": (43.73, 7.42), "Lille": (50.61, 3.13),
-    "Brest": (48.40, -4.46), "Marseille": (43.27, 5.40), "Lyon": (45.77, 4.98),
-    "Lens": (50.43, 2.81), "PSV Eindhoven": (51.44, 5.47), "Slovan Bratislava": (48.16, 17.14),
-    "LASK": (48.29, 14.28), "Benfica": (38.75, -9.18), "Sporting CP": (38.76, -9.16),
-}
+def load_team_aliases() -> dict:
+    if os.path.exists("aliases.json"):
+        try:
+            with open("aliases.json", "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
+
+
+TEAM_ALIASES = load_team_aliases()
 
 LEAGUE_AVG_GOALS = 1.35
 BETA_0 = math.log(LEAGUE_AVG_GOALS)
@@ -108,14 +56,39 @@ def normalize_team_name(raw_name: str) -> str:
 
 
 # =========================================================================
-# 2. 免费实时天气接口（Open-Meteo）
+# 2. 自动地理编码与实时天气接口（Open-Meteo + Supabase 坐标缓存）
 # =========================================================================
-def fetch_match_weather(home_team: str, match_dt: datetime) -> tuple[float, str]:
-    coords = STADIUM_COORDS.get(home_team)
-    if not coords:
+def fetch_match_weather(home_prior: dict, venue_city: str, match_dt: datetime) -> tuple[float, str]:
+    lat = home_prior.get("lat")
+    lon = home_prior.get("lon")
+
+    # 首次遇到该主场时，按比赛城市自动查询经纬度并持久化到 Supabase
+    if (lat is None or lon is None) and venue_city:
+        try:
+            geo_resp = requests.get(
+                "https://geocoding-api.open-meteo.com/v1/search",
+                params={"name": venue_city, "count": 1, "language": "en", "format": "json"},
+                timeout=6,
+            )
+            geo_resp.raise_for_status()
+            results = geo_resp.json().get("results", [])
+            if results:
+                lat = round(float(results[0]["latitude"]), 4)
+                lon = round(float(results[0]["longitude"]), 4)
+                home_prior["lat"] = lat
+                home_prior["lon"] = lon
+                try:
+                    supabase.table("team_bayesian_priors").update(
+                        {"lat": lat, "lon": lon}
+                    ).eq("team_name", home_prior["team_name"]).execute()
+                except Exception:
+                    pass
+        except Exception:
+            return 1.0, ""
+
+    if lat is None or lon is None:
         return 1.0, ""
 
-    lat, lon = coords
     url = (
         f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
         f"&hourly=temperature_2m,precipitation,wind_speed_10m&timezone=UTC&forecast_days=5"
@@ -191,7 +164,7 @@ def analyze_prematch_with_gemini(
 
 
 # =========================================================================
-# 4. 贝叶斯战力读取与赛后更新
+# 4. 贝叶斯战力读取与赛后在线进化
 # =========================================================================
 def get_or_init_team_prior(team_name: str, league: str) -> dict:
     res = supabase.table("team_bayesian_priors").select("*").eq("team_name", team_name).execute()
@@ -235,8 +208,24 @@ def update_bayesian_after_match(home_team: str, away_team: str, home_goals: int,
 
     now_iso = datetime.now(timezone.utc).isoformat()
     supabase.table("team_bayesian_priors").upsert([
-        {"team_name": home_team, "league": h.get("league") or league, "attack_mean": nh_am, "attack_var": nh_av, "defense_mean": nh_dm, "defense_var": nh_dv, "updated_at": now_iso},
-        {"team_name": away_team, "league": a.get("league") or league, "attack_mean": na_am, "attack_var": na_av, "defense_mean": na_dm, "defense_var": na_dv, "updated_at": now_iso},
+        {
+            "team_name": home_team,
+            "league": h.get("league") or league,
+            "attack_mean": nh_am,
+            "attack_var": nh_av,
+            "defense_mean": nh_dm,
+            "defense_var": nh_dv,
+            "updated_at": now_iso,
+        },
+        {
+            "team_name": away_team,
+            "league": a.get("league") or league,
+            "attack_mean": na_am,
+            "attack_var": na_av,
+            "defense_mean": na_dm,
+            "defense_var": na_dv,
+            "updated_at": now_iso,
+        },
     ]).execute()
 
 
@@ -455,7 +444,7 @@ def check_five_tier_trigger(match_row: dict, status: str, minute: int, score_sig
 # =========================================================================
 @app.get("/")
 def health_check():
-    return {"service": "DFIS BayesPoisson Engine", "status": "running"}
+    return {"service": "DFIS BayesPoisson Engine", "status": "running", "aliases_loaded": len(TEAM_ALIASES)}
 
 
 @app.get("/tick")
@@ -463,8 +452,6 @@ def run_tick():
     now = datetime.now(timezone.utc)
     window_start = now - timedelta(hours=36)
     window_end = now + timedelta(days=4)
-
-    # ESPN 只支持单月(YYYYMM)或单日(YYYYMMDD)，不支持区间(-)
     months_to_fetch = {window_start.strftime("%Y%m"), window_end.strftime("%Y%m")}
 
     matches_scanned = 0
@@ -519,7 +506,6 @@ def run_tick():
             minute = parse_match_minute(status_obj.get("displayClock", ""), int(status_obj.get("period", 1)))
             existing_row = db_matches.get(match_id)
 
-            # 完赛比赛直接入库（无需调 Gemini）
             if not existing_row and status == "FINISHED":
                 existing_row = {
                     "match_id": match_id,
@@ -542,10 +528,12 @@ def run_tick():
                 }
                 supabase.table("matches_history").upsert(existing_row).execute()
 
-            # 未完赛比赛：拉取天气 + Gemini 多维评估（每次 tick 最多 10 场，防超时）
             need_ai_enrich = (status != "FINISHED") and (not existing_row or not existing_row.get("ai_summary"))
             if need_ai_enrich and gemini_calls_this_tick < 10:
-                weather_mod, weather_tag = fetch_match_weather(home_team, match_dt)
+                home_prior_tmp = get_or_init_team_prior(home_team, league_name)
+                venue_city = comp.get("venue", {}).get("address", {}).get("city", "")
+                weather_mod, weather_tag = fetch_match_weather(home_prior_tmp, venue_city, match_dt)
+
                 ai_h, ai_a, ai_tot, ai_sum = analyze_prematch_with_gemini(
                     home_team, away_team, league_name, match_date_str, weather_tag
                 )
