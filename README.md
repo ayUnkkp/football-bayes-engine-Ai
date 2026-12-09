@@ -164,23 +164,17 @@ DFIS is designed to evaluate probability quality rather than betting returns. Pl
 
 Backtests must be chronological (walk-forward), use only information available before each prediction timestamp, and keep post-kickoff information out of archived pre-match forecasts. Completed matches must update team strength exactly once. Metrics and parameter choices must be reported on held-out periods; no formula or parameter is considered accurate merely because it looks mathematically reasonable.
 
-## Configure API-Football
+## Public website and central backend
 
-1. Copy `.env.example` to a new file named `.env` in the project root.
-2. Open `.env` and paste your **newly rotated API-Football key** after `API_FOOTBALL_KEY=`.
-3. Save the file. The application reads this value on the backend.
-4. Never commit `.env`, upload it to GitHub, or expose the key in frontend code.
+DFIS is designed as a public read-only website: visitors do not register, log in, or provide an API key. The browser reads DFIS-owned data from the central backend. It never calls API-Football directly.
 
-Example (placeholder only):
+The API-Football key is a **backend-only secret**. For local development, a developer may place it in an untracked `.env` file. In production, configure `API_FOOTBALL_KEY` in the backend host's secret environment variables. Never put it in GitHub Pages build variables, frontend JavaScript, public responses, or committed files.
 
-```env
-API_FOOTBALL_KEY=PASTE_YOUR_PRIVATE_KEY_HERE
-API_FOOTBALL_BASE_URL=https://v3.football.api-sports.io
-DFIS_API_DAILY_REQUEST_BUDGET=100
-```
+The current GitHub Pages site is a static frontend; FastAPI must be deployed separately as the central backend. See [the public backend design](docs/public-backend-access.md) for the secret boundary, shared quota behavior, and CORS configuration.
 
-The `.env` file is excluded by `.gitignore`. The tracked `.env.example` contains an empty slot and safe defaults only.
+### Local backend configuration
 
+Copy `.env.example` to `.env` in the project root and set `API_FOOTBALL_KEY` in that local backend-only file. This is for development by the project maintainer, not a setup step for visitors. The `.env` file is excluded by `.gitignore`; the tracked `.env.example` contains an empty slot only.
 
 ## Shared API request budget
 

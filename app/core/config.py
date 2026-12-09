@@ -10,11 +10,15 @@ class Settings(BaseSettings):
     app_name: str = "DFIS"
     environment: str = "development"
     log_level: str = "INFO"
+    cors_origins: str = Field(
+        default="https://ayunkkp.github.io,http://localhost:3000,http://localhost:5173",
+        validation_alias="DFIS_CORS_ORIGINS",
+    )
     api_football_key: SecretStr | None = Field(
         default=None, validation_alias="API_FOOTBALL_KEY"
     )
     api_football_base_url: str = Field(
-        default="https://v3.football.api-sports.io",
+        default="https://v3.football.api-sports.com",
         validation_alias="API_FOOTBALL_BASE_URL",
     )
     api_daily_request_budget: int = Field(
