@@ -7,18 +7,18 @@ from datetime import datetime, timezone, timedelta
 from fastapi import FastAPI
 from supabase import create_client, Client
 
-app = FastAPI(title="BayesPoisson Football Engine")
+app = FastAPI(title="DFIS BayesPoisson Engine")
 
 # =========================================================================
-# 1. 环境变量配置（在 Render Dashboard -> Environment 中填入，切勿硬编码）
+# 1. 环境变量安全读取（自动去除误填的引号与空格）
 # =========================================================================
-SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
-SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()  # 后端使用 sb_secret_... 密钥
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().strip('"').strip("'").rstrip("/")
+SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip().strip('"').strip("'")
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip().strip('"').strip("'")
 
+print(f"[启动自检] URL已配置: {bool(SUPABASE_URL)} | KEY长度: {len(SUPABASE_KEY)} | KEY前缀: {SUPABASE_KEY[:10]}...")
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
-# 覆盖欧冠 + 五大联赛（ESPN 免费高速实时数据源）
 LEAGUES = {
     "uefa.champions": "Champions League",
     "eng.1": "Premier League",
@@ -28,7 +28,7 @@ LEAGUES = {
     "fra.1": "Ligue 1",
 }
 
-# 跨数据源队名映射（将 ESPN 队名对齐到 Colab 初始化的 football-data.co.uk 名称）
+# 队名映射（对齐 Colab 初始化数据库）
 TEAM_ALIASES = {
     "Manchester City": "Man City",
     "Manchester United": "Man United",
@@ -72,11 +72,30 @@ TEAM_ALIASES = {
     "SV Werder Bremen": "Werder Bremen",
     "1. FC Heidenheim 1846": "Heidenheim",
     "FC St. Pauli": "St Pauli",
-    "Holstein Kiel": "Holstein Kiel",
+}
+
+# 主场球场经纬度（用于 Open-Meteo 免费实时天气查询）
+STADIUM_COORDS = {
+    "Arsenal": (51.55, -0.11), "Chelsea": (51.48, -0.19), "Tottenham": (51.60, -0.07),
+    "West Ham": (51.54, -0.02), "Liverpool": (53.43, -2.96), "Everton": (53.44, -2.97),
+    "Man City": (53.48, -2.20), "Man United": (53.46, -2.29), "Newcastle": (54.98, -1.62),
+    "Aston Villa": (52.51, -1.88), "Brighton": (50.86, -0.08), "Real Madrid": (40.45, -3.69),
+    "Ath Madrid": (40.44, -3.60), "Barcelona": (41.38, 2.12), "Girona": (41.96, 2.83),
+    "Ath Bilbao": (43.26, -2.95), "Sociedad": (43.30, -1.97), "Betis": (37.36, -5.98),
+    "Sevilla": (37.38, -5.97), "Inter": (45.48, 9.12), "Milan": (45.48, 9.12),
+    "Juventus": (45.11, 7.64), "Atalanta": (45.71, 9.68), "Bologna": (44.49, 11.31),
+    "Napoli": (40.83, 14.19), "Roma": (41.93, 12.45), "Lazio": (41.93, 12.45),
+    "Bayern Munich": (48.22, 11.62), "Dortmund": (51.49, 7.45), "Leverkusen": (51.04, 7.00),
+    "RB Leipzig": (51.35, 12.35), "Stuttgart": (48.79, 9.23), "Ein Frankfurt": (50.07, 8.65),
+    "Paris SG": (48.84, 2.25), "Monaco": (43.73, 7.42), "Lille": (50.61, 3.13),
+    "Brest": (48.40, -4.46), "Marseille": (43.27, 5.40), "Lyon": (45.77, 4.98),
+    "Benfica": (38.75, -9.18), "Sporting CP": (38.76, -9.16), "PSV Eindhoven": (51.44, 5.47),
+    "Feyenoord": (51.89, 4.52), "Club Brugge": (51.19, 3.18), "Celtic": (55.85, -4.21),
 }
 
 LEAGUE_AVG_GOALS = 1.35
-HOME_ADVANTAGE = 1.12
+BETA_0 = math.log(LEAGUE_AVG_GOALS)  # DFIS 全局基准截距
+BETA_H = math.log(1.12)              # DFIS 主场优势系数
 DIXON_COLES_RHO = -0.11
 
 
@@ -85,14 +104,100 @@ def normalize_team_name(raw_name: str) -> str:
 
 
 # =========================================================================
-# 2. 贝叶斯球队战力读取与赛后在线进化
+# 2. 免费实时天气接口（Open-Meteo：检测大雨/大风对总进球的压制）
+# =========================================================================
+def fetch_match_weather(home_team: str, match_dt: datetime) -> tuple[float, str]:
+    coords = STADIUM_COORDS.get(home_team)
+    if not coords:
+        return 1.0, ""
+
+    lat, lon = coords
+    url = (
+        f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
+        f"&hourly=temperature_2m,precipitation,wind_speed_10m&timezone=UTC&forecast_days=3"
+    )
+    try:
+        resp = requests.get(url, timeout=6)
+        resp.raise_for_status()
+        hourly = resp.json().get("hourly", {})
+        times = hourly.get("time", [])
+        target_hour = match_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:00")
+        if target_hour not in times:
+            return 1.0, ""
+
+        idx = times.index(target_hour)
+        temp = hourly["temperature_2m"][idx]
+        precip = float(hourly["precipitation"][idx] or 0.0)
+        wind = float(hourly["wind_speed_10m"][idx] or 0.0)
+
+        weather_mod = 1.0
+        tag = f"{temp}°C"
+        if precip >= 2.5 or wind >= 38.0:
+            weather_mod = 0.89
+            tag += f" 强风雨(降水{precip}mm/风速{wind}km/h)"
+        elif precip >= 0.6 or wind >= 26.0:
+            weather_mod = 0.95
+            tag += f" 小雨有风(降水{precip}mm)"
+        else:
+            tag += " 天气良好"
+        return weather_mod, tag
+    except Exception:
+        return 1.0, ""
+
+
+# =========================================================================
+# 3. Gemini 2.5 Flash 全维度情报评估（伤停/黄牌风险/新闻/替补深度/H2H）
+# =========================================================================
+def analyze_prematch_with_gemini(
+    home_team: str, away_team: str, league: str, match_date: str, weather_tag: str
+) -> tuple[float, float, float, str]:
+    if not GEMINI_API_KEY:
+        return 1.0, 1.0, 1.0, f"【天气: {weather_tag}】" if weather_tag else ""
+
+    prompt = (
+        f"你是一名资深足球量化分析师。请分析：{league}，{home_team}（主）vs {away_team}（客），开球时间 {match_date}，比赛地天气：{weather_tag or '正常'}。\n"
+        f"请综合评估以下 5 个维度：\n"
+        f"1. 核心球员伤病与停赛缺阵；\n"
+        f"2. 累计黄牌停赛风险与下周赛程轮换预期；\n"
+        f"3. 替补席深度与下半场体能续航；\n"
+        f"4. 近期赛前新闻、更衣室士气与战术风格克制（H2H）；\n"
+        f"5. 恶劣天气对总进球节奏的影响。\n"
+        f"输出带阻尼保护的修正倍率：\n"
+        f"- home_mod: 主队进攻修正（严格限制在 0.86 到 1.14 之间，正常为 1.0）\n"
+        f"- away_mod: 客队进攻修正（严格限制在 0.86 到 1.14 之间，正常为 1.0）\n"
+        f"- total_mod: 比赛总进球节奏修正（受天气与保守战术影响，严格限制在 0.88 到 1.10 之间，正常为 1.0）\n"
+        f"- summary: 90字以内中文精炼情报摘要（点出最关键影响因素）。\n"
+        f'严格返回 JSON：{{"home_mod": 1.0, "away_mod": 1.0, "total_mod": 1.0, "summary": "..."}}'
+    )
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
+    }
+
+    try:
+        resp = requests.post(url, json=payload, timeout=14)
+        resp.raise_for_status()
+        text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+        parsed = json.loads(text)
+        h_mod = max(0.86, min(1.14, float(parsed.get("home_mod", 1.0))))
+        a_mod = max(0.86, min(1.14, float(parsed.get("away_mod", 1.0))))
+        t_mod = max(0.88, min(1.10, float(parsed.get("total_mod", 1.0))))
+        raw_sum = str(parsed.get("summary", ""))[:200]
+        full_sum = f"【{weather_tag}】{raw_sum}" if weather_tag else raw_sum
+        return round(h_mod, 3), round(a_mod, 3), round(t_mod, 3), full_sum
+    except Exception:
+        return 1.0, 1.0, 1.0, f"【{weather_tag}】" if weather_tag else ""
+
+
+# =========================================================================
+# 4. 贝叶斯战力读取与赛后动态评级更新
 # =========================================================================
 def get_or_init_team_prior(team_name: str, league: str) -> dict:
-    """读取球队贝叶斯参数；若为欧冠非五大联赛新球队，自动按联赛均值初始化"""
     res = supabase.table("team_bayesian_priors").select("*").eq("team_name", team_name).execute()
     if res.data:
         return res.data[0]
-
     new_team = {
         "team_name": team_name,
         "league": league,
@@ -106,92 +211,38 @@ def get_or_init_team_prior(team_name: str, league: str) -> dict:
 
 
 def update_bayesian_after_match(home_team: str, away_team: str, home_goals: int, away_goals: int, league: str):
-    """完赛后贝叶斯共轭更新（加入过程漂移噪声防止方差坍缩）"""
     h = get_or_init_team_prior(home_team, league)
     a = get_or_init_team_prior(away_team, league)
 
-    # 过程噪声，确保模型对赛季中段状态变化保持灵敏度
-    drift_noise = 0.004
-    h_att_var = min(0.40, float(h["attack_var"]) + drift_noise)
-    h_def_var = min(0.40, float(h["defense_var"]) + drift_noise)
-    a_att_var = min(0.40, float(a["attack_var"]) + drift_noise)
-    a_def_var = min(0.40, float(a["defense_var"]) + drift_noise)
+    drift = 0.004
+    h_att_v = min(0.40, float(h["attack_var"]) + drift)
+    h_def_v = min(0.40, float(h["defense_var"]) + drift)
+    a_att_v = min(0.40, float(a["attack_var"]) + drift)
+    a_def_v = min(0.40, float(a["defense_var"]) + drift)
 
-    # 根据对手防守强弱归一化本场表现
-    obs_h_att = (home_goals / HOME_ADVANTAGE) * (LEAGUE_AVG_GOALS / max(0.5, float(a["defense_mean"])))
-    obs_a_def = obs_h_att
+    home_adv = math.exp(BETA_H)
+    obs_h_att = (home_goals / home_adv) * (LEAGUE_AVG_GOALS / max(0.5, float(a["defense_mean"])))
     obs_a_att = away_goals * (LEAGUE_AVG_GOALS / max(0.5, float(h["defense_mean"])))
-    obs_h_def = obs_a_att
 
-    obs_var = 1.0
-
-    def bayes_step(prior_m, prior_v, obs_val):
-        post_v = 1.0 / (1.0 / prior_v + 1.0 / obs_var)
-        post_m = post_v * (prior_m / prior_v + obs_val / obs_var)
+    def bayes_step(pm, pv, obs):
+        post_v = 1.0 / (1.0 / pv + 1.0)
+        post_m = post_v * (pm / pv + obs)
         return round(post_m, 4), round(post_v, 4)
 
-    new_h_att_m, new_h_att_v = bayes_step(float(h["attack_mean"]), h_att_var, obs_h_att)
-    new_h_def_m, new_h_def_v = bayes_step(float(h["defense_mean"]), h_def_var, obs_h_def)
-    new_a_att_m, new_a_att_v = bayes_step(float(a["attack_mean"]), a_att_var, obs_a_att)
-    new_a_def_m, new_a_def_v = bayes_step(float(a["defense_mean"]), a_def_var, obs_a_def)
+    nh_am, nh_av = bayes_step(float(h["attack_mean"]), h_att_v, obs_h_att)
+    nh_dm, nh_dv = bayes_step(float(h["defense_mean"]), h_def_v, obs_a_att)
+    na_am, na_av = bayes_step(float(a["attack_mean"]), a_att_v, obs_a_att)
+    na_dm, na_dv = bayes_step(float(a["defense_mean"]), a_def_v, obs_h_att)
 
     now_iso = datetime.now(timezone.utc).isoformat()
     supabase.table("team_bayesian_priors").upsert([
-        {
-            "team_name": home_team,
-            "league": h.get("league") or league,
-            "attack_mean": new_h_att_m,
-            "attack_var": new_h_att_v,
-            "defense_mean": new_h_def_m,
-            "defense_var": new_h_def_v,
-            "updated_at": now_iso,
-        },
-        {
-            "team_name": away_team,
-            "league": a.get("league") or league,
-            "attack_mean": new_a_att_m,
-            "attack_var": new_a_att_v,
-            "defense_mean": new_a_def_m,
-            "defense_var": new_a_def_v,
-            "updated_at": now_iso,
-        },
+        {"team_name": home_team, "league": h.get("league") or league, "attack_mean": nh_am, "attack_var": nh_av, "defense_mean": nh_dm, "defense_var": nh_dv, "updated_at": now_iso},
+        {"team_name": away_team, "league": a.get("league") or league, "attack_mean": na_am, "attack_var": na_av, "defense_mean": na_dm, "defense_var": na_dv, "updated_at": now_iso},
     ]).execute()
 
 
 # =========================================================================
-# 3. Gemini 2.5 Flash 赛前基本面与伤停战意分析（带阻尼保护）
-# =========================================================================
-def analyze_prematch_with_gemini(home_team: str, away_team: str, league: str, match_date: str) -> tuple[float, float, str]:
-    if not GEMINI_API_KEY:
-        return 1.0, 1.0, ""
-
-    prompt = (
-        f"分析足球比赛：{league}，{home_team}（主）vs {away_team}（客），开球时间 {match_date}。"
-        f"基于近期伤停、赛程密集度与战意，输出主客队预期进球修正系数（范围严格限制在 0.88 到 1.12 之间，正常为 1.0）及80字以内中文简评。"
-        f'严格返回 JSON：{{"home_mod": 1.0, "away_mod": 1.0, "summary": "..."}}'
-    )
-
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
-    }
-
-    try:
-        resp = requests.post(url, json=payload, timeout=12)
-        resp.raise_for_status()
-        text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-        parsed = json.loads(text)
-        h_mod = max(0.88, min(1.12, float(parsed.get("home_mod", 1.0))))
-        a_mod = max(0.88, min(1.12, float(parsed.get("away_mod", 1.0))))
-        summary = str(parsed.get("summary", ""))[:220]
-        return round(h_mod, 3), round(a_mod, 3), summary
-    except Exception:
-        return 1.0, 1.0, ""
-
-
-# =========================================================================
-# 4. Dixon-Coles 泊松精确比分矩阵与滚球动态推演
+# 5. DFIS 对数线性 λ 计算 + Dixon-Coles 泊松比分矩阵
 # =========================================================================
 def poisson_pmf(k: int, lam: float) -> float:
     if lam <= 0:
@@ -199,7 +250,8 @@ def poisson_pmf(k: int, lam: float) -> float:
     return (lam ** k) * math.exp(-lam) / math.factorial(k)
 
 
-def dixon_coles_tau(x: int, y: int, lam_h: float, lam_a: float, rho: float = DIXON_COLES_RHO) -> float:
+def dixon_coles_tau(x: int, y: int, lam_h: float, lam_a: float) -> float:
+    rho = DIXON_COLES_RHO
     if x == 0 and y == 0:
         return max(0.1, 1.0 - lam_h * lam_a * rho)
     elif x == 0 and y == 1:
@@ -211,37 +263,44 @@ def dixon_coles_tau(x: int, y: int, lam_h: float, lam_a: float, rho: float = DIX
     return 1.0
 
 
-def compute_match_probabilities(
+def compute_dfis_probabilities(
     home_prior: dict,
     away_prior: dict,
     ai_home_mod: float,
     ai_away_mod: float,
+    total_mod: float,
     is_live: bool,
     minute: int,
     curr_h: int,
     curr_a: int,
     espn_state: dict,
 ) -> tuple[float, float, float, dict]:
-    """计算胜平负概率与精确比分矩阵"""
-    base_lam_h = (float(home_prior["attack_mean"]) * float(away_prior["defense_mean"]) / LEAGUE_AVG_GOALS) * HOME_ADVANTAGE * ai_home_mod
-    base_lam_a = (float(away_prior["attack_mean"]) * float(home_prior["defense_mean"]) / LEAGUE_AVG_GOALS) * ai_away_mod
+    # 将存储的场均攻防参数转化为 DFIS 对数空间评级 (A 越大攻击越强，D 越大防守越强)
+    A_H = math.log(max(0.35, float(home_prior["attack_mean"])) / LEAGUE_AVG_GOALS)
+    D_H = -math.log(max(0.35, float(home_prior["defense_mean"])) / LEAGUE_AVG_GOALS)
+    A_A = math.log(max(0.35, float(away_prior["attack_mean"])) / LEAGUE_AVG_GOALS)
+    D_A = -math.log(max(0.35, float(away_prior["defense_mean"])) / LEAGUE_AVG_GOALS)
+
+    # DFIS 核心公式：ln(λ) = β0 + A - D + βh + ln(阵容/天气/情报修正)
+    ln_lam_h = BETA_0 + A_H - D_A + BETA_H + math.log(max(0.5, ai_home_mod * total_mod))
+    ln_lam_a = BETA_0 + A_A - D_H + math.log(max(0.5, ai_away_mod * total_mod))
+
+    base_lam_h = math.exp(ln_lam_h)
+    base_lam_a = math.exp(ln_lam_a)
 
     if not is_live:
         lam_h = max(0.15, min(4.2, base_lam_h))
         lam_a = max(0.15, min(4.2, base_lam_a))
         base_h, base_a = 0, 0
     else:
-        # 剩余时间衰减（按 95 分钟全场基准，90+ 补时保留最小权重窗口）
         rem_minutes = max(2.5, 95.0 - float(minute))
         time_ratio = rem_minutes / 95.0
 
-        # 红牌惩罚与多打少红利
         red_h = espn_state.get("red_home", 0)
         red_a = espn_state.get("red_away", 0)
         red_factor_h = (0.76 ** red_h) * (1.18 ** red_a)
         red_factor_a = (0.76 ** red_a) * (1.18 ** red_h)
 
-        # 末段 75' 后比分落后或打平时的战术压上系数
         late_boost_h, late_boost_a = 1.0, 1.0
         if minute >= 75:
             if curr_h < curr_a:
@@ -256,7 +315,6 @@ def compute_match_probabilities(
         lam_a = max(0.03, base_lam_a * time_ratio * red_factor_a * late_boost_a)
         base_h, base_a = curr_h, curr_a
 
-    # 计算 0..7 额外进球联合分布
     raw_matrix = {}
     total_mass = 0.0
     for dx in range(8):
@@ -281,24 +339,20 @@ def compute_match_probabilities(
         if fh <= 5 and fa <= 5:
             score_probs[f"{fh}-{fa}"] = round(norm_p, 4)
 
-    # 保留概率最高的 12 个波胆写入快照
     top_scores = dict(sorted(score_probs.items(), key=lambda x: x[1], reverse=True)[:12])
     return round(prob_h, 4), round(prob_d, 4), round(prob_a, 4), top_scores
 
 
 # =========================================================================
-# 5. ESPN 数据拉取与五级节流触发器
+# 6. ESPN 实时事件提取与五级节流控制
 # =========================================================================
 def parse_match_minute(display_clock: str, period: int) -> int:
-    """将 '45'+2'' 或 '90'+3'' 解析为连续递进的整型分钟数，确保补时每分钟可区分"""
     if not display_clock:
         return 0
     nums = [int(x) for x in re.findall(r"\d+", display_clock)]
     if not nums:
         return 45 if period == 2 else 0
-    base_min = nums[0]
-    added_min = nums[1] if len(nums) > 1 else 0
-    return base_min + added_min
+    return nums[0] + (nums[1] if len(nums) > 1 else 0)
 
 
 def fetch_espn_event_summary(league_slug: str, event_id: str) -> dict:
@@ -315,34 +369,32 @@ def fetch_espn_event_summary(league_slug: str, event_id: str) -> dict:
             and len(rosters[1].get("roster", [])) >= 11
         )
 
-        # 确定主客队 ID 以统计红牌数
         comp = data.get("header", {}).get("competitions", [{}])[0]
-        home_team_id, away_team_id = "", ""
+        home_id, away_id = "", ""
         for c in comp.get("competitors", []):
             if c.get("homeAway") == "home":
-                home_team_id = str(c.get("id", ""))
+                home_id = str(c.get("id", ""))
             elif c.get("homeAway") == "away":
-                away_team_id = str(c.get("id", ""))
+                away_id = str(c.get("id", ""))
 
         key_events = []
-        red_home, red_away = 0, 0
+        red_h, red_a = 0, 0
         for ev in data.get("keyEvents", []):
             ev_type = (ev.get("type", {}).get("text") or "").lower()
-            team_id = str(ev.get("team", {}).get("id", ""))
+            tid = str(ev.get("team", {}).get("id", ""))
             if "red card" in ev_type:
-                if team_id == home_team_id:
-                    red_home += 1
-                elif team_id == away_team_id:
-                    red_away += 1
-
+                if tid == home_id:
+                    red_h += 1
+                elif tid == away_id:
+                    red_a += 1
             if any(k in ev_type for k in ["goal", "red card", "yellow card", "substitution"]):
                 ev_id = str(ev.get("id") or f"{ev_type}_{ev.get('clock', {}).get('displayValue', '')}")
                 key_events.append(ev_id)
 
         return {
             "lineup_ready": lineup_ready,
-            "red_home": red_home,
-            "red_away": red_away,
+            "red_home": red_h,
+            "red_away": red_a,
             "events_sig": ",".join(sorted(key_events)),
         }
     except Exception:
@@ -350,21 +402,12 @@ def fetch_espn_event_summary(league_slug: str, event_id: str) -> dict:
 
 
 def check_five_tier_trigger(match_row: dict, status: str, minute: int, score_sig: str, espn_state: dict) -> tuple[bool, str, dict]:
-    """
-    五级更新频率控制器：
-    1. 赛前每 6 小时 1 次
-    2. 赛前出官方 11 人首发 1 次
-    3. 比赛中关键事件（进球/红牌/黄牌/换人）即时 1 次
-    4. 比赛 0'~74' 每 15 分钟 1 次
-    5. 比赛 75'~90'+ 每 1 分钟高频更新
-    """
     now = datetime.now(timezone.utc)
     updates = {}
 
     if status == "FINISHED":
         return False, "", updates
 
-    # --- 比赛进行中 ---
     if status in ("IN_PLAY", "PAUSED", "LIVE"):
         curr_hash = f"{score_sig}|{espn_state.get('events_sig', '')}"
         prev_hash = match_row.get("last_event_hash") or ""
@@ -372,17 +415,14 @@ def check_five_tier_trigger(match_row: dict, status: str, minute: int, score_sig
         if prev_bucket is None:
             prev_bucket = -1
 
-        # 0~74分钟按15分钟分桶(0,1,2,3,4)；75分钟起按每分钟分桶(75,76,77...)
         curr_bucket = (minute // 15) if minute < 75 else minute
 
-        # 优先级 1：关键事件（进球、红牌、黄牌、换人）发生变化 -> 立刻重算
         if curr_hash != prev_hash:
             updates["last_event_hash"] = curr_hash
             updates["last_minute_bucket"] = max(prev_bucket, curr_bucket)
             updates["last_pred_at"] = now.isoformat()
             return True, f"关键事件 ({minute}')", updates
 
-        # 优先级 2：跨过 15 分钟常规节点，或处于 75' 后每分钟冲刺阶段
         if curr_bucket > prev_bucket:
             updates["last_minute_bucket"] = curr_bucket
             updates["last_pred_at"] = now.isoformat()
@@ -391,14 +431,11 @@ def check_five_tier_trigger(match_row: dict, status: str, minute: int, score_sig
 
         return False, "", updates
 
-    # --- 赛前阶段 ---
-    # 优先级 3：官方 11 人首发名单首次公布 -> 触发 1 次校准
     if espn_state.get("lineup_ready") and not match_row.get("lineup_confirmed"):
         updates["lineup_confirmed"] = True
         updates["last_pred_at"] = now.isoformat()
         return True, "官方首发已出", updates
 
-    # 优先级 4：赛前基准 / 每 6 小时定期更新
     last_pred_raw = match_row.get("last_pred_at")
     if not last_pred_raw:
         updates["last_pred_at"] = now.isoformat()
@@ -417,11 +454,11 @@ def check_five_tier_trigger(match_row: dict, status: str, minute: int, score_sig
 
 
 # =========================================================================
-# 6. 主巡检路由（供 Cron-job 每分钟调用）
+# 7. 主巡检接口（Cron-job 每分钟访问一次）
 # =========================================================================
 @app.get("/")
 def health_check():
-    return {"service": "BayesPoisson Engine", "status": "running"}
+    return {"service": "DFIS BayesPoisson Engine", "status": "running"}
 
 
 @app.get("/tick")
@@ -430,9 +467,8 @@ def run_tick():
     matches_scanned = 0
     triggered_events = []
 
-    # 预加载数据库现有比赛状态字典，减少查询次数
-    db_matches_res = supabase.table("matches_history").select("*").order("match_date", desc=True).limit(200).execute()
-    db_matches = {row["match_id"]: row for row in (db_matches_res.data or [])}
+    db_res = supabase.table("matches_history").select("*").order("match_date", desc=True).limit(200).execute()
+    db_matches = {row["match_id"]: row for row in (db_res.data or [])}
 
     for slug, league_name in LEAGUES.items():
         sb_url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/scoreboard"
@@ -461,13 +497,8 @@ def run_tick():
             away_score = int(away_c.get("score") or 0)
 
             status_obj = comp.get("status", {})
-            state_type = status_obj.get("type", {}).get("state", "pre")  # pre / in / post
-            if state_type == "in":
-                status = "IN_PLAY"
-            elif state_type == "post":
-                status = "FINISHED"
-            else:
-                status = "SCHEDULED"
+            state_type = status_obj.get("type", {}).get("state", "pre")
+            status = "IN_PLAY" if state_type == "in" else ("FINISHED" if state_type == "post" else "SCHEDULED")
 
             match_date_str = ev.get("date", now.isoformat())
             try:
@@ -478,9 +509,13 @@ def run_tick():
             minute = parse_match_minute(status_obj.get("displayClock", ""), int(status_obj.get("period", 1)))
             existing_row = db_matches.get(match_id)
 
-            # A. 首次见到的新比赛：写入 matches_history 并拉取一次 Gemini 情报
+            # 新比赛：自动拉取赛场实时天气 + Gemini 全维度情报分析
             if not existing_row:
-                ai_h, ai_a, ai_sum = analyze_prematch_with_gemini(home_team, away_team, league_name, match_date_str)
+                weather_mod, weather_tag = fetch_match_weather(home_team, match_dt)
+                ai_h, ai_a, ai_tot, ai_sum = analyze_prematch_with_gemini(
+                    home_team, away_team, league_name, match_date_str, weather_tag
+                )
+                combined_total_mod = round(weather_mod * ai_tot, 3)
                 existing_row = {
                     "match_id": match_id,
                     "league": league_name,
@@ -492,6 +527,7 @@ def run_tick():
                     "status": status,
                     "ai_home_mod": ai_h,
                     "ai_away_mod": ai_a,
+                    "total_goals_mod": combined_total_mod,
                     "ai_summary": ai_sum,
                     "bayesian_updated": False,
                     "last_pred_at": None,
@@ -501,7 +537,6 @@ def run_tick():
                 }
                 supabase.table("matches_history").upsert(existing_row).execute()
 
-            # B. 已完赛且尚未更新贝叶斯参数 -> 执行赛后学习进化
             if status == "FINISHED":
                 if not existing_row.get("bayesian_updated"):
                     update_bayesian_after_match(home_team, away_team, home_score, away_score, league_name)
@@ -514,18 +549,15 @@ def run_tick():
                     triggered_events.append(f"{home_team} vs {away_team} [完赛贝叶斯更新 {home_score}-{away_score}]")
                 continue
 
-            # C. 仅在比赛进行中或距开球 100 分钟内请求详情接口（省流量、防超时）
             minutes_to_kickoff = (match_dt - now).total_seconds() / 60.0
             need_summary = (status == "IN_PLAY") or (-15 <= minutes_to_kickoff <= 100 and not existing_row.get("lineup_confirmed"))
             espn_state = fetch_espn_event_summary(slug, event_id) if need_summary else {}
 
-            # D. 检查五级触发闸门
             score_sig = f"{home_score}-{away_score}"
             should_run, stage_label, state_updates = check_five_tier_trigger(
                 existing_row, status, minute, score_sig, espn_state
             )
 
-            # 同步最新状态/比分
             base_update = {
                 "status": status,
                 "home_score": home_score if status == "IN_PLAY" else None,
@@ -537,15 +569,15 @@ def run_tick():
                     supabase.table("matches_history").update(base_update).eq("match_id", match_id).execute()
                 continue
 
-            # E. 执行泊松概率矩阵计算并写入快照
             home_prior = get_or_init_team_prior(home_team, league_name)
             away_prior = get_or_init_team_prior(away_team, league_name)
 
-            prob_h, prob_d, prob_a, top_scores = compute_match_probabilities(
+            prob_h, prob_d, prob_a, top_scores = compute_dfis_probabilities(
                 home_prior=home_prior,
                 away_prior=away_prior,
                 ai_home_mod=float(existing_row.get("ai_home_mod") or 1.0),
                 ai_away_mod=float(existing_row.get("ai_away_mod") or 1.0),
+                total_mod=float(existing_row.get("total_goals_mod") or 1.0),
                 is_live=(status == "IN_PLAY"),
                 minute=minute,
                 curr_h=home_score,
