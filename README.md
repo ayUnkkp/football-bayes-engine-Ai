@@ -104,8 +104,8 @@ These are transparent starting parameters, not claims of optimal values. They mu
 
 The team-strength engine above is **not yet a complete match-outcome probability model**. The planned next layer estimates expected goals for each team:
 
-- \(\lambda_H\): expected home goals
-- \(\lambda_A\): expected away goals
+- $\lambda_H$: expected home goals
+- $\lambda_A$: expected away goals
 
 A candidate score model is Poisson:
 
@@ -151,14 +151,14 @@ If later validated as useful, a separate odds-informed forecast may be calculate
 P^{informed}_k=(1-w)P^{model}_k+wP^{market}_k
 ]
 
-where (0\leq w\leq w_{max}\). The model-only probabilities remain unchanged and are always stored separately. The initial production weight is (w=0); missing, stale, incomplete, or unreliable odds also imply (w=0). A non-zero weight may only be selected using past training/validation data and retained if it improves chronological out-of-sample evaluation.
+where (0\leq w\leq w_{max}$. The model-only probabilities remain unchanged and are always stored separately. The initial production weight is (w=0); missing, stale, incomplete, or unreliable odds also imply (w=0). A non-zero weight may only be selected using past training/validation data and retained if it improves chronological out-of-sample evaluation.
 
 ### 4. Evaluation and safeguards
 
 DFIS is designed to evaluate probability quality rather than betting returns. Planned evaluation includes:
 
-- **Multiclass log loss:** \(-\frac{1}{N}\sum_n\log p_{n,y_n}\).
-- **Multiclass Brier score:** \(\frac{1}{N}\sum_n\sum_{k\in\{H,D,A\}}(p_{n,k}-y_{n,k})^2\), where \(y\) is the one-hot observed outcome.
+- **Multiclass log loss:** $-\frac{1}{N}\sum_n\log p_{n,y_n}$.
+- **Multiclass Brier score:** $\frac{1}{N}\sum_n\sum_{k\in\{H,D,A\}}(p_{n,k}-y_{n,k})^2$, where $y$ is the one-hot observed outcome.
 - **Calibration:** compare predicted probability ranges with observed outcome frequencies.
 - **Accuracy:** report the most-probable class hit rate as a secondary metric.
 
