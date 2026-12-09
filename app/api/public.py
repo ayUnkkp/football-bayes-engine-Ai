@@ -63,7 +63,7 @@ def get_match_prediction(match_id: UUID, response: Response):
     _database().table("matches").select("match_id").eq("match_id", str(match_id)).limit(1).execute()
     result = (
         _database()
-        .table("prediction_snapshots")
+        .table("dfis_prediction_snapshots")
         .select("*")
         .eq("match_id", str(match_id))
         .order("created_at", desc=True)
@@ -81,7 +81,7 @@ def get_team_strength(team_id: UUID, response: Response):
     """Return the latest persisted dynamic attack/defence state for a team."""
     result = (
         _database()
-        .table("team_strength_states")
+        .table("dfis_team_strength_states")
         .select("*")
         .eq("team_id", str(team_id))
         .order("updated_at", desc=True)
