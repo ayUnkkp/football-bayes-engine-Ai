@@ -9,6 +9,9 @@ __pycache__/
 .coverage
 htmlcov/
 dist/
+# Local persistent API request budget ledger
+data/*.sqlite3
+data/*.db
 build/
 *.egg-info/
 .DS_Store
