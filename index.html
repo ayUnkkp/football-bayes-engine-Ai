@@ -3,20 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>DFIS · 贝叶斯泊松量化预测终端</title>
+  <title>AI 贝叶斯泊松足球预测终端</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <style>
     body {
-      background-color: #090d16;
+      background-color: #0b0f19;
       color: #e2e8f0;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
-    }
-    .font-mono {
-      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     }
     ::-webkit-scrollbar { width: 6px; height: 6px; }
     ::-webkit-scrollbar-track { background: #0f172a; }
@@ -25,32 +19,27 @@
       transition: transform 0.12s ease, box-shadow 0.12s ease;
     }
     .matrix-cell:hover {
-      transform: scale(1.07);
+      transform: scale(1.06);
       z-index: 10;
       box-shadow: 0 0 0 2px #38bdf8;
-    }
-    .hud-glass {
-      background: rgba(11, 17, 32, 0.94);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
     }
   </style>
 </head>
 <body class="min-h-screen flex flex-col">
 
   <!-- 顶部导航栏 -->
-  <header class="sticky top-0 z-30 bg-slate-950/90 backdrop-blur border-b border-slate-800/90 px-4 py-3">
+  <header class="sticky top-0 z-30 bg-slate-900/90 backdrop-blur border-b border-slate-800 px-4 py-3">
     <div class="max-w-7xl mx-auto flex items-center justify-between gap-2">
       <div class="flex items-center gap-2.5">
         <div class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></div>
         <h1 class="text-base sm:text-lg font-bold tracking-tight text-white">
-          DFIS · BayesPoisson <span class="text-sky-400 font-mono font-normal text-xs ml-1.5">GLM-DixonColes v2</span>
+          BayesPoisson <span class="text-sky-400 font-normal text-xs sm:text-sm ml-1">AI 赛果概率终端</span>
         </h1>
       </div>
       <div class="flex items-center gap-2">
-        <span id="last-updated" class="text-[11px] font-mono text-slate-400 hidden sm:inline">SYNCING...</span>
-        <button onclick="loadAllData()" class="px-3 py-1.5 text-xs font-mono font-medium bg-slate-900 hover:bg-slate-800 text-sky-400 border border-slate-700 rounded-lg transition active:scale-95">
-          ↻ REFRESH
+        <span id="last-updated" class="text-[11px] text-slate-400 hidden sm:inline">同步中...</span>
+        <button onclick="loadAllData()" class="px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700 rounded-lg transition active:scale-95">
+          刷新数据
         </button>
       </div>
     </div>
@@ -71,66 +60,61 @@
   <!-- 主体内容区 -->
   <main class="flex-1 max-w-7xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-4 p-3 sm:p-4">
 
-    <!-- 左侧：比赛列表 -->
+    <!-- 左侧：简洁比赛列表 -->
     <section id="match-list-panel" class="lg:col-span-5 flex flex-col gap-2.5">
       <div id="match-list" class="flex flex-col gap-2.5">
-        <div class="p-8 text-center text-slate-400 text-sm font-mono bg-slate-900/50 rounded-xl border border-slate-800">
-          Connecting to Supabase telemetry...
+        <div class="p-8 text-center text-slate-400 text-sm bg-slate-900/50 rounded-xl border border-slate-800">
+          正在加载比赛数据...
         </div>
       </div>
     </section>
 
-    <!-- 右侧：比赛概率矩阵与深度量化详情 -->
+    <!-- 右侧：简洁直观的比赛预测详情 -->
     <section id="match-detail-panel" class="hidden lg:block lg:col-span-7">
       <div id="detail-content" class="sticky top-28 bg-slate-900/80 border border-slate-800 rounded-2xl p-4 sm:p-6 shadow-xl">
-        <div class="py-20 text-center text-slate-500 text-sm font-mono">
-          ← Select a fixture to inspect λ parameters &amp; Poisson matrix
+        <div class="py-20 text-center text-slate-500 text-sm">
+          请在左侧选择一场比赛查看预测详情
         </div>
       </div>
     </section>
 
   </main>
 
-  <!-- 悬浮窗 1：波胆矩阵鼠标跟随数学透视 HUD -->
-  <div id="matrix-hud" class="hidden fixed z-50 pointer-events-none w-72 hud-glass border border-sky-500/60 rounded-xl p-3.5 shadow-2xl shadow-sky-950/60 text-xs">
-    <div class="flex items-center justify-between border-b border-slate-800 pb-1.5 mb-2">
-      <span class="font-mono font-bold text-sky-400" id="hud-score-title">SCORE 0-0</span>
-      <span class="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-emerald-300" id="hud-prob-badge">0.00%</span>
+  <!-- 轻量化波胆悬停提示框（通俗易懂版） -->
+  <div id="matrix-hud" class="hidden fixed z-50 pointer-events-none w-56 bg-slate-900/95 backdrop-blur border border-slate-700 rounded-xl p-3 shadow-2xl text-xs">
+    <div class="flex items-center justify-between border-b border-slate-800 pb-1.5 mb-1.5">
+      <span class="font-bold text-white" id="hud-score-title">比分 0-0</span>
+      <span class="font-mono font-bold text-sky-400" id="hud-prob-badge">0.0%</span>
     </div>
-    <div class="space-y-1.5 font-mono text-[11px]">
-      <div class="text-slate-400" id="hud-formula">P(H=0,A=0) = P(H)·P(A)·τ</div>
+    <div class="space-y-1 text-[11px] text-slate-300">
       <div class="flex justify-between">
-        <span class="text-slate-400">边缘概率 P(H) / P(A):</span>
-        <span class="text-slate-200" id="hud-marginals">-- / --</span>
+        <span class="text-slate-400">公平参考赔率：</span>
+        <span class="font-mono font-semibold text-white" id="hud-odds">--</span>
       </div>
       <div class="flex justify-between">
-        <span class="text-slate-400">Dixon-Coles 修正 τ:</span>
-        <span class="text-amber-300" id="hud-tau">1.000</span>
-      </div>
-      <div class="flex justify-between border-t border-slate-800/80 pt-1.5">
-        <span class="text-slate-400">无抽水公平赔率 (1/P):</span>
-        <span class="text-white font-bold" id="hud-odds">--</span>
+        <span class="text-slate-400">主队进球概率：</span>
+        <span class="font-mono" id="hud-home-p">--</span>
       </div>
       <div class="flex justify-between">
-        <span class="text-slate-400">+EV 最低可投赔率:</span>
-        <span class="text-emerald-400" id="hud-ev-odds">--</span>
+        <span class="text-slate-400">客队进球概率：</span>
+        <span class="font-mono" id="hud-away-p">--</span>
       </div>
     </div>
   </div>
 
-  <!-- 悬浮窗 2：DFIS 对数线性方程与贝叶斯先验参数透视 Modal -->
-  <div id="dfis-modal" class="hidden fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4" onclick="if(event.target===this) toggleDfisModal(false)">
-    <div class="w-full max-w-2xl hud-glass border border-sky-500/50 rounded-2xl p-5 sm:p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
+  <!-- 点击“查看计算过程”弹出的详细推导窗口 -->
+  <div id="calc-modal" class="hidden fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4" onclick="if(event.target===this) toggleCalcModal(false)">
+    <div class="w-full max-w-2xl bg-slate-900 border border-slate-700 rounded-2xl p-5 sm:p-6 shadow-2xl max-h-[88vh] overflow-y-auto">
       <div class="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
         <div>
-          <span class="text-[11px] font-mono text-sky-400 uppercase tracking-wider">DFIS LOG-LINEAR POISSON TELEMETRY</span>
-          <h3 class="text-base font-bold text-white mt-0.5" id="modal-match-title">DFIS 数学参数拆解</h3>
+          <h3 class="text-base font-bold text-white" id="modal-match-title">预测计算过程拆解</h3>
+          <p class="text-xs text-slate-400 mt-0.5">基于 DFIS 贝叶斯攻防评级与泊松分布联合推演</p>
         </div>
-        <button onclick="toggleDfisModal(false)" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono text-xs">
-          ✕ ESC
+        <button onclick="toggleCalcModal(false)" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium">
+          关闭
         </button>
       </div>
-      <div id="dfis-modal-body" class="space-y-4 text-xs"></div>
+      <div id="calc-modal-body" class="space-y-4 text-xs leading-relaxed"></div>
     </div>
   </div>
 
@@ -139,10 +123,9 @@
     const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_iLco-p-9OOLAvhF-KEQiWw_hnvXd4sb";
     const sbClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
 
-    // DFIS 模型全局常数（与后端 app.py 严格一致）
     const LEAGUE_AVG_GOALS = 1.35;
-    const BETA_0 = Math.log(LEAGUE_AVG_GOALS); // 0.3001
-    const BETA_H = Math.log(1.12);             // 0.1133
+    const BETA_0 = Math.log(LEAGUE_AVG_GOALS);
+    const BETA_H = Math.log(1.12);
     const DIXON_COLES_RHO = -0.11;
 
     let allMatches = [];
@@ -182,7 +165,7 @@
     }
 
     // =========================================================================
-    // 1. 拉取 Supabase 数据（含可选的 team_bayesian_priors 贝叶斯参数）
+    // 1. 读取数据
     // =========================================================================
     async function loadAllData() {
       try {
@@ -219,7 +202,7 @@
           snapshotsByMatch[s.match_id].push(s);
         }
 
-        document.getElementById("last-updated").textContent = `SYNC ${new Date().toLocaleTimeString()}`;
+        document.getElementById("last-updated").textContent = `更新于 ${new Date().toLocaleTimeString()}`;
         renderMatchList();
 
         if (window.innerWidth >= 1024 && !selectedMatchId && allMatches.length > 0) {
@@ -230,14 +213,14 @@
       } catch (err) {
         document.getElementById("match-list").innerHTML = `
           <div class="p-5 bg-rose-950/40 border border-rose-800/60 rounded-xl text-rose-300 text-xs leading-relaxed">
-            <div class="font-bold text-sm mb-1">读取 Supabase 失败</div>
+            <div class="font-bold text-sm mb-1">读取数据失败</div>
             <div class="font-mono">${err.message || JSON.stringify(err)}</div>
           </div>`;
       }
     }
 
     // =========================================================================
-    // 2. 渲染左侧比赛列表（增加 λ 速览角标）
+    // 2. 左侧比赛列表（保持简洁易读）
     // =========================================================================
     function renderMatchList() {
       const container = document.getElementById("match-list");
@@ -267,16 +250,10 @@
         const wD = latest ? Math.max(8, latest.prob_draw * 100) : 33.3;
         const wA = latest ? Math.max(8, latest.prob_away * 100) : 33.3;
 
-        // 快速计算该场预期 λ 展示在列表卡片上
-        const mathParams = computeMatchMathDetails(m, latest);
-        const lamTag = latest
-          ? `<span class="text-[10px] font-mono text-sky-400/90 bg-sky-950/50 border border-sky-800/40 px-1.5 py-0.5 rounded">λ ${mathParams.lamH.toFixed(2)} : ${mathParams.lamA.toFixed(2)}</span>`
-          : "";
-
-        let badgeHtml = `<span class="text-slate-400 font-mono">${formatLocalTime(m.match_date)}</span>`;
+        let badgeHtml = `<span class="text-slate-400">${formatLocalTime(m.match_date)}</span>`;
         if (isLive) {
           const minText = latest && latest.minute ? `${latest.minute}'` : "LIVE";
-          badgeHtml = `<span class="px-2 py-0.5 rounded bg-rose-500/20 text-rose-400 font-mono font-semibold animate-pulse">● ${minText}</span>`;
+          badgeHtml = `<span class="px-2 py-0.5 rounded bg-rose-500/20 text-rose-400 font-semibold animate-pulse">● ${minText}</span>`;
         } else if (isFinished) {
           badgeHtml = `<span class="px-2 py-0.5 rounded bg-slate-800 text-slate-400">已完赛</span>`;
         } else if (latest && latest.stage_label) {
@@ -290,11 +267,8 @@
         return `
           <div onclick="selectMatch('${m.match_id}', true)"
                class="cursor-pointer rounded-xl p-3.5 border transition ${isSelected ? 'bg-slate-800/90 border-sky-500 shadow-lg shadow-sky-950/30' : 'bg-slate-900/70 border-slate-800/90 hover:border-slate-700'}">
-            <div class="flex items-center justify-between text-[11px] mb-2 gap-1">
-              <div class="flex items-center gap-1.5">
-                <span class="font-medium text-slate-400">${formatLeague(m.league)}</span>
-                ${lamTag}
-              </div>
+            <div class="flex items-center justify-between text-[11px] mb-2">
+              <span class="font-medium text-slate-400">${formatLeague(m.league)}</span>
               ${badgeHtml}
             </div>
 
@@ -306,9 +280,9 @@
 
             <div class="mt-3">
               <div class="flex justify-between text-[11px] font-mono mb-1">
-                <span class="text-emerald-400">1: ${pH}%</span>
-                <span class="text-slate-400">X: ${pD}%</span>
-                <span class="text-amber-400">2: ${pA}%</span>
+                <span class="text-emerald-400">主胜 ${pH}%</span>
+                <span class="text-slate-400">平局 ${pD}%</span>
+                <span class="text-amber-400">客胜 ${pA}%</span>
               </div>
               <div class="w-full h-1.5 rounded-full overflow-hidden flex bg-slate-800">
                 <div style="width:${wH}%" class="bg-emerald-500"></div>
@@ -322,7 +296,7 @@
     }
 
     // =========================================================================
-    // 3. DFIS 数学参数推演与 Dixon-Coles 泊松矩阵引擎
+    // 3. 后台计算与推导详情生成（供“查看计算过程”弹窗调用）
     // =========================================================================
     function poissonPmf(k, lambda) {
       if (k < 0) return 0;
@@ -412,7 +386,6 @@
         if (!hasDbPriors) {
           preLamH = lamH;
           preLamA = lamA;
-          // 从 λ 反推等效净评级差
           A_H = Math.log(lamH) - BETA_0 - BETA_H - Math.log(Math.max(0.5, aiH * totMod));
           D_A = 0;
           A_A = Math.log(lamA) - BETA_0 - Math.log(Math.max(0.5, aiA * totMod));
@@ -420,35 +393,15 @@
         }
       }
 
-      // 计算香农信息熵 H(X) = -Σ p * log2(p)
       const probs = [pH, pD, pA].filter(p => p > 0);
       const entropy = -probs.reduce((acc, p) => acc + p * Math.log2(p), 0);
-      const maxEntropy = Math.log2(3); // 1.58496 bits
-      const certaintyPct = Math.max(0, Math.min(100, (1 - entropy / maxEntropy) * 100));
+      const certaintyPct = Math.max(0, Math.min(100, (1 - entropy / Math.log2(3)) * 100));
 
       return {
-        isLive,
-        baseH,
-        baseA,
-        pH,
-        pD,
-        pA,
-        lamH,
-        lamA,
-        preLamH,
-        preLamA,
-        A_H,
-        D_H,
-        A_A,
-        D_A,
-        aiH,
-        aiA,
-        totMod,
-        hasDbPriors,
-        hPrior,
-        aPrior,
-        entropy,
-        certaintyPct
+        isLive, baseH, baseA, pH, pD, pA,
+        lamH, lamA, preLamH, preLamA,
+        A_H, D_H, A_A, D_A, aiH, aiA, totMod,
+        hasDbPriors, hPrior, aPrior, entropy, certaintyPct
       };
     }
 
@@ -476,7 +429,6 @@
         rawGrid.push(row);
       }
 
-      // 归一化并组装完整格子遥测数据
       const matrix = [];
       const allCells = [];
       currentCellMap = {};
@@ -494,8 +446,7 @@
           const cellObj = {
             ...item,
             prob,
-            fairOdds: prob > 0.002 ? (1 / prob).toFixed(2) : "∞",
-            evOdds: prob > 0.002 ? (1.05 / prob).toFixed(2) : "∞"
+            fairOdds: prob > 0.002 ? (1 / prob).toFixed(2) : "--"
           };
           row.push(cellObj);
           allCells.push(cellObj);
@@ -517,23 +468,18 @@
     }
 
     // =========================================================================
-    // 4. 悬浮窗交互控制（矩阵跟随浮窗 + DFIS 公式透视窗）
+    // 4. 悬停提示框与“查看计算过程”弹窗控制
     // =========================================================================
     function showCellHud(e, scoreKey) {
       const cell = currentCellMap[scoreKey];
       if (!cell) return;
       const hud = document.getElementById("matrix-hud");
 
-      document.getElementById("hud-score-title").textContent = `SCORE ${cell.score}`;
-      document.getElementById("hud-prob-badge").textContent = `${(cell.prob * 100).toFixed(2)}%`;
-      document.getElementById("hud-formula").textContent =
-        `P(${cell.h},${cell.a}) = ${(cell.pH_marg * 100).toFixed(1)}% × ${(cell.pA_marg * 100).toFixed(1)}% × ${cell.tau.toFixed(3)}`;
-      document.getElementById("hud-marginals").textContent =
-        `${(cell.pH_marg * 100).toFixed(1)}% / ${(cell.pA_marg * 100).toFixed(1)}%`;
-      document.getElementById("hud-tau").textContent =
-        cell.tau === 1.0 ? "1.000 (无低分修正)" : `${cell.tau.toFixed(4)} (ρ=-0.11)`;
+      document.getElementById("hud-score-title").textContent = `比分 ${cell.score}`;
+      document.getElementById("hud-prob-badge").textContent = `${(cell.prob * 100).toFixed(1)}%`;
       document.getElementById("hud-odds").textContent = cell.fairOdds;
-      document.getElementById("hud-ev-odds").textContent = `> ${cell.evOdds} (+5% EV)`;
+      document.getElementById("hud-home-p").textContent = `${(cell.pH_marg * 100).toFixed(1)}%`;
+      document.getElementById("hud-away-p").textContent = `${(cell.pA_marg * 100).toFixed(1)}%`;
 
       hud.classList.remove("hidden");
       moveCellHud(e);
@@ -543,7 +489,7 @@
       const hud = document.getElementById("matrix-hud");
       if (hud.classList.contains("hidden")) return;
 
-      const pad = 16;
+      const pad = 14;
       const rect = hud.getBoundingClientRect();
       let x = (e.clientX || 20) + pad;
       let y = (e.clientY || 20) + pad;
@@ -562,21 +508,21 @@
       document.getElementById("matrix-hud").classList.add("hidden");
     }
 
-    function toggleDfisModal(show) {
-      const modal = document.getElementById("dfis-modal");
+    function toggleCalcModal(show) {
+      const modal = document.getElementById("calc-modal");
       if (show) modal.classList.remove("hidden");
       else modal.classList.add("hidden");
     }
 
     document.addEventListener("keydown", e => {
       if (e.key === "Escape") {
-        toggleDfisModal(false);
+        toggleCalcModal(false);
         hideCellHud();
       }
     });
 
     // =========================================================================
-    // 5. 渲染右侧比赛详情
+    // 5. 渲染右侧比赛详情（普通人友好版 + 右上角“查看计算过程”按钮）
     // =========================================================================
     function selectMatch(matchId, scrollMobile = true) {
       selectedMatchId = matchId;
@@ -604,56 +550,61 @@
       const snaps = snapshotsByMatch[matchId] || [];
       const latest = snaps[0];
       const { details, matrix, maxProb, top5, over25, bttsYes, expTotalGoals } = buildScoreMatrix(m, latest);
-      const { pH, pD, pA, lamH, lamA, preLamH, preLamA, A_H, D_H, A_A, D_A, aiH, aiA, totMod, hasDbPriors, hPrior, aPrior, entropy, certaintyPct, isLive } = details;
+      const { pH, pD, pA, lamH, lamA, preLamH, preLamA, A_H, D_H, A_A, D_A, aiH, aiA, totMod, hasDbPriors, hPrior, aPrior, certaintyPct, isLive } = details;
 
       const fairOdds = p => (p > 0.01 ? (1 / p).toFixed(2) : "--");
-      const cleanSheetH = (Math.exp(-lamA) * 100).toFixed(1);
-      const cleanSheetA = (Math.exp(-lamH) * 100).toFixed(1);
 
-      // 填充 DFIS 数学透视悬浮窗内容
-      document.getElementById("modal-match-title").textContent = `${m.home_team} vs ${m.away_team} · 参数追踪`;
-      document.getElementById("dfis-modal-body").innerHTML = `
-        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 font-mono space-y-1.5">
-          <div class="text-sky-400 font-bold mb-1">1. DFIS 对数线性预期进球方程 (Log-Linear GLM)</div>
-          <div class="text-slate-300">ln(λ_H) = β₀ + A_H - D_A + β_h + ln(mod_H · mod_tot)</div>
-          <div class="text-emerald-400">
-            ln(λ_H) = ${BETA_0.toFixed(3)} + (${A_H.toFixed(3)}) - (${D_A.toFixed(3)}) + ${BETA_H.toFixed(3)} + (${Math.log(aiH * totMod).toFixed(3)}) = ${Math.log(preLamH).toFixed(3)}
-            ⇒ <span class="font-bold underline">λ_H = ${preLamH.toFixed(3)}</span>
-          </div>
-          <div class="text-slate-300 pt-1">ln(λ_A) = β₀ + A_A - D_H + ln(mod_A · mod_tot)</div>
-          <div class="text-amber-400">
-            ln(λ_A) = ${BETA_0.toFixed(3)} + (${A_A.toFixed(3)}) - (${D_H.toFixed(3)}) + (${Math.log(aiA * totMod).toFixed(3)}) = ${Math.log(preLamA).toFixed(3)}
-            ⇒ <span class="font-bold underline">λ_A = ${preLamA.toFixed(3)}</span>
-          </div>
-          ${isLive ? `<div class="text-rose-400 pt-1">● 滚球剩余时间衰减后当前有效值：λ_H(rem) = ${lamH.toFixed(3)}, λ_A(rem) = ${lamA.toFixed(3)}</div>` : ""}
+      // 填充“查看计算过程”弹窗内容（通俗解释 + 精确公式并行）
+      document.getElementById("modal-match-title").textContent = `${m.home_team} vs ${m.away_team} · 预测计算过程`;
+      document.getElementById("calc-modal-body").innerHTML = `
+        <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-4">
+          <div class="font-bold text-sky-400 mb-1.5">第一步：读取两队历史攻防底盘（贝叶斯战力库）</div>
+          ${hasDbPriors ? `
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-slate-300">
+              <div class="bg-slate-900/90 p-2.5 rounded-lg border border-slate-800/80">
+                <div class="font-semibold text-emerald-400 mb-1">${m.home_team}（主队）</div>
+                <div>场均进攻能力：<span class="font-mono text-white">${Number(hPrior.attack_mean).toFixed(2)} 球</span>（评级 A_H = ${A_H >= 0 ? '+' : ''}${A_H.toFixed(3)}）</div>
+                <div>场均防守失球：<span class="font-mono text-white">${Number(hPrior.defense_mean).toFixed(2)} 球</span>（评级 D_H = ${D_H >= 0 ? '+' : ''}${D_H.toFixed(3)}）</div>
+              </div>
+              <div class="bg-slate-900/90 p-2.5 rounded-lg border border-slate-800/80">
+                <div class="font-semibold text-amber-400 mb-1">${m.away_team}（客队）</div>
+                <div>场均进攻能力：<span class="font-mono text-white">${Number(aPrior.attack_mean).toFixed(2)} 球</span>（评级 A_A = ${A_A >= 0 ? '+' : ''}${A_A.toFixed(3)}）</div>
+                <div>场均防守失球：<span class="font-mono text-white">${Number(aPrior.defense_mean).toFixed(2)} 球</span>（评级 D_A = ${D_A >= 0 ? '+' : ''}${D_A.toFixed(3)}）</div>
+              </div>
+            </div>
+          ` : `<p class="text-slate-400">当前根据本场最新快照反推两队等效攻防强度（在 Supabase 开启 team_bayesian_priors 读取权限后可查看原始赛季均值）。</p>`}
         </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 font-mono">
-          <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5">
-            <div class="text-emerald-400 font-bold mb-1.5">2. 主队贝叶斯先验 (${m.home_team})</div>
-            ${hasDbPriors ? `
-              <div>进攻均值 μ_att: <span class="text-white">${Number(hPrior.attack_mean).toFixed(3)}</span> (方差 σ²=${Number(hPrior.attack_var).toFixed(3)})</div>
-              <div>防守失球 μ_def: <span class="text-white">${Number(hPrior.defense_mean).toFixed(3)}</span> (方差 σ²=${Number(hPrior.defense_var).toFixed(3)})</div>
-              <div>对数攻击评级 A_H: <span class="text-emerald-300">${A_H >= 0 ? '+' : ''}${A_H.toFixed(3)}</span></div>
-              <div>对数防守评级 D_H: <span class="text-emerald-300">${D_H >= 0 ? '+' : ''}${D_H.toFixed(3)}</span></div>
-            ` : `<div class="text-slate-400">当前从快照反推等效 λ（开启 team_bayesian_priors 公开读取后可显示原始 μ 与 σ²）</div>`}
-          </div>
-
-          <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5">
-            <div class="text-amber-400 font-bold mb-1.5">3. 客队贝叶斯先验 (${m.away_team})</div>
-            ${hasDbPriors ? `
-              <div>进攻均值 μ_att: <span class="text-white">${Number(aPrior.attack_mean).toFixed(3)}</span> (方差 σ²=${Number(aPrior.attack_var).toFixed(3)})</div>
-              <div>防守失球 μ_def: <span class="text-white">${Number(aPrior.defense_mean).toFixed(3)}</span> (方差 σ²=${Number(aPrior.defense_var).toFixed(3)})</div>
-              <div>对数攻击评级 A_A: <span class="text-amber-300">${A_A >= 0 ? '+' : ''}${A_A.toFixed(3)}</span></div>
-              <div>对数防守评级 D_A: <span class="text-amber-300">${D_A >= 0 ? '+' : ''}${D_A.toFixed(3)}</span></div>
-            ` : `<div class="text-slate-400">当前从快照反推等效 λ（开启 team_bayesian_priors 公开读取后可显示原始 μ 与 σ²）</div>`}
-          </div>
+        <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-4">
+          <div class="font-bold text-sky-400 mb-1.5">第二步：叠加主场优势、伤停情报与球场天气</div>
+          <ul class="space-y-1 text-slate-300 list-disc list-inside">
+            <li>主场优势加成：<span class="font-mono text-white">+12%</span>（对数系数 β_h = +${BETA_H.toFixed(3)}）</li>
+            <li>AI 赛前情报修正：主队 <span class="font-mono text-emerald-400">${aiH.toFixed(2)}x</span>，客队 <span class="font-mono text-amber-400">${aiA.toFixed(2)}x</span></li>
+            <li>天气与比赛节奏总进球修正：<span class="font-mono text-white">${totMod.toFixed(2)}x</span></li>
+          </ul>
         </div>
 
-        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 font-mono">
-          <div class="text-sky-400 font-bold mb-1">4. 信息熵与外生修正因子</div>
-          <div>AI 进攻修正: 主 <span class="text-white">${aiH.toFixed(3)}x</span> / 客 <span class="text-white">${aiA.toFixed(3)}x</span> | 天气与节奏总球修正: <span class="text-white">${totMod.toFixed(3)}x</span></div>
-          <div class="mt-1">香农熵 H(X) = -Σ p·log₂(p) = <span class="text-amber-300">${entropy.toFixed(3)} bits</span> (上限 1.585 bits · 确定性指数 ${certaintyPct.toFixed(1)}%)</div>
+        <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-4">
+          <div class="font-bold text-sky-400 mb-1.5">第三步：计算双方预期进球数（λ）</div>
+          <p class="text-slate-400 mb-2">通过 DFIS 对数线性公式 <span class="font-mono text-slate-200">ln(λ) = β₀ + 进攻评级 - 对手防守评级 + 修正项</span> 得出：</p>
+          <div class="grid grid-cols-2 gap-3 font-mono">
+            <div class="bg-emerald-950/30 border border-emerald-800/40 rounded-lg p-2.5 text-center">
+              <div class="text-emerald-300 text-[11px]">${m.home_team} 预期进球 (λ_H)</div>
+              <div class="text-lg font-bold text-emerald-400 mt-0.5">${lamH.toFixed(2)} 球</div>
+            </div>
+            <div class="bg-amber-950/30 border border-amber-800/40 rounded-lg p-2.5 text-center">
+              <div class="text-amber-300 text-[11px]">${m.away_team} 预期进球 (λ_A)</div>
+              <div class="text-lg font-bold text-amber-400 mt-0.5">${lamA.toFixed(2)} 球</div>
+            </div>
+          </div>
+          ${isLive ? `<div class="mt-2 text-rose-400">当前为滚球进行中状态，已按剩余比赛时间及红牌/比分情况动态衰减剩余预期进球。</div>` : ""}
+        </div>
+
+        <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-4">
+          <div class="font-bold text-sky-400 mb-1.5">第四步：泊松分布推演 36 种比分并汇总胜平负</div>
+          <p class="text-slate-300">
+            将 <span class="font-mono text-white">λ_H = ${lamH.toFixed(2)}</span> 与 <span class="font-mono text-white">λ_A = ${lamA.toFixed(2)}</span> 代入泊松公式 <span class="font-mono text-slate-200">P(X=k) = (λ^k · e^-λ) / k!</span>，结合 Dixon-Coles 低比分修正（ρ = -0.11）算出 0-0 到 5-5 共 36 种比分的各自概率，最后把所有主胜比分相加得到 <span class="text-emerald-400 font-bold">${(pH * 100).toFixed(1)}%</span>、平局比分相加得到 <span class="text-sky-400 font-bold">${(pD * 100).toFixed(1)}%</span>、客胜比分相加得到 <span class="text-amber-400 font-bold">${(pA * 100).toFixed(1)}%</span>（当前预测确定性指数：<span class="font-mono text-white">${certaintyPct.toFixed(0)}%</span>）。
+          </p>
         </div>
       `;
 
@@ -683,7 +634,7 @@
                 onmousemove="moveCellHud(event)"
                 onmouseleave="hideCellHud()"
                 onclick="showCellHud(event, '${cell.score}')"
-                class="matrix-cell cursor-crosshair p-1.5 sm:p-2 text-center rounded-lg border ${isTop ? 'border-white/40' : 'border-slate-800/50'}">
+                class="matrix-cell cursor-pointer p-1.5 sm:p-2 text-center rounded-lg border ${isTop ? 'border-white/40' : 'border-slate-800/50'}">
               <div class="text-[10px] text-slate-300/80 font-mono">${h}-${a}</div>
               <div class="text-xs sm:text-sm font-mono ${textClass}">${pct}%</div>
             </td>`;
@@ -708,53 +659,33 @@
       document.getElementById("detail-content").innerHTML = `
         <div class="flex items-center justify-between gap-2 mb-3">
           <button onclick="backToMobileList()" class="lg:hidden inline-flex items-center gap-1.5 text-xs font-medium text-sky-400 bg-slate-800 px-3 py-1.5 rounded-lg">
-            ← 返回列表
+            ← 返回比赛列表
           </button>
-          <span class="text-xs font-mono text-slate-400 hidden lg:inline">${formatLeague(m.league)} · ${formatLocalTime(m.match_date)}</span>
-          <button onclick="toggleDfisModal(true)" class="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/40 font-mono text-xs transition">
-            ∑ DFIS 公式与 λ 拆解窗
+          <span class="text-xs text-slate-400 hidden lg:inline">${formatLeague(m.league)} · ${formatLocalTime(m.match_date)}</span>
+          <button onclick="toggleCalcModal(true)" class="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700 text-xs font-medium transition">
+            查看计算过程
           </button>
         </div>
 
-        <div class="grid grid-cols-3 items-center text-center py-3 bg-slate-950/70 rounded-xl border border-slate-800/80 mb-4">
+        <div class="grid grid-cols-3 items-center text-center py-3.5 bg-slate-950/60 rounded-xl border border-slate-800/80 mb-5">
           <div class="px-2">
             <div class="text-sm sm:text-lg font-bold text-white">${m.home_team}</div>
-            <div class="text-[11px] font-mono text-emerald-400 mt-0.5">λ_H = ${lamH.toFixed(2)}</div>
+            <div class="text-[11px] text-emerald-400 mt-0.5">主队 · 预期进 ${lamH.toFixed(2)} 球</div>
           </div>
           <div>
             <div class="text-xl sm:text-2xl font-mono font-extrabold text-white">
               ${m.home_score !== null ? `${m.home_score} : ${m.away_score}` : "VS"}
             </div>
-            <div class="text-[11px] font-mono text-slate-400 mt-0.5">Σλ = ${expTotalGoals}</div>
+            <div class="text-[11px] text-slate-500 mt-0.5">预期总进球 ${expTotalGoals}</div>
           </div>
           <div class="px-2">
             <div class="text-sm sm:text-lg font-bold text-white">${m.away_team}</div>
-            <div class="text-[11px] font-mono text-amber-400 mt-0.5">λ_A = ${lamA.toFixed(2)}</div>
+            <div class="text-[11px] text-amber-400 mt-0.5">客队 · 预期进 ${lamA.toFixed(2)} 球</div>
           </div>
         </div>
 
-        <!-- 理科生核心量化遥测条：λ / 零封概率 / 香农熵 -->
-        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4 font-mono text-xs">
-          <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-2.5">
-            <div class="text-[10px] text-slate-400">预期进球 (λ_H / λ_A)</div>
-            <div class="text-sm font-bold text-white mt-0.5">${lamH.toFixed(2)} <span class="text-slate-500">/</span> ${lamA.toFixed(2)}</div>
-          </div>
-          <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-2.5">
-            <div class="text-[10px] text-slate-400">香农熵 H(X) / 确定度</div>
-            <div class="text-sm font-bold text-sky-400 mt-0.5">${entropy.toFixed(2)}b <span class="text-xs text-slate-400">(${certaintyPct.toFixed(0)}%)</span></div>
-          </div>
-          <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-2.5">
-            <div class="text-[10px] text-slate-400">零封 P(A=0) / P(H=0)</div>
-            <div class="text-sm font-bold text-slate-200 mt-0.5">${cleanSheetH}% <span class="text-slate-500">/</span> ${cleanSheetA}%</div>
-          </div>
-          <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-2.5">
-            <div class="text-[10px] text-slate-400">外生修正 (主/客/总)</div>
-            <div class="text-xs font-bold text-indigo-300 mt-1">${aiH.toFixed(2)} / ${aiA.toFixed(2)} / ${totMod.toFixed(2)}</div>
-          </div>
-        </div>
-
-        <!-- 胜平负 1X2 与公平赔率 -->
-        <div class="grid grid-cols-3 gap-2.5 mb-4">
+        <!-- 胜平负概率与公平赔率 -->
+        <div class="grid grid-cols-3 gap-2.5 mb-5">
           <div class="bg-emerald-950/30 border border-emerald-800/50 rounded-xl p-3 text-center">
             <div class="text-xs text-emerald-300">主胜 (1)</div>
             <div class="text-lg sm:text-xl font-mono font-bold text-emerald-400 mt-0.5">${(pH * 100).toFixed(1)}%</div>
@@ -772,7 +703,7 @@
           </div>
         </div>
 
-        <div class="grid grid-cols-2 gap-2.5 mb-5 text-xs">
+        <div class="grid grid-cols-2 gap-2.5 mb-6 text-xs">
           <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3 flex justify-between items-center">
             <span class="text-slate-400">大 2.5 球 / 小 2.5 球</span>
             <span class="font-mono font-semibold text-white">${(over25 * 100).toFixed(1)}% / ${((1 - over25) * 100).toFixed(1)}%</span>
@@ -783,12 +714,10 @@
           </div>
         </div>
 
-        <!-- 6x6 波胆热力矩阵（支持悬浮显示数学公式拆解浮窗） -->
+        <!-- 6x6 精确比分概率矩阵 -->
         <div class="mb-6">
           <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-            <h2 class="text-sm font-bold text-white">
-              泊松波胆概率矩阵 <span class="text-[11px] font-mono font-normal text-sky-400 ml-1">(悬停/点击任意格查看公式拆解)</span>
-            </h2>
+            <h2 class="text-sm font-bold text-white">精确比分概率矩阵 (行: 主队进球 / 列: 客队进球)</h2>
             <div class="flex items-center gap-2 text-[11px] text-slate-400">
               <span class="inline-block w-2.5 h-2.5 rounded-sm bg-emerald-500/70"></span>主胜
               <span class="inline-block w-2.5 h-2.5 rounded-sm bg-sky-400/70"></span>平局
@@ -800,7 +729,7 @@
             <table class="w-full border-separate border-spacing-1">
               <thead>
                 <tr>
-                  <th class="p-1 text-[11px] font-mono text-slate-500 font-normal">H \ A</th>
+                  <th class="p-1 text-[11px] text-slate-500 font-normal">主 \\ 客</th>
                   <th class="p-1 text-xs font-mono text-slate-400">0球</th>
                   <th class="p-1 text-xs font-mono text-slate-400">1球</th>
                   <th class="p-1 text-xs font-mono text-slate-400">2球</th>
@@ -827,7 +756,7 @@
 
         ${m.ai_summary ? `
           <div class="mb-6 bg-indigo-950/30 border border-indigo-800/50 rounded-xl p-3.5">
-            <div class="text-xs font-bold text-indigo-300 mb-1">Gemini AI 多维情报与环境评估</div>
+            <div class="text-xs font-bold text-indigo-300 mb-1">AI 赛前情报与天气评估</div>
             <p class="text-xs text-slate-300 leading-relaxed">${m.ai_summary}</p>
           </div>
         ` : ""}
