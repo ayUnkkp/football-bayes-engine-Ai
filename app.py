@@ -10,14 +10,19 @@ from supabase import create_client, Client
 app = FastAPI(title="DFIS BayesPoisson Engine")
 
 # =========================================================================
-# 1. 环境变量安全读取（自动去除误填的引号与空格）
+# 1. 环境变量安全读取
 # =========================================================================
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().strip('"').strip("'").rstrip("/")
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip().strip('"').strip("'")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip().strip('"').strip("'")
 
-print(f"[启动自检] URL已配置: {bool(SUPABASE_URL)} | KEY长度: {len(SUPABASE_KEY)} | KEY前缀: {SUPABASE_KEY[:10]}...")
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+
+# 必须带浏览器请求头，否则 ESPN 会拦截云端服务器请求
+BROWSER_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    "Accept": "application/json",
+}
 
 LEAGUES = {
     "uefa.champions": "Champions League",
@@ -28,7 +33,6 @@ LEAGUES = {
     "fra.1": "Ligue 1",
 }
 
-# 队名映射（对齐 Colab 初始化数据库）
 TEAM_ALIASES = {
     "Manchester City": "Man City",
     "Manchester United": "Man United",
@@ -51,6 +55,7 @@ TEAM_ALIASES = {
     "AC Milan": "Milan",
     "Hellas Verona": "Verona",
     "AS Roma": "Roma",
+    "Como 1907": "Como",
     "Paris Saint-Germain": "Paris SG",
     "Saint-Étienne": "St Etienne",
     "Olympique Lyonnais": "Lyon",
@@ -58,6 +63,7 @@ TEAM_ALIASES = {
     "AS Monaco": "Monaco",
     "Stade Brestois 29": "Brest",
     "Stade Rennais": "Rennes",
+    "RC Lens": "Lens",
     "Bayern Munich": "Bayern Munich",
     "Bayer Leverkusen": "Leverkusen",
     "Borussia Dortmund": "Dortmund",
@@ -74,7 +80,6 @@ TEAM_ALIASES = {
     "FC St. Pauli": "St Pauli",
 }
 
-# 主场球场经纬度（用于 Open-Meteo 免费实时天气查询）
 STADIUM_COORDS = {
     "Arsenal": (51.55, -0.11), "Chelsea": (51.48, -0.19), "Tottenham": (51.60, -0.07),
     "West Ham": (51.54, -0.02), "Liverpool": (53.43, -2.96), "Everton": (53.44, -2.97),
@@ -89,13 +94,13 @@ STADIUM_COORDS = {
     "RB Leipzig": (51.35, 12.35), "Stuttgart": (48.79, 9.23), "Ein Frankfurt": (50.07, 8.65),
     "Paris SG": (48.84, 2.25), "Monaco": (43.73, 7.42), "Lille": (50.61, 3.13),
     "Brest": (48.40, -4.46), "Marseille": (43.27, 5.40), "Lyon": (45.77, 4.98),
-    "Benfica": (38.75, -9.18), "Sporting CP": (38.76, -9.16), "PSV Eindhoven": (51.44, 5.47),
-    "Feyenoord": (51.89, 4.52), "Club Brugge": (51.19, 3.18), "Celtic": (55.85, -4.21),
+    "Lens": (50.43, 2.81), "PSV Eindhoven": (51.44, 5.47), "Slovan Bratislava": (48.16, 17.14),
+    "LASK": (48.29, 14.28), "Benfica": (38.75, -9.18), "Sporting CP": (38.76, -9.16),
 }
 
 LEAGUE_AVG_GOALS = 1.35
-BETA_0 = math.log(LEAGUE_AVG_GOALS)  # DFIS 全局基准截距
-BETA_H = math.log(1.12)              # DFIS 主场优势系数
+BETA_0 = math.log(LEAGUE_AVG_GOALS)
+BETA_H = math.log(1.12)
 DIXON_COLES_RHO = -0.11
 
 
@@ -104,7 +109,7 @@ def normalize_team_name(raw_name: str) -> str:
 
 
 # =========================================================================
-# 2. 免费实时天气接口（Open-Meteo：检测大雨/大风对总进球的压制）
+# 2. 免费实时天气接口（Open-Meteo）
 # =========================================================================
 def fetch_match_weather(home_team: str, match_dt: datetime) -> tuple[float, str]:
     coords = STADIUM_COORDS.get(home_team)
@@ -114,7 +119,7 @@ def fetch_match_weather(home_team: str, match_dt: datetime) -> tuple[float, str]
     lat, lon = coords
     url = (
         f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
-        f"&hourly=temperature_2m,precipitation,wind_speed_10m&timezone=UTC&forecast_days=3"
+        f"&hourly=temperature_2m,precipitation,wind_speed_10m&timezone=UTC&forecast_days=4"
     )
     try:
         resp = requests.get(url, timeout=6)
@@ -146,27 +151,22 @@ def fetch_match_weather(home_team: str, match_dt: datetime) -> tuple[float, str]
 
 
 # =========================================================================
-# 3. Gemini 2.5 Flash 全维度情报评估（伤停/黄牌风险/新闻/替补深度/H2H）
+# 3. Gemini 2.5 Flash 全维度情报评估
 # =========================================================================
 def analyze_prematch_with_gemini(
     home_team: str, away_team: str, league: str, match_date: str, weather_tag: str
 ) -> tuple[float, float, float, str]:
     if not GEMINI_API_KEY:
-        return 1.0, 1.0, 1.0, f"【天气: {weather_tag}】" if weather_tag else ""
+        return 1.0, 1.0, 1.0, f"【{weather_tag}】模型基准评估" if weather_tag else "模型基准评估"
 
     prompt = (
         f"你是一名资深足球量化分析师。请分析：{league}，{home_team}（主）vs {away_team}（客），开球时间 {match_date}，比赛地天气：{weather_tag or '正常'}。\n"
-        f"请综合评估以下 5 个维度：\n"
-        f"1. 核心球员伤病与停赛缺阵；\n"
-        f"2. 累计黄牌停赛风险与下周赛程轮换预期；\n"
-        f"3. 替补席深度与下半场体能续航；\n"
-        f"4. 近期赛前新闻、更衣室士气与战术风格克制（H2H）；\n"
-        f"5. 恶劣天气对总进球节奏的影响。\n"
+        f"请综合评估：1.核心球员伤缺；2.累计黄牌停赛风险与赛程轮换；3.替补席深度；4.赛前新闻与战术风格克制；5.天气对总进球影响。\n"
         f"输出带阻尼保护的修正倍率：\n"
         f"- home_mod: 主队进攻修正（严格限制在 0.86 到 1.14 之间，正常为 1.0）\n"
         f"- away_mod: 客队进攻修正（严格限制在 0.86 到 1.14 之间，正常为 1.0）\n"
-        f"- total_mod: 比赛总进球节奏修正（受天气与保守战术影响，严格限制在 0.88 到 1.10 之间，正常为 1.0）\n"
-        f"- summary: 90字以内中文精炼情报摘要（点出最关键影响因素）。\n"
+        f"- total_mod: 比赛总进球节奏修正（严格限制在 0.88 到 1.10 之间，正常为 1.0）\n"
+        f"- summary: 85字以内中文精炼情报摘要。\n"
         f'严格返回 JSON：{{"home_mod": 1.0, "away_mod": 1.0, "total_mod": 1.0, "summary": "..."}}'
     )
 
@@ -177,7 +177,7 @@ def analyze_prematch_with_gemini(
     }
 
     try:
-        resp = requests.post(url, json=payload, timeout=14)
+        resp = requests.post(url, json=payload, timeout=12)
         resp.raise_for_status()
         text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
         parsed = json.loads(text)
@@ -188,11 +188,11 @@ def analyze_prematch_with_gemini(
         full_sum = f"【{weather_tag}】{raw_sum}" if weather_tag else raw_sum
         return round(h_mod, 3), round(a_mod, 3), round(t_mod, 3), full_sum
     except Exception:
-        return 1.0, 1.0, 1.0, f"【{weather_tag}】" if weather_tag else ""
+        return 1.0, 1.0, 1.0, f"【{weather_tag}】模型基准评估" if weather_tag else "模型基准评估"
 
 
 # =========================================================================
-# 4. 贝叶斯战力读取与赛后动态评级更新
+# 4. 贝叶斯战力读取与赛后更新
 # =========================================================================
 def get_or_init_team_prior(team_name: str, league: str) -> dict:
     res = supabase.table("team_bayesian_priors").select("*").eq("team_name", team_name).execute()
@@ -275,13 +275,11 @@ def compute_dfis_probabilities(
     curr_a: int,
     espn_state: dict,
 ) -> tuple[float, float, float, dict]:
-    # 将存储的场均攻防参数转化为 DFIS 对数空间评级 (A 越大攻击越强，D 越大防守越强)
     A_H = math.log(max(0.35, float(home_prior["attack_mean"])) / LEAGUE_AVG_GOALS)
     D_H = -math.log(max(0.35, float(home_prior["defense_mean"])) / LEAGUE_AVG_GOALS)
     A_A = math.log(max(0.35, float(away_prior["attack_mean"])) / LEAGUE_AVG_GOALS)
     D_A = -math.log(max(0.35, float(away_prior["defense_mean"])) / LEAGUE_AVG_GOALS)
 
-    # DFIS 核心公式：ln(λ) = β0 + A - D + βh + ln(阵容/天气/情报修正)
     ln_lam_h = BETA_0 + A_H - D_A + BETA_H + math.log(max(0.5, ai_home_mod * total_mod))
     ln_lam_a = BETA_0 + A_A - D_H + math.log(max(0.5, ai_away_mod * total_mod))
 
@@ -358,7 +356,7 @@ def parse_match_minute(display_clock: str, period: int) -> int:
 def fetch_espn_event_summary(league_slug: str, event_id: str) -> dict:
     url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{league_slug}/summary?event={event_id}"
     try:
-        resp = requests.get(url, timeout=8)
+        resp = requests.get(url, headers=BROWSER_HEADERS, timeout=8)
         resp.raise_for_status()
         data = resp.json()
 
@@ -464,19 +462,25 @@ def health_check():
 @app.get("/tick")
 def run_tick():
     now = datetime.now(timezone.utc)
+    start_str = (now - timedelta(days=1)).strftime("%Y%m%d")
+    end_str = (now + timedelta(days=3)).strftime("%Y%m%d")
+
     matches_scanned = 0
     triggered_events = []
+    errors = []
+    gemini_calls_this_tick = 0
 
     db_res = supabase.table("matches_history").select("*").order("match_date", desc=True).limit(200).execute()
     db_matches = {row["match_id"]: row for row in (db_res.data or [])}
 
     for slug, league_name in LEAGUES.items():
-        sb_url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/scoreboard"
+        sb_url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/scoreboard?dates={start_str}-{end_str}&limit=100"
         try:
-            resp = requests.get(sb_url, timeout=10)
+            resp = requests.get(sb_url, headers=BROWSER_HEADERS, timeout=10)
             resp.raise_for_status()
             events = resp.json().get("events", [])
-        except Exception:
+        except Exception as e:
+            errors.append(f"{slug}: {str(e)[:80]}")
             continue
 
         for ev in events:
@@ -509,33 +513,51 @@ def run_tick():
             minute = parse_match_minute(status_obj.get("displayClock", ""), int(status_obj.get("period", 1)))
             existing_row = db_matches.get(match_id)
 
-            # 新比赛：自动拉取赛场实时天气 + Gemini 全维度情报分析
-            if not existing_row:
+            # 新比赛或尚未生成 AI/天气摘要的比赛：自动补齐（每次 tick 最多调 8 次防超时）
+            need_ai_enrich = (not existing_row) or (status != "FINISHED" and not existing_row.get("ai_summary"))
+            if need_ai_enrich and gemini_calls_this_tick < 8:
                 weather_mod, weather_tag = fetch_match_weather(home_team, match_dt)
                 ai_h, ai_a, ai_tot, ai_sum = analyze_prematch_with_gemini(
                     home_team, away_team, league_name, match_date_str, weather_tag
                 )
+                gemini_calls_this_tick += 1
                 combined_total_mod = round(weather_mod * ai_tot, 3)
-                existing_row = {
-                    "match_id": match_id,
-                    "league": league_name,
-                    "match_date": match_date_str,
-                    "home_team": home_team,
-                    "away_team": away_team,
-                    "home_score": home_score if status != "SCHEDULED" else None,
-                    "away_score": away_score if status != "SCHEDULED" else None,
-                    "status": status,
-                    "ai_home_mod": ai_h,
-                    "ai_away_mod": ai_a,
-                    "total_goals_mod": combined_total_mod,
-                    "ai_summary": ai_sum,
-                    "bayesian_updated": False,
-                    "last_pred_at": None,
-                    "lineup_confirmed": False,
-                    "last_event_hash": "",
-                    "last_minute_bucket": -1,
-                }
-                supabase.table("matches_history").upsert(existing_row).execute()
+
+                if not existing_row:
+                    existing_row = {
+                        "match_id": match_id,
+                        "league": league_name,
+                        "match_date": match_date_str,
+                        "home_team": home_team,
+                        "away_team": away_team,
+                        "home_score": home_score if status != "SCHEDULED" else None,
+                        "away_score": away_score if status != "SCHEDULED" else None,
+                        "status": status,
+                        "ai_home_mod": ai_h,
+                        "ai_away_mod": ai_a,
+                        "total_goals_mod": combined_total_mod,
+                        "ai_summary": ai_sum,
+                        "bayesian_updated": False,
+                        "last_pred_at": None,
+                        "lineup_confirmed": False,
+                        "last_event_hash": "",
+                        "last_minute_bucket": -1,
+                    }
+                    supabase.table("matches_history").upsert(existing_row).execute()
+                else:
+                    existing_row["ai_home_mod"] = ai_h
+                    existing_row["ai_away_mod"] = ai_a
+                    existing_row["total_goals_mod"] = combined_total_mod
+                    existing_row["ai_summary"] = ai_sum
+                    supabase.table("matches_history").update({
+                        "ai_home_mod": ai_h,
+                        "ai_away_mod": ai_a,
+                        "total_goals_mod": combined_total_mod,
+                        "ai_summary": ai_sum,
+                    }).eq("match_id", match_id).execute()
+
+            if not existing_row:
+                continue
 
             if status == "FINISHED":
                 if not existing_row.get("bayesian_updated"):
@@ -605,4 +627,5 @@ def run_tick():
         "matches_scanned": matches_scanned,
         "triggered_count": len(triggered_events),
         "events": triggered_events,
+        "errors": errors,
     }
