@@ -18,6 +18,152 @@ A clean rebuild of a football prediction platform. Its primary objective is to e
 - Evaluate with time-ordered walk-forward backtests and proper scoring rules.
 - Never update team strength twice for the same completed match.
 
+## Public calculation methodology
+
+DFIS publishes its mathematical methodology so that users can inspect how its estimates are formed. The distinction below is important: **implemented calculations** are described as current behavior; **planned probability calculations** are design targets and are not represented as already running.
+
+### 1. Current implementation: team-strength rating
+
+The current team-strength engine is an odds-independent, Elo-style update. Each team has a long-term rating (R^{long}) and a short-term form component (R^{form}). The effective rating used for the next match is:
+
+[
+R^{effective}=R^{long}+R^{form}
+]
+
+The expected home result (on the Elo 0-to-1 scale) is:
+
+[
+E_H=\frac{1}{1+10^{(R_A-R_H-H)/400}}
+]
+
+where (R_H) and (R_A) are the teams' effective ratings and (H) is the home-advantage parameter.
+
+The actual result is encoded as:
+
+[
+S_H=
+\begin{cases}
+1 & \text{home win}\\
+0.5 & \text{draw}\\
+0 & \text{away win}
+\end{cases}
+\qquad
+e=S_H-E_H
+]
+
+The current implementation applies a diminishing-returns multiplier for goal difference (d=|G_H-G_A|):
+
+[
+M(d)=
+\begin{cases}
+1 & d=0\\
+\displaystyle\frac{2.2\ln(d+1)}{2.2+0.001d} & d>0
+\end{cases}
+]
+
+The long-term rating change is:
+
+[
+\Delta R=K\,M(d)\,e
+]
+
+[
+R^{long}_{H,new}=R^{long}_{H,old}+\Delta R
+\qquad
+R^{long}_{A,new}=R^{long}_{A,old}-\Delta R
+]
+
+Short-term form decays exponentially. For (t) elapsed days and half-life (h):
+
+[
+F_{decayed}=F_{old}\,e^{-\ln(2)t/h}
+=F_{old}\,2^{-t/h}
+]
+
+Then the new form values are:
+
+[
+R^{form}_{H,new}=F_{H,decayed}+K_f e
+\qquad
+R^{form}_{A,new}=F_{A,decayed}-K_f e
+]
+
+Current default parameters in code:
+
+| Parameter | Default | Meaning |
+|---|---:|---|
+| Initial long-term rating | 1500 | Neutral starting rating; not a learned estimate |
+| (K) | 20 | Long-term rating update factor |
+| (K_f) | 7 | Short-term form update factor |
+| (H) | 60 | Home-advantage rating points |
+| (h) | 45 days | Form half-life |
+
+These are transparent starting parameters, not claims of optimal values. They must be assessed with chronological historical testing before being tuned for production.
+
+### 2. Planned outcome model: score probabilities to 1X2
+
+The team-strength engine above is **not yet a complete match-outcome probability model**. The planned next layer estimates expected goals for each team:
+
+- \(\lambda_H\): expected home goals
+- \(\lambda_A\): expected away goals
+
+A candidate score model is Poisson:
+
+[
+P(G_H=i)=\frac{e^{-\lambda_H}\lambda_H^i}{i!}
+\qquad
+P(G_A=j)=\frac{e^{-\lambda_A}\lambda_A^j}{j!}
+]
+
+Under a conditional-independence baseline:
+
+[
+P(i,j)=P(G_H=i)P(G_A=j)
+]
+
+The 1X2 probabilities are then obtained by summing the score matrix:
+
+[
+P(H)=\sum_{i>j}P(i,j),\quad
+P(D)=\sum_{i=j}P(i,j),\quad
+P(A)=\sum_{i<j}P(i,j)
+]
+
+The expected-goal rate construction, attack/defence decomposition, competition adjustments, and any correction for dependence between the teams' scores remain to be implemented and validated. Therefore DFIS does not currently claim that this Poisson layer is operational.
+
+### 3. Planned odds reference: de-vigging and bounded blend
+
+Odds are a secondary comparison source, not the model's foundation. For decimal odds (o_k), raw implied probabilities are:
+
+[
+q_k=\frac{1}{o_k}
+]
+
+A simple proportional margin-removal method normalizes them:
+
+[
+P^{market}_k=\frac{q_k}{\sum_r q_r}
+]
+
+If later validated as useful, a separate odds-informed forecast may be calculated as:
+
+[
+P^{informed}_k=(1-w)P^{model}_k+wP^{market}_k
+]
+
+where (0\leq w\leq w_{max}\). The model-only probabilities remain unchanged and are always stored separately. The initial production weight is (w=0); missing, stale, incomplete, or unreliable odds also imply (w=0). A non-zero weight may only be selected using past training/validation data and retained if it improves chronological out-of-sample evaluation.
+
+### 4. Evaluation and safeguards
+
+DFIS is designed to evaluate probability quality rather than betting returns. Planned evaluation includes:
+
+- **Multiclass log loss:** \(-\frac{1}{N}\sum_n\log p_{n,y_n}\).
+- **Multiclass Brier score:** \(\frac{1}{N}\sum_n\sum_{k\in\{H,D,A\}}(p_{n,k}-y_{n,k})^2\), where \(y\) is the one-hot observed outcome.
+- **Calibration:** compare predicted probability ranges with observed outcome frequencies.
+- **Accuracy:** report the most-probable class hit rate as a secondary metric.
+
+Backtests must be chronological (walk-forward), use only information available before each prediction timestamp, and keep post-kickoff information out of archived pre-match forecasts. Completed matches must update team strength exactly once. Metrics and parameter choices must be reported on held-out periods; no formula or parameter is considered accurate merely because it looks mathematically reasonable.
+
 ## Configure API-Football
 
 1. Copy `.env.example` to a new file named `.env` in the project root.
