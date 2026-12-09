@@ -14,7 +14,6 @@ app = FastAPI()
 state_cache = {}
 
 def get_clients():
-    # 检查环境变量是否齐全
     missing = [k for k in ["SUPABASE_URL", "SUPABASE_KEY", "GEMINI_API_KEY", "FOOTBALL_DATA_TOKEN"] if not os.environ.get(k)]
     if missing:
         raise ValueError(f"Render 环境变量缺失以下配置: {', '.join(missing)}")
@@ -102,8 +101,14 @@ def heartbeat_tick():
         date_from = (now - datetime.timedelta(days=1)).strftime("%Y-%m-%d")
         date_to = (now + datetime.timedelta(days=2)).strftime("%Y-%m-%d")
 
-        url = f"https://football-data.org{date_from}&dateTo={date_to}&competitions=PL,PD,SA,BL1,FL1,CL"
-        resp = requests.get(url, headers={"X-Auth-Token": fd_token}, timeout=15)
+        # 使用 join 拼接路径 + params 字典传参，彻底防止复制粘贴吞掉斜杠和问号
+        url = "/".join(["https://football-data.org", "v4", "matches"])
+        query_params = {
+            "dateFrom": date_from,
+            "dateTo": date_to,
+            "competitions": "PL,PD,SA,BL1,FL1,CL"
+        }
+        resp = requests.get(url, headers={"X-Auth-Token": fd_token}, params=query_params, timeout=15)
         if resp.status_code != 200:
             return {"status": "football_api_error", "code": resp.status_code, "detail": resp.text[:200]}
 
