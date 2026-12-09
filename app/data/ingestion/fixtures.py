@@ -9,7 +9,6 @@ from uuid import uuid4
 from app.data.normalization.fixtures import normalize_api_football_fixture
 from app.data.normalization.teams import normalize_team_name
 from app.data.providers.api_football import ApiFootballClient
-from app.domain.entities import DomainModel
 
 
 @dataclass(frozen=True, slots=True)
