@@ -18,9 +18,22 @@ A clean rebuild of a football prediction platform. Its primary objective is to e
 - Evaluate with time-ordered walk-forward backtests and proper scoring rules.
 - Never update team strength twice for the same completed match.
 
-## Initial status
+## Configure API-Football
 
-This repository is being rebuilt from a new application foundation. Legacy application code is not part of the new architecture. Legacy database records are not automatically imported or modified.
+1. Copy `.env.example` to a new file named `.env` in the project root.
+2. Open `.env` and paste your **newly rotated API-Football key** after `API_FOOTBALL_KEY=`.
+3. Save the file. The application reads this value on the backend.
+4. Never commit `.env`, upload it to GitHub, or expose the key in frontend code.
+
+Example (placeholder only):
+
+```env
+API_FOOTBALL_KEY=PASTE_YOUR_PRIVATE_KEY_HERE
+API_FOOTBALL_BASE_URL=https://v3.football.api-sports.io
+DFIS_API_DAILY_REQUEST_BUDGET=100
+```
+
+The `.env` file is excluded by `.gitignore`. The tracked `.env.example` contains an empty slot and safe defaults only.
 
 ## Development
 
