@@ -16,6 +16,7 @@ def fixture_payload(status="NS", home_goals=None, away_goals=None):
             "status": {"short": status},
         },
         "league": {
+            "id": 135,
             "name": "Serie A",
             "country": "Italy",
             "season": 2026,
