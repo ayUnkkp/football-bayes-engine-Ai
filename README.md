@@ -228,7 +228,7 @@ After confirming the canonical `competitions`, `teams`, and `matches` tables exi
 
 For live fixture ingestion, also apply `0005_provider_ingestion_support.sql` and create the two Render Cron jobs described in [the backend deployment guide](docs/deploy-backend.md). The default source split is API-Football for Premier League, La Liga and Serie A, and ESPN for Bundesliga, Ligue 1 and UEFA Champions League. ESPN's public scoreboard endpoint is undocumented and may change; its league assignments can be changed through backend environment variables.
 
-The frontend polls the public fixture endpoint every minute and displays when it last checked. Prediction and team-strength panels remain empty until a backend model pipeline persists those records.
+Render Cron jobs populate and refresh fixtures from the configured API-Football and ESPN league split. The frontend polls the public fixture endpoint every minute and displays the provider sync time and source for each match. Prediction and team-strength panels remain empty until a backend model pipeline persists those records.
 
 ## Planned architecture
 
