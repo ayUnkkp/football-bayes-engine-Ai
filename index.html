@@ -529,7 +529,7 @@
       const meta = getMeta(snap);
       const fullMap = buildFull6x6ScoreMap(m, snap);
       const entries = Object.entries(fullMap).sort((a, b) => b[1] - a[1]);
-      const entries = getScoreEntries(snap);
+      const scoreentries = getScoreEntries(snap);
 
       const lamH = meta.lam_h !== undefined ? Number(meta.lam_h).toFixed(2) : "--";
       const lamA = meta.lam_a !== undefined ? Number(meta.lam_a).toFixed(2) : "--";
