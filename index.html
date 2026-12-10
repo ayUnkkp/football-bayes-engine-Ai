@@ -234,7 +234,7 @@
       const logLoss = -Math.log(Math.max(1e-6, actualProb0));
 
       const exactKey = `${hs}-${as}`;
-      const entries0 = getScoreEntries(initialSnap);
+      const scentries0 = getScoreEntries(initialSnap);
       const exactIdx = entries0.findIndex(([k]) => k === exactKey);
       const exactProb0 = exactIdx >= 0 ? entries0[exactIdx][1] : null;
       const exactRank0 = exactIdx >= 0 ? exactIdx + 1 : null;
