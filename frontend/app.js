@@ -116,9 +116,9 @@
     byId("notice-copy").textContent = copy;
   }
 
-  async function getJson(url) {
+  async function getJson(url, timeoutMs) {
     var controller = new AbortController();
-    var timer = window.setTimeout(function () { controller.abort(); }, 12000);
+    var timer = window.setTimeout(function () { controller.abort(); }, timeoutMs || 12000);
     try {
       var response = await fetch(url, { method: "GET", headers: { Accept: "application/json" }, signal: controller.signal });
       var payload = null;
@@ -259,6 +259,19 @@
     return markup;
   }
 
+  function insightMarkup(result) {
+    if (!result || result.error) {
+      var detail = result && result.error && result.error.status === 503
+        ? "AI commentary is waiting for the backend Gemini key."
+        : "AI commentary is not available for this prediction yet.";
+      return '<div class="detail-block"><div class="detail-block-title">AI match insight<span>Gemini</span></div><div class="no-forecast">' + escapeHtml(detail) + '</div></div>';
+    }
+    if (result.status !== "ready" || !result.insight) {
+      return '<div class="detail-block"><div class="detail-block-title">AI match insight<span>Gemini</span></div><div class="no-forecast">Commentary is being prepared. Refresh shortly.</div></div>';
+    }
+    return '<div class="detail-block"><div class="detail-block-title">AI match insight<span>' + escapeHtml(result.model || "Gemini") + '</span></div><div class="ai-insight-copy">' + escapeHtml(result.insight) + '</div><div class="forecast-footnote">AI commentary explains stored DFIS numbers; it does not change the probabilities.</div></div>';
+  }
+
   function matrixRows(value) {
     if (Array.isArray(value) && value.every(Array.isArray)) return value;
     if (value && Array.isArray(value.rows) && value.rows.every(Array.isArray)) return value.rows;
@@ -335,12 +348,18 @@
     var predictionPromise = getJson(base + "/matches/" + encodeURIComponent(fixture.match_id) + "/prediction")
       .then(function (value) { return { value: value, missing: false }; })
       .catch(function (error) { return { value: null, missing: error.status === 404, error: error.status === 404 ? null : error }; });
+    var insightPromise = predictionPromise.then(function (result) {
+      if (!result.value) return null;
+      return getJson(base + "/matches/" + encodeURIComponent(fixture.match_id) + "/insight", 30000)
+        .then(function (value) { return value; })
+        .catch(function (error) { return { error: error }; });
+    });
     var strengthPromises = [home, away].map(function (team) {
       if (!team.team_id) return Promise.resolve(null);
       return getJson(base + "/teams/" + encodeURIComponent(team.team_id) + "/strength")
         .catch(function () { return null; });
     });
-    var results = await Promise.all([predictionPromise, Promise.all(strengthPromises)]);
+    var results = await Promise.all([predictionPromise, Promise.all(strengthPromises), insightPromise]);
     if (token !== state.selectionToken || String(state.selectedId) !== String(fixture.match_id)) return;
     var predictionResult = results[0];
     var strengths = results[1];
@@ -351,7 +370,7 @@
       '<div class="detail-kickoff">' + escapeHtml(formatDate(fixture.kickoff_at, { dateStyle: "full", timeStyle: "short" })) + '</div>' +
       (predictionResult.error
         ? '<div class="no-forecast"><strong>Forecast unavailable</strong>The prediction endpoint could not be read. Try again after checking the backend.</div>'
-        : predictionMarkup(prediction)) + strengthMarkup(fixture, strengths) +
+        : predictionMarkup(prediction)) + (prediction ? insightMarkup(results[2]) : "") + strengthMarkup(fixture, strengths) +
       '<div class="forecast-footnote">Values are read from the public DFIS API. Missing records mean the backend has not published that output.</div>';
     byId("model-state-label").textContent = prediction ? "Snapshot available for selected match" : (predictionResult.error ? "Forecast endpoint unavailable" : "No snapshot for selected match");
     state.detail = { prediction: prediction, strengths: strengths };

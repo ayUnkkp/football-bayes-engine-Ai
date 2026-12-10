@@ -221,9 +221,10 @@ The FastAPI service exposes anonymous read-only endpoints. Browsers never receiv
 - `GET /health` — service health.
 - `GET /api/fixtures` — canonical fixtures, optionally filtered with timezone-aware `from_date`, `to_date`, `status`, and bounded `limit` parameters.
 - `GET /api/matches/{match_id}/prediction` — latest persisted prediction snapshot.
+- `GET /api/matches/{match_id}/insight` — Gemini commentary generated from and cached against the latest persisted prediction.
 - `GET /api/teams/{team_id}/strength` — latest persisted dynamic team-strength state.
 
-After confirming the canonical `competitions`, `teams`, and `matches` tables exist and repairing any matches with a null `competition_id`, apply migrations `0001_require_match_competition.sql`, `0002_public_read_models.sql`, and `0003_competition_sources.sql` in order. The prediction and team-strength endpoints return 404 until a backend model pipeline has persisted a result. The prediction/state tables use the `dfis_` prefix to avoid colliding with legacy tables. Only the trusted backend service role can write; public users can read. See [the backend deployment guide](docs/deploy-backend.md) for the pre-migration checks.
+After confirming the canonical `competitions`, `teams`, and `matches` tables exist and repairing any matches with a null `competition_id`, apply migrations `0001_require_match_competition.sql` through `0004_match_ai_insights.sql` in order. Prediction and team-strength endpoints return 404 until a backend model pipeline persists results. AI insight generation additionally requires the backend-only `GEMINI_API_KEY`; it explains stored probabilities and is cached per prediction snapshot. The prediction/state tables use the `dfis_` prefix to avoid colliding with legacy tables. Only the trusted backend service role can write; public users can read ready output. See [the backend deployment guide](docs/deploy-backend.md) for the pre-migration checks and Render setup.
 
 The frontend displays fixture coverage and the time it last checked the API. The current endpoints do not expose a data-ingestion timestamp or complete coverage catalog, so the website does not claim the underlying dataset is fresh. Prediction and team-strength panels remain empty until backend jobs persist those records.
 

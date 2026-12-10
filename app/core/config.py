@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     supabase_service_role_key: SecretStr | None = Field(
         default=None, validation_alias="SUPABASE_SERVICE_ROLE_KEY"
     )
+    gemini_api_key: SecretStr | None = Field(default=None, validation_alias="GEMINI_API_KEY")
+    gemini_model: str = Field(default="gemini-3.8-flash", validation_alias="DFIS_GEMINI_MODEL")
+    gemini_timeout_seconds: float = Field(default=20.0, gt=0, validation_alias="DFIS_GEMINI_TIMEOUT_SECONDS")
 
     model_config = SettingsConfigDict(
         env_prefix="DFIS_",

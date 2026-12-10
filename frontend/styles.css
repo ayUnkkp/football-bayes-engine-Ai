@@ -230,6 +230,7 @@ button { color: inherit; }
 .probability-row b { color: var(--forest); font-size: 8px; text-align: right; }
 .no-forecast { margin-top: 10px; padding: 10px; background: #f7f8f3; border-radius: 5px; color: #8a958d; font-size: 8px; line-height: 1.55; }
 .no-forecast strong { display: block; color: #657669; margin-bottom: 3px; }
+.ai-insight-copy { margin-top: 10px; padding: 12px; border-left: 2px solid #bd8f42; border-radius: 4px; background: #f7f8f3; color: #34443a; font-size: 10px; line-height: 1.75; white-space: pre-wrap; }
 .strength-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 9px; }
 .strength-card { padding: 8px; background: #f6f8f3; border-radius: 5px; min-width: 0; }
 .strength-card strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #586b5c; font-size: 8px; margin-bottom: 6px; }
@@ -364,6 +365,7 @@ button { color: inherit; }
 .filter-chip.is-active { color: #e0f2fe; background: #075985; border-color: #0284c7; }
 .status-badge { background: #1e293b; color: #cbd5e1; }
 .empty-state, .empty-preview, .freshness-card, .strength-card, .no-forecast { background: #0b1220; border-color: #263449; color: #cbd5e1; }
+.ai-insight-copy { background: #111b2b; color: #d7e0ec; }
 .empty-copy h3, .coverage-name, .freshness-content strong, .strength-card strong { color: #e2e8f0; }
 .method-card { background: #111c31; }
 .method-card h2 { color: #f8fafc; }

@@ -12,6 +12,7 @@ Set these as private environment variables in the backend hosting dashboard:
 
 - `SUPABASE_URL`
 - `SUPABASE_SERVICE_ROLE_KEY`
+- `GEMINI_API_KEY` (optional; enables cached AI commentary for matches with a saved DFIS prediction)
 
 Set `API_FOOTBALL_KEY` only on the backend when provider ingestion is enabled. Never put any of these values in GitHub Pages settings, browser JavaScript, or public build artifacts.
 
@@ -21,6 +22,7 @@ Recommended non-secret settings:
 - `DFIS_CORS_ORIGINS=https://ayunkkp.github.io` (replace with the exact deployed frontend origin)
 - `DFIS_API_DAILY_REQUEST_BUDGET=100`
 - `DFIS_API_BUDGET_DB_PATH=/data/dfis_request_budget.sqlite3`
+- `DFIS_GEMINI_MODEL=gemini-3.8-flash` (optional; choose a model enabled for your Gemini API project)
 
 ## Persistent quota ledger
 
@@ -38,11 +40,11 @@ The migrations in this repository assume the canonical `public.competitions`, `p
    ```
 
    Resolve any such rows explicitly before continuing. Migration 0001 deliberately fails when unresolved rows exist.
-3. Apply `0001_require_match_competition.sql`, then `0002_public_read_models.sql`, then `0003_competition_sources.sql`, in that order, using the Supabase SQL editor or the project's migration workflow.
+3. Apply migrations `0001_require_match_competition.sql` through `0004_match_ai_insights.sql` in numeric order, using the Supabase SQL editor or the project's migration workflow.
 
 Migration 0002 creates the DFIS-owned prediction and team-strength read models and permits public SELECT only. Migration 0003 adds backend-managed provider competition mappings. Writes remain backend-only through the service-role credential.
 
-The prediction and strength tables are empty until a server-side model pipeline writes snapshots. The fixture API reads canonical rows that already exist; deployment does not import historical or upcoming fixtures by itself.
+The prediction and strength tables are empty until a server-side model pipeline writes snapshots. The fixture API reads canonical rows that already exist; deployment does not import historical or upcoming fixtures by itself. Gemini commentary is generated on first request for a stored prediction, then cached against that prediction snapshot. It uses only stored DFIS probabilities, expected goals and available team-strength values; it does not fetch team news and never changes the numerical prediction. Requests consume Gemini API quota, so add the key only after setting usage limits in Google AI Studio. The key stays in Render's backend environment variables.
 
 ## Smoke checks
 
@@ -50,6 +52,6 @@ After deployment:
 
 - `GET /health` should return `{"status":"ok",...}`.
 - `GET /api/fixtures` should return a JSON object with `items` and `count`.
-- Prediction and team-strength routes return 404 until the model pipeline has persisted corresponding rows.
+- Prediction, team-strength and AI-insight routes need persisted model rows; the AI route also needs `GEMINI_API_KEY`.
 
 Do not deploy the backend with the frontend's static hosting. The frontend calls this backend's public URL; visitors do not need accounts or API keys.
