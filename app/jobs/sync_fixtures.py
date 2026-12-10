@@ -260,7 +260,7 @@ async def _sync_espn(
             ):
                 start = (now - timedelta(days=14)).date()
                 end = (now + timedelta(days=settings.sync_lookahead_days)).date()
-                await sync_api_fallback_competition(
+                fallback_imported = await sync_api_fallback_competition(
                     settings,
                     espn_slug=league_slug,
                     competition_name=competition_name,
@@ -269,6 +269,8 @@ async def _sync_espn(
                     ingestion=fallback_ingestion,
                     db=db,
                 )
+                if fallback_imported is not None:
+                    imported += fallback_imported
     return imported
 
 
