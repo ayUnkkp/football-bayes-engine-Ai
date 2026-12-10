@@ -143,6 +143,10 @@ class ApiFootballClient:
         """Read account and quota status; provider documents this call as quota-free."""
         return await self.get("status")
 
+    async def leagues(self, **filters: Any) -> ApiFootballResponse:
+        """Fetch the provider competition catalog and season-specific coverage metadata."""
+        return await self.get("leagues", filters)
+
     async def fixtures(self, **filters: Any) -> ApiFootballResponse:
         """Fetch fixtures using provider filters (date, league, season, ids, live, etc.)."""
         return await self.get("fixtures", filters)
