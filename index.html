@@ -276,74 +276,161 @@
       };
     }
 
+    let showArchivedHistory = false;
+
+    function isOlderThanOneDay(match) {
+      if (match?.status !== "FINISHED") return false;
+      const baseTime = match.match_date ? new Date(match.match_date).getTime() : NaN;
+      if (Number.isNaN(baseTime)) return false;
+      const oneDayMs = 24 * 60 * 60 * 1000;
+      return (Date.now() - baseTime) > oneDayMs;
+    }
+
+    function toggleArchivedHistory() {
+      showArchivedHistory = !showArchivedHistory;
+      renderMatchList();
+    }
+
+    function buildWinDrawLossBarHTML(homeTeam, awayTeam, pH, pD, pA) {
+      const hVal = Math.max(0, Number(pH || 0));
+      const dVal = Math.max(0, Number(pD || 0));
+      const aVal = Math.max(0, Number(pA || 0));
+      const sum = hVal + dVal + aVal;
+
+      const hRatio = sum > 0 ? hVal / sum : 0;
+      const dRatio = sum > 0 ? dVal / sum : 0;
+      const aRatio = sum > 0 ? aVal / sum : 0;
+
+      const hPct = hRatio * 100;
+      const dPct = dRatio * 100;
+      const aPct = aRatio * 100;
+
+      // 只要比例小于 0.05%（显示为 0.0% 或 0），视为 0，不渲染颜色
+      const hasH = hPct >= 0.05;
+      const hasD = dPct >= 0.05;
+      const hasA = aPct >= 0.05;
+
+      const segH = hasH
+        ? `<div style="width:${hPct.toFixed(2)}%" class="h-full bg-sky-400 transition-all duration-300" title="${homeTeam} 胜 ${hPct.toFixed(1)}%"></div>`
+        : "";
+      const segD = hasD
+        ? `<div style="width:${dPct.toFixed(2)}%" class="h-full bg-slate-400 transition-all duration-300" title="平局 ${dPct.toFixed(1)}%"></div>`
+        : "";
+      const segA = hasA
+        ? `<div style="width:${aPct.toFixed(2)}%" class="h-full bg-amber-400 transition-all duration-300" title="${awayTeam} 胜 ${aPct.toFixed(1)}%"></div>`
+        : "";
+
+      return `
+        <div class="mt-2.5 pt-2 border-t border-slate-800/80 space-y-1.5">
+          <div class="flex items-center justify-between text-[11px]">
+            <span class="${hasH ? "text-sky-300 font-medium" : "text-slate-500"}">主 ${hPct.toFixed(1)}%</span>
+            <span class="${hasD ? "text-slate-300 font-medium" : "text-slate-500"}">平 ${dPct.toFixed(1)}%</span>
+            <span class="${hasA ? "text-amber-300 font-medium" : "text-slate-500"}">客 ${aPct.toFixed(1)}%</span>
+          </div>
+          <div class="w-full h-2 rounded-full bg-slate-950 border border-slate-800/90 overflow-hidden flex">
+            ${segH}${segD}${segA}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderMatchCardHTML(m) {
+      const snaps = snapshotsByMatch[m.match_id] || [];
+      const latest = snaps[snaps.length - 1] || {};
+      const active = m.match_id === selectedMatchId;
+      const isFin = m.status === "FINISHED";
+      const isActiveMatch = m.status === "IN_PLAY" || m.status === "PAUSED";
+
+      const scoreText = (isActiveMatch || isFin)
+        ? `<span class="${isActiveMatch ? "text-rose-400 font-bold" : "text-white font-bold"}">${m.home_score ?? 0} - ${m.away_score ?? 0}</span>`
+        : `<span class="text-slate-500 text-xs">VS</span>`;
+
+      let extraFooterHTML = "";
+      if (isFin) {
+        const ev = evaluateFinishedMatch(m, snaps);
+        if (ev.hasSnaps) {
+          extraFooterHTML = `
+            <div class="mt-2 flex items-center justify-between text-[11px]">
+              <span class="text-slate-400">赛初赛果概率：<strong class="text-slate-200">${fmtPct(ev.actualProb0)}</strong></span>
+              <span class="px-1.5 py-0.5 rounded text-[10px] border ${ev.surpriseBadgeClass}">${ev.surpriseTag}</span>
+            </div>
+          `;
+        } else {
+          extraFooterHTML = `
+            <div class="mt-2 text-[11px] text-slate-400">
+              赛果：${ev.actualLabel}（无赛前快照）
+            </div>
+          `;
+        }
+      }
+
+      const barHTML = buildWinDrawLossBarHTML(
+        m.home_team,
+        m.away_team,
+        latest.prob_home,
+        latest.prob_draw,
+        latest.prob_away
+      );
+
+      return `
+        <div onclick="selectMatch('${m.match_id}')"
+             class="p-3 rounded-xl border cursor-pointer transition ${active
+               ? "bg-slate-800/95 border-sky-500/70 shadow-lg shadow-sky-950/30"
+               : "bg-slate-900/75 border-slate-800 hover:border-slate-700"}">
+          <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400 mb-1.5">
+            <span>${m.league || ""}</span>
+            ${statusBadge(m.status)}
+          </div>
+          <div class="flex items-center justify-between gap-2 text-sm font-semibold text-white">
+            <span class="truncate">${m.home_team}</span>
+            <span class="shrink-0 px-2">${scoreText}</span>
+            <span class="truncate text-right">${m.away_team}</span>
+          </div>
+          ${extraFooterHTML}
+          ${barHTML}
+        </div>
+      `;
+    }
+
     function renderMatchList() {
       const box = document.getElementById("matchList");
-      const list = (allMatches || []).filter(m => {
+      const filtered = (allMatches || []).filter(m => {
         if (currentFilter === "ALL") return true;
         if (currentFilter === "IN_PLAY") return m.status === "IN_PLAY" || m.status === "PAUSED";
         return m.status === currentFilter;
       });
-      if (!list.length) {
+
+      const activeOrRecent = filtered.filter(m => !isOlderThanOneDay(m));
+      const archivedOlder = filtered.filter(m => isOlderThanOneDay(m));
+
+      if (!activeOrRecent.length && !archivedOlder.length) {
         box.innerHTML = `<div class="text-xs text-slate-400 p-4 rounded-xl bg-slate-900/70 border border-slate-800">当前筛选下暂无比赛</div>`;
         return;
       }
 
-      box.innerHTML = list.map(m => {
-        const snaps = snapshotsByMatch[m.match_id] || [];
-        const latest = snaps[snaps.length - 1] || {};
-        const active = m.match_id === selectedMatchId;
-        const isFin = m.status === "FINISHED";
-        const isActiveMatch = m.status === "IN_PLAY" || m.status === "PAUSED";
+      const activeListHTML = activeOrRecent.length
+        ? activeOrRecent.map(renderMatchCardHTML).join("")
+        : `<div class="text-xs text-slate-400 p-4 rounded-xl bg-slate-900/70 border border-slate-800">近 24 小时内暂无符合该筛选的比赛</div>`;
 
-        const scoreText = (isActiveMatch || isFin)
-          ? `<span class="${isActiveMatch ? "text-rose-400 font-bold" : "text-white font-bold"}">${m.home_score ?? 0} - ${m.away_score ?? 0}</span>`
-          : `<span class="text-slate-500 text-xs">VS</span>`;
+      let archiveSectionHTML = "";
+      if (archivedOlder.length > 0) {
+        const archiveItemsHTML = showArchivedHistory
+          ? `<div class="space-y-2.5 mt-2.5">${archivedOlder.map(renderMatchCardHTML).join("")}</div>`
+          : "";
 
-        let bottomBarHTML = "";
-        if (isFin) {
-          const ev = evaluateFinishedMatch(m, snaps);
-          if (ev.hasSnaps) {
-            bottomBarHTML = `
-              <div class="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px]">
-                <span class="text-slate-300">赛果赛初概率：<strong class="text-white">${fmtPct(ev.actualProb0)}</strong></span>
-                <span class="px-1.5 py-0.5 rounded text-[10px] border ${ev.surpriseBadgeClass}">${ev.surpriseTag}</span>
-              </div>
-            `;
-          } else {
-            bottomBarHTML = `
-              <div class="mt-2 pt-2 border-t border-slate-800/80 text-[11px] text-slate-400">
-                赛果：${ev.actualLabel}（无赛前快照）
-              </div>
-            `;
-          }
-        } else {
-          bottomBarHTML = `
-            <div class="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-300">
-              <span>主 ${fmtPct(latest.prob_home)}</span>
-              <span>平 ${fmtPct(latest.prob_draw)}</span>
-              <span>客 ${fmtPct(latest.prob_away)}</span>
-            </div>
-          `;
-        }
-
-        return `
-          <div onclick="selectMatch('${m.match_id}')"
-               class="p-3 rounded-xl border cursor-pointer transition ${active
-                 ? "bg-slate-800/95 border-sky-500/70 shadow-lg shadow-sky-950/30"
-                 : "bg-slate-900/75 border-slate-800 hover:border-slate-700"}">
-            <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400 mb-1.5">
-              <span>${m.league || ""}</span>
-              ${statusBadge(m.status)}
-            </div>
-            <div class="flex items-center justify-between gap-2 text-sm font-semibold text-white">
-              <span class="truncate">${m.home_team}</span>
-              <span class="shrink-0 px-2">${scoreText}</span>
-              <span class="truncate text-right">${m.away_team}</span>
-            </div>
-            ${bottomBarHTML}
+        archiveSectionHTML = `
+          <div class="pt-2 border-t border-slate-800/80">
+            <button type="button" onclick="toggleArchivedHistory()"
+                    class="w-full px-3 py-2 rounded-xl bg-slate-900/85 hover:bg-slate-800/85 border border-slate-800 text-xs text-slate-300 flex items-center justify-between transition">
+              <span>历史记录（结束超过 24 小时 · ${archivedOlder.length} 场）</span>
+              <span class="text-slate-400">${showArchivedHistory ? "收起 ▲" : "展开 ▼"}</span>
+            </button>
+            ${archiveItemsHTML}
           </div>
         `;
-      }).join("");
+      }
+
+      box.innerHTML = `${activeListHTML}${archiveSectionHTML}`;
     }
 
     function selectMatch(matchId) {
