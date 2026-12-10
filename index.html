@@ -616,7 +616,6 @@
       const meta = getMeta(snap);
       const fullMap = buildFull6x6ScoreMap(m, snap);
       const entries = Object.entries(fullMap).sort((a, b) => b[1] - a[1]);
-      const scoreentries = getScoreEntries(snap);
 
       const lamH = meta.lam_h !== undefined ? Number(meta.lam_h).toFixed(2) : "--";
       const lamA = meta.lam_a !== undefined ? Number(meta.lam_a).toFixed(2) : "--";
@@ -624,7 +623,7 @@
         ? (Number(meta.lam_h) + Number(meta.lam_a)).toFixed(2)
         : (meta.lam_total !== undefined ? Number(meta.lam_total).toFixed(2) : "--");
 
-      const top5HTML = entries.slice(0, 6).map(([sc, prob], idx) => `
+      const top6HTML = entries.slice(0, 6).map(([sc, prob], idx) => `
         <div class="px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-slate-800 flex items-center justify-between text-xs">
           <span class="font-mono font-semibold text-white">#${idx + 1} ${sc}</span>
           <span class="text-sky-300 font-medium">${fmtFinePct(prob)}</span>
@@ -635,8 +634,8 @@
       const matrixRowsHTML = goalsCols.map(hGoals => {
         const cells = goalsCols.map(aGoals => {
           const key = `${hGoals}-${aGoals}`;
-          const rawVal = typeof ts[key] === "number" ? ts[key] : null;
-          const pctNum = rawVal !== null ? rawVal * 100 : null;
+          const rawVal = fullMap[key];
+          const pctNum = typeof rawVal === "number" && !Number.isNaN(rawVal) ? rawVal * 100 : null;
           const isHot = pctNum !== null && pctNum >= 6.0;
           const isMid = pctNum !== null && pctNum >= 1.5 && pctNum < 6.0;
           const cellBg = hGoals > aGoals
@@ -645,7 +644,7 @@
               ? (isHot ? "bg-slate-600/30 border-slate-400/50 text-white" : "bg-slate-900/80 border-slate-800/80 text-slate-300")
               : (isHot ? "bg-amber-500/20 border-amber-500/50 text-amber-200" : (isMid ? "bg-amber-950/50 border-amber-800/70 text-amber-300" : "bg-slate-950/75 border-slate-800/80 text-slate-300")));
 
-          const dispVal = rawVal !== null ? fmtFinePct(rawVal) : "--";
+          const dispVal = pctNum !== null ? fmtFinePct(rawVal) : "小于 0.05%";
           return `
             <div class="p-1.5 rounded-lg border text-center ${cellBg}" title="${m.home_team} ${hGoals} - ${aGoals} ${m.away_team}: ${dispVal}">
               <div class="text-[10px] font-mono text-slate-400">${key}</div>
@@ -667,7 +666,7 @@
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 class="text-sm font-bold text-white">赛前预测矩阵：输赢、预期进球与比分分布</h3>
-              <p class="text-xs text-slate-400 mt-0.5">基于贝叶斯攻防底盘、天气/情报修正与 Dixon-Coles 相关性推演</p>
+              <p class="text-xs text-slate-400 mt-0.5">基于贝叶斯攻防底盘、天气/情报修正与 Dixon-Coles 相关性推演（全部 36 格完整计算）</p>
             </div>
             <span class="text-[11px] px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
               ${snap?.stage_label || "赛前基准预测"}
@@ -689,14 +688,12 @@
             </div>
           </div>
 
-          ${top5HTML ? `
-            <div class="space-y-1.5">
-              <div class="text-xs font-semibold text-slate-300">赛前热门比分预测</div>
-              <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                ${top5HTML}
-              </div>
+          <div class="space-y-1.5">
+            <div class="text-xs font-semibold text-slate-300">赛前热门比分预测</div>
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              ${top6HTML}
             </div>
-          ` : `<div class="text-xs text-slate-400">暂无赛前比分矩阵快照，等待巡检写入后展示。</div>`}
+          </div>
 
           <div class="space-y-1.5 overflow-x-auto custom-scroll pb-1">
             <div class="flex items-center justify-between text-[11px] text-slate-400">
