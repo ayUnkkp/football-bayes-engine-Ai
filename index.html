@@ -70,18 +70,14 @@
       gap: 8px;
     }
 
-    input, select, button {
+    select, button {
       background: var(--panel-2);
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 6px 10px;
+      padding: 6px 12px;
       font-size: 13px;
       outline: none;
-    }
-
-    input::placeholder {
-      color: #64748b;
     }
 
     button {
@@ -327,17 +323,12 @@
     </div>
 
     <div class="toolbar">
-      <input id="cfg-supa-url" type="text" placeholder="https://gsucexlwxeuzlwnmlnbt.supabase.co" style="width:235px;" />
-      <input id="cfg-supa-key" type="password" placeholder="sb_publishable_iLco-p-9OOLAvhF-KEQiWw_hnvXd4sb" style="width:210px;" />
-      <input id="cfg-api-base" type="text" placeholder="https://football-bayes-engine-ai.onrender.com" style="width:215px;" />
-      <button id="btn-load-db" class="primary" type="button">读取数据</button>
+      <button id="btn-reload" class="primary" type="button">重新拉取</button>
       <button id="btn-force-refresh" type="button">强制刷新当前场</button>
     </div>
   </div>
 
-  <div id="status-bar" class="status-bar">
-    请在上方填写 Supabase URL 与 Key 后点击「读取数据」（配置会自动保存在本地浏览器）。
-  </div>
+  <div id="status-bar" class="status-bar">正在加载比赛数据...</div>
 
   <div class="layout">
     <!-- 左侧赛事列表 -->
@@ -361,7 +352,7 @@
       </div>
 
       <div id="match-list" class="match-list">
-        <div class="muted">暂无赛事，请先读取数据。</div>
+        <div class="muted">正在加载赛事...</div>
       </div>
     </aside>
 
@@ -472,7 +463,21 @@
   </div>
 
   <script>
-    const STORAGE_KEY = "dfis_console_config_v35";
+    // 1. 在这里写死你的后端地址（如 "https://your-app.onrender.com"）
+    //    若前后端同源部署，可留空 "" 自动使用当前域名
+    const API_BASE = "https://football-bayes-engine-ai.onrender.com";
+
+    // 2. 如需前端直连 Supabase 只读查询，可填公开的 anon key；
+    //    若由后端提供 /api/state 接口，留空即可
+    const SUPABASE_URL = "https://gsucexlwxeuzlwnmlnbt.supabase.co";
+    const SUPABASE_ANON_KEY = "sb_publishable_iLco-p-9OOLAvhF-KEQiWw_hnvXd4sb";
+
+    function getApiRoot() {
+      if (API_BASE && API_BASE.trim()) {
+        return API_BASE.trim().replace(/\/+$/, "");
+      }
+      return window.location.origin;
+    }
 
     const state = {
       matches: [],
@@ -503,28 +508,6 @@
       if (el) el.textContent = msg;
     }
 
-    function saveConfig() {
-      const cfg = {
-        supaUrl: document.getElementById("cfg-supa-url").value.trim(),
-        supaKey: document.getElementById("cfg-supa-key").value.trim(),
-        apiBase: document.getElementById("cfg-api-base").value.trim(),
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
-      return cfg;
-    }
-
-    function loadConfig() {
-      try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (!raw) return;
-        const cfg = JSON.parse(raw);
-        if (cfg.supaUrl) document.getElementById("cfg-supa-url").value = cfg.supaUrl;
-        if (cfg.supaKey) document.getElementById("cfg-supa-key").value = cfg.supaKey;
-        if (cfg.apiBase) document.getElementById("cfg-api-base").value = cfg.apiBase;
-      } catch (_) {}
-    }
-
-    // 兼容旧快照或未写完整市场字段的快照
     function _deriveMarkets(snap) {
       const meta = (snap && snap.top_scores && snap.top_scores._dfis_meta) || {};
       const remH = _num(meta.rem_xg_h, _num(meta.lam_h, 1.2));
@@ -651,7 +634,6 @@
       }
     }
 
-    // 胜算走势区旁：剩余预期进球 (rem_xg_total) 随比赛进程变化
     function renderRemXgTrendChart(snapshots, selectedSnapId, onSelectSnap) {
       const svgWrap = document.getElementById("rem-xg-svg-wrap");
       const stripEl = document.getElementById("rem-xg-node-strip");
@@ -753,7 +735,6 @@
       }
     }
 
-    // 渲染本场预期进球、剩余预期进球、0.5~4.5 大小球与双方进球概率
     function renderMatchGoalMarkets(snap, homeTeam = "主队", awayTeam = "客队") {
       if (!snap) return;
       const meta = (snap.top_scores && snap.top_scores._dfis_meta) || {};
@@ -942,32 +923,38 @@
       sel.value = leagues.includes(prev) ? prev : "ALL";
     }
 
-    async function fetchFromSupabase() {
-      const cfg = saveConfig();
-      if (!cfg.supaUrl || !cfg.supaKey) {
-        setStatusBar("请先填写 SUPABASE_URL 和 Key。");
-        return;
-      }
+    async function loadMatchesAndSnaps() {
+      const apiRoot = getApiRoot();
+      setStatusBar("正在加载比赛与快照...");
 
-      const baseUrl = cfg.supaUrl.replace(/\/+$/, "");
-      const headers = {
-        apikey: cfg.supaKey,
-        Authorization: `Bearer ${cfg.supaKey}`,
-      };
-
-      setStatusBar("正在从 Supabase 拉取比赛与快照...");
       try {
-        const [mResp, sResp] = await Promise.all([
-          fetch(`${baseUrl}/rest/v1/matches_history?select=*&order=match_date.desc&limit=150`, { headers }),
-          fetch(`${baseUrl}/rest/v1/prediction_snapshots?select=*&order=created_at.asc&limit=2000`, { headers }),
-        ]);
+        let matches = [];
+        let snaps = [];
 
-        if (!mResp.ok || !sResp.ok) {
-          throw new Error(`Supabase 请求失败: matches=${mResp.status}, snaps=${sResp.status}`);
+        // 优先尝试后端 /api/state；若未实现则回退到写死的 Supabase 直读
+        const stateResp = await fetch(`${apiRoot}/api/state`);
+        if (stateResp.ok) {
+          const payload = await stateResp.json();
+          matches = Array.isArray(payload.matches) ? payload.matches : [];
+          snaps = Array.isArray(payload.snapshots) ? payload.snapshots : [];
+        } else if (SUPABASE_URL && SUPABASE_ANON_KEY) {
+          const baseUrl = SUPABASE_URL.replace(/\/+$/, "");
+          const headers = {
+            apikey: SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+          };
+          const [mResp, sResp] = await Promise.all([
+            fetch(`${baseUrl}/rest/v1/matches_history?select=*&order=match_date.desc&limit=150`, { headers }),
+            fetch(`${baseUrl}/rest/v1/prediction_snapshots?select=*&order=created_at.asc&limit=2000`, { headers }),
+          ]);
+          if (!mResp.ok || !sResp.ok) {
+            throw new Error(`Supabase 请求失败 (${mResp.status}/${sResp.status})`);
+          }
+          matches = await mResp.json();
+          snaps = await sResp.json();
+        } else {
+          throw new Error("未配置 /api/state 接口或 Supabase 公开只读参数");
         }
-
-        const matches = await mResp.json();
-        const snaps = await sResp.json();
 
         const snapsByMatch = {};
         for (const s of snaps) {
@@ -986,25 +973,20 @@
         renderSelectedMatch();
         setStatusBar(`已加载 ${matches.length} 场比赛、${snaps.length} 条快照。`);
       } catch (err) {
-        setStatusBar(`读取失败：${err.message}`);
+        setStatusBar(`加载失败：${err.message}`);
       }
     }
 
     async function forceRefreshSelectedMatch() {
-      const cfg = saveConfig();
-      const apiBase = (cfg.apiBase || "").replace(/\/+$/, "");
-      if (!apiBase) {
-        setStatusBar("请先填写后端地址（例如 http://127.0.0.1:8000）。");
-        return;
-      }
       if (!state.selectedMatchId) {
         setStatusBar("请先选择一场比赛。");
         return;
       }
 
+      const apiRoot = getApiRoot();
       setStatusBar(`正在请求强制刷新 ${state.selectedMatchId}...`);
       try {
-        const resp = await fetch(`${apiBase}/force-match/${encodeURIComponent(state.selectedMatchId)}?mode=AUTO`, {
+        const resp = await fetch(`${apiRoot}/force-match/${encodeURIComponent(state.selectedMatchId)}?mode=AUTO`, {
           method: "POST",
         });
         const data = await resp.json();
@@ -1012,22 +994,19 @@
           throw new Error(data.error || `HTTP ${resp.status}`);
         }
         state.selectedSnapId = null;
-        await fetchFromSupabase();
+        await loadMatchesAndSnaps();
         setStatusBar(`强制刷新完成（${state.selectedMatchId}），最新快照已更新。`);
       } catch (err) {
         setStatusBar(`强制刷新失败：${err.message}`);
       }
     }
 
-    document.getElementById("btn-load-db").addEventListener("click", fetchFromSupabase);
+    document.getElementById("btn-reload").addEventListener("click", loadMatchesAndSnaps);
     document.getElementById("btn-force-refresh").addEventListener("click", forceRefreshSelectedMatch);
     document.getElementById("filter-league").addEventListener("change", renderMatchList);
     document.getElementById("filter-status").addEventListener("change", renderMatchList);
 
-    loadConfig();
-    if (document.getElementById("cfg-supa-url").value && document.getElementById("cfg-supa-key").value) {
-      fetchFromSupabase();
-    }
+    loadMatchesAndSnaps();
   </script>
 </body>
 </html>
