@@ -1,4 +1,4 @@
-name: Deploy DFIS website
+name: Deploy both websites
 
 on:
   push:
@@ -11,7 +11,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
+  group: github-pages-deploy
   cancel-in-progress: true
 
 jobs:
@@ -21,24 +21,48 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
+      - name: Check out DFIS
         uses: actions/checkout@v4
-      - name: Check out the existing main site
+
+      - name: Check out the existing website
         uses: actions/checkout@v4
         with:
           ref: main
           path: main-site
+
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
-      - name: Assemble both sites
+
+      - name: Assemble both websites
+        shell: bash
         run: |
+          set -euo pipefail
+
+          test -s main-site/index.html
+          test -s frontend/index.html
+          test -s frontend/styles.css
+          test -s frontend/app.js
+          test -s frontend/config.js
+
           mkdir -p public/dfis-rebuild
           cp main-site/index.html public/index.html
           cp -R frontend/. public/dfis-rebuild/
-      - name: Upload Pages artifact
+          touch public/.nojekyll
+
+          echo "Published files:"
+          find public -maxdepth 2 -type f -print | sort
+
+          test -s public/index.html
+          test -s public/dfis-rebuild/index.html
+          test -s public/dfis-rebuild/styles.css
+          test -s public/dfis-rebuild/app.js
+          test -s public/dfis-rebuild/config.js
+
+      - name: Upload combined Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
           path: public
-      - name: Deploy to GitHub Pages
+
+      - name: Deploy both websites
         id: deployment
         uses: actions/deploy-pages@v4
