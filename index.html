@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>DFIS 足球量化预测系统</title>
+  <title>DFIS 足球战况与胜算看板</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <style>
@@ -16,8 +16,8 @@
 <body class="bg-slate-950 text-slate-100 min-h-screen">
   <script>
     // 请填入你的 Supabase 项目地址与 anon public key
-    const SUPABASE_URL = window.DFIS_SUPABASE_URL || "https://gsucexlwxeuzlwnmlnbt.supabase.co";
-    const SUPABASE_ANON_KEY = window.DFIS_SUPABASE_KEY || "sb_publishable_iLco-p-9OOLAvhF-KEQiWw_hnvXd4sb";
+    const SUPABASE_URL = window.DFIS_SUPABASE_URL || "https://YOUR_PROJECT.supabase.co";
+    const SUPABASE_ANON_KEY = window.DFIS_SUPABASE_KEY || "YOUR_SUPABASE_ANON_KEY";
   </script>
 
   <div class="max-w-7xl mx-auto px-3 sm:px-4 py-4 sm:py-5">
@@ -25,10 +25,10 @@
     <header id="topHeader" class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-800">
       <div>
         <h1 class="text-lg sm:text-xl font-bold tracking-tight text-white flex flex-wrap items-center gap-2">
-          <span>DFIS 量化预测看板</span>
-          <span class="text-[11px] sm:text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">V2.1 全量统计 + AI 归因</span>
+          <span>DFIS 足球战况与胜算看板</span>
+          <span class="text-[11px] sm:text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">V3.0 AI 战术解说与长文复盘</span>
         </h1>
-        <p class="text-xs text-slate-400 mt-0.5">对数线性泊松 + Dixon-Coles · 全量技术统计 / AI 替补与波动归因</p>
+        <p class="text-xs text-slate-400 mt-0.5">首发阵容深度拆解 · 实时战况人话解读 · 中场与赛后长篇战报</p>
       </div>
       <div class="flex items-center gap-2">
         <span id="lastSyncText" class="text-xs text-slate-400">尚未同步</span>
@@ -59,17 +59,17 @@
       <!-- 右侧比赛详情（手机端为全屏覆盖窗口 z-40，桌面端为常规右侧栏） -->
       <section id="detailPanel" class="hidden lg:block lg:col-span-8 space-y-4">
         <div class="p-8 rounded-2xl bg-slate-900/70 border border-slate-800 text-center text-slate-400 text-sm">
-          从左侧选择一场比赛查看详情、预测矩阵、概率走势与赛后复盘
+          从左侧选择一场比赛查看首发拆解、实时战况解读与赛后长文复盘
         </div>
       </section>
     </main>
   </div>
 
-  <!-- “查看计算过程”弹窗（z-50 确保高于手机端详情覆盖层） -->
+  <!-- “查看计算过程”弹窗 -->
   <div id="calcModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/80 p-3 sm:p-4">
     <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full max-h-[86vh] overflow-y-auto custom-scroll p-4 sm:p-5 space-y-4">
       <div class="flex items-center justify-between border-b border-slate-800 pb-3">
-        <h3 class="text-sm sm:text-base font-bold text-white">DFIS 全量参数与 AI 替补评估明细</h3>
+        <h3 class="text-sm sm:text-base font-bold text-white">底层数据与比分分布明细</h3>
         <button type="button" onclick="closeCalcModal()" class="text-slate-300 hover:text-white text-xs sm:text-sm px-2.5 py-1 rounded-lg bg-slate-800 touch-manipulation">关闭 ✕</button>
       </div>
       <div id="calcModalBody" class="text-xs text-slate-300 space-y-3"></div>
@@ -221,7 +221,7 @@
       if (lbl.includes("赛前") || lbl.includes("首发")) return true;
       if (
         lbl.includes("中场") || lbl.includes("滚球") || lbl.includes("开球") ||
-        lbl.includes("事件") || lbl.includes("节点") || lbl.includes("进球") ||
+        lbl.includes("战况") || lbl.includes("节点") || lbl.includes("进球") ||
         lbl.includes("红牌") || lbl.includes("黄牌") || lbl.includes("换人") ||
         lbl.includes("伤退") || lbl.includes("尾声") || lbl.includes("完赛")
       ) {
@@ -325,7 +325,7 @@
       let surpriseTag = "常规预期";
       let surpriseBadgeClass = "bg-sky-500/20 text-sky-300 border-sky-500/40";
       if (actualProb0 >= 0.50) {
-        surpriseTag = "高概率正路";
+        surpriseTag = "高胜算正路";
         surpriseBadgeClass = "bg-emerald-500/20 text-emerald-300 border-emerald-500/40";
       } else if (actualProb0 < 0.20) {
         surpriseTag = "冷门爆出";
@@ -334,12 +334,6 @@
         surpriseTag = "偏冷赛果";
         surpriseBadgeClass = "bg-amber-500/20 text-amber-300 border-amber-500/40";
       }
-
-      const oH = actualOutcome === "HOME" ? 1 : 0;
-      const oD = actualOutcome === "DRAW" ? 1 : 0;
-      const oA = actualOutcome === "AWAY" ? 1 : 0;
-      const brier = ((pH0 - oH) ** 2 + (pD0 - oD) ** 2 + (pA0 - oA) ** 2) / 3;
-      const logLoss = -Math.log(Math.max(1e-6, actualProb0));
 
       const exactKey = `${hs}-${as}`;
       const entries0 = getScoreEntries(m, initialSnap);
@@ -378,7 +372,6 @@
         pH0, pD0, pA0,
         pred0, pred0Label, hitInitial,
         actualProb0, surpriseTag, surpriseBadgeClass,
-        brier, logLoss,
         exactKey, exactProb0, exactRank0,
         maxSwingIdx, maxSwingVal, turningIndices,
       };
@@ -452,14 +445,14 @@
         if (ev.hasSnaps) {
           extraFooterHTML = `
             <div class="mt-2 flex items-center justify-between text-[11px]">
-              <span class="text-slate-400">赛初赛果概率：<strong class="text-slate-200">${fmtPct(ev.actualProb0)}</strong></span>
+              <span class="text-slate-400">赛初实际赛果胜算：<strong class="text-slate-200">${fmtPct(ev.actualProb0)}</strong></span>
               <span class="px-1.5 py-0.5 rounded text-[10px] border ${ev.surpriseBadgeClass}">${ev.surpriseTag}</span>
             </div>
           `;
         } else {
           extraFooterHTML = `
             <div class="mt-2 text-[11px] text-slate-400">
-              赛果：${ev.actualLabel}（无赛前快照）
+              赛果：${ev.actualLabel}
             </div>
           `;
         }
@@ -562,19 +555,13 @@
     function inspectMatrixCell(homeTeam, awayTeam, hGoals, aGoals, fullText) {
       const readout = document.getElementById("matrixCellReadout");
       if (!readout) return;
-      readout.innerHTML = `已选比分：<strong class="text-white">${homeTeam} ${hGoals} - ${aGoals} ${awayTeam}</strong> · 预测概率 <strong class="text-sky-300">${fullText}</strong>`;
+      readout.innerHTML = `已选比分：<strong class="text-white">${homeTeam} ${hGoals} - ${aGoals} ${awayTeam}</strong> · 出现可能 <strong class="text-sky-300">${fullText}</strong>`;
     }
 
     function buildPrematchMatrixHTML(m, snap) {
       const meta = getMeta(snap);
       const fullMap = buildFull6x6ScoreMap(m, snap);
       const sortedScores = Object.entries(fullMap).sort((a, b) => b[1] - a[1]);
-
-      const lamH = meta.lam_h !== undefined ? Number(meta.lam_h).toFixed(2) : "--";
-      const lamA = meta.lam_a !== undefined ? Number(meta.lam_a).toFixed(2) : "--";
-      const lamTot = (meta.lam_h !== undefined && meta.lam_a !== undefined)
-        ? (Number(meta.lam_h) + Number(meta.lam_a)).toFixed(2)
-        : (meta.lam_total !== undefined ? Number(meta.lam_total).toFixed(2) : "--");
 
       const top6HTML = sortedScores.slice(0, 6).map(([sc, prob], idx) => `
         <div class="px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-slate-800 flex items-center justify-between text-xs">
@@ -632,31 +619,16 @@
         <div class="p-3.5 sm:p-4 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-3.5 sm:space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 class="text-sm font-bold text-white">赛前预测矩阵：输赢、预期进球与比分分布</h3>
-              <p class="text-xs text-slate-400 mt-0.5">全部 36 格完整计算（自适应一屏展示，无需左右滑动）</p>
+              <h3 class="text-sm font-bold text-white">赛前热门比分与 6×6 比分全景图</h3>
+              <p class="text-xs text-slate-400 mt-0.5">全部 36 种常见比分一屏展示，点击任意格子查看精确百分比</p>
             </div>
             <span class="text-[11px] px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
-              ${snap?.stage_label || "赛前基准预测"}
+              ${snap?.stage_label || "赛前前瞻"}
             </span>
           </div>
 
-          <div class="grid grid-cols-3 gap-2 text-center">
-            <div class="p-2 sm:p-2.5 rounded-xl bg-slate-950/75 border border-slate-800">
-              <div class="text-[10px] sm:text-[11px] text-slate-400 truncate">${m.home_team} λ_主</div>
-              <div class="text-sm sm:text-base font-bold text-sky-300 mt-0.5">${lamH}</div>
-            </div>
-            <div class="p-2 sm:p-2.5 rounded-xl bg-slate-950/75 border border-slate-800">
-              <div class="text-[10px] sm:text-[11px] text-slate-400">总进球 λ_合计</div>
-              <div class="text-sm sm:text-base font-bold text-emerald-300 mt-0.5">${lamTot}</div>
-            </div>
-            <div class="p-2 sm:p-2.5 rounded-xl bg-slate-950/75 border border-slate-800">
-              <div class="text-[10px] sm:text-[11px] text-slate-400 truncate">${m.away_team} λ_客</div>
-              <div class="text-sm sm:text-base font-bold text-amber-300 mt-0.5">${lamA}</div>
-            </div>
-          </div>
-
           <div class="space-y-1.5">
-            <div class="text-xs font-semibold text-slate-300">赛前热门比分预测</div>
+            <div class="text-xs font-semibold text-slate-300">最可能打出的前 6 个比分</div>
             <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
               ${top6HTML}
             </div>
@@ -664,7 +636,7 @@
 
           <div class="space-y-1.5">
             <div class="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-400">
-              <span>6×6 比分概率矩阵（行：主队 0~5 · 列：客队 0~5）</span>
+              <span>横排主队进球 · 竖列客队进球</span>
               <span>蓝：主胜 · 灰：平局 · 琥珀：客胜</span>
             </div>
             <div class="space-y-1 sm:space-y-1.5">
@@ -680,7 +652,37 @@
               ${matrixRowsHTML}
             </div>
             <div id="matrixCellReadout" class="text-[11px] text-slate-400 bg-slate-950/60 border border-slate-800/80 rounded-lg px-2.5 py-1.5 text-center">
-              点击任意比分格子可查看完整精度概率
+              点击任意比分格子可查看完整精度百分比
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function buildLineupPreviewCardHTML(m, meta) {
+      const hStart = Array.isArray(meta.home_starters) ? meta.home_starters : [];
+      const aStart = Array.isArray(meta.away_starters) ? meta.away_starters : [];
+      const hBench = Array.isArray(meta.home_bench) ? meta.home_bench : [];
+      const aBench = Array.isArray(meta.away_bench) ? meta.away_bench : [];
+
+      if (!hStart.length && !aStart.length) return "";
+
+      return `
+        <div class="p-3.5 sm:p-4 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-bold text-white">官方首发 11 人与替补席后手</h3>
+            <span class="text-[11px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">名单已确认</span>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+            <div class="p-3 rounded-xl bg-slate-950/75 border border-slate-800 space-y-1.5">
+              <div class="font-bold text-sky-300">${m.home_team}（主）</div>
+              <div class="text-slate-200 leading-relaxed"><span class="text-slate-400">首发：</span>${hStart.join("、") || "暂未公布"}</div>
+              ${hBench.length ? `<div class="text-slate-400 leading-relaxed pt-1 border-t border-slate-800/70"><span class="text-slate-300">替补：</span>${hBench.join("、")}</div>` : ""}
+            </div>
+            <div class="p-3 rounded-xl bg-slate-950/75 border border-slate-800 space-y-1.5">
+              <div class="font-bold text-amber-300">${m.away_team}（客）</div>
+              <div class="text-slate-200 leading-relaxed"><span class="text-slate-400">首发：</span>${aStart.join("、") || "暂未公布"}</div>
+              ${aBench.length ? `<div class="text-slate-400 leading-relaxed pt-1 border-t border-slate-800/70"><span class="text-slate-300">替补：</span>${aBench.join("、")}</div>` : ""}
             </div>
           </div>
         </div>
@@ -693,21 +695,15 @@
           ? `${h}${suffix} - ${a}${suffix}`
           : "--";
 
-      const subH = meta.bench_mod_h !== undefined ? Number(meta.bench_mod_h).toFixed(3) : "1.000";
-      const subA = meta.bench_mod_a !== undefined ? Number(meta.bench_mod_a).toFixed(3) : "1.000";
-
       const aiCommentBlock = meta.ai_sub_comment
         ? `<div class="p-2.5 rounded-xl bg-indigo-950/35 border border-indigo-500/35 text-xs text-indigo-200 leading-relaxed">
-             <span class="font-semibold text-indigo-300">🤖 AI 替补与伤退战力评估：</span>${meta.ai_sub_comment}
+             <span class="font-semibold text-indigo-300">🔄 换人战术意图点评：</span>${meta.ai_sub_comment}
            </div>`
         : "";
 
       return `
         <div class="p-3 sm:p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-            <span class="font-semibold text-slate-300">实时全量技术统计入模全景</span>
-            <span>替补战力倍率：主 <strong class="text-sky-300">${subH}</strong> · 客 <strong class="text-amber-300">${subA}</strong></span>
-          </div>
+          <div class="text-[11px] font-semibold text-slate-300">实时场面技术统计</div>
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
             <div class="p-2 rounded-lg bg-slate-900/90 border border-slate-800/80">
               <div class="text-[10px] text-slate-400">控球率</div>
@@ -735,7 +731,7 @@
       if (!ev.hasSnaps) {
         return `
           <div class="p-4 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-300">
-            终场赛果：<strong class="text-white">${ev.actualLabel}（${ev.hs} - ${ev.as}）</strong>。该场在开赛前未采集到预测快照，暂无法生成赛初对照与校准分。
+            终场赛果：<strong class="text-white">${ev.actualLabel}（${ev.hs} - ${ev.as}）</strong>。
           </div>
         `;
       }
@@ -745,24 +741,21 @@
       const pDf = Number(fin.prob_draw || 0);
       const pAf = Number(fin.prob_away || 0);
 
-      const meta0 = getMeta(ev.initialSnap);
-      const metaF = getMeta(fin);
-
       const maxTurnSnap = ev.maxSwingIdx > 0 ? snaps[ev.maxSwingIdx] : null;
       const maxTurnMeta = maxTurnSnap ? getMeta(maxTurnSnap) : {};
       const turnText = maxTurnSnap
-        ? `最剧烈转折出现在【${maxTurnSnap.stage_label || "节点"}】（单次最大波动 ${(ev.maxSwingVal * 100).toFixed(1)}%${maxTurnMeta.event_desc ? " · " + maxTurnMeta.event_desc : ""}）。`
-        : "整场比赛概率演变相对平稳，未出现单次超过 5% 的剧烈跳变。";
+        ? `全场最大胜负转折出现在【${maxTurnSnap.stage_label || "节点"}】（单次胜算波动 ${(ev.maxSwingVal * 100).toFixed(1)}%${maxTurnMeta.event_desc ? " · " + maxTurnMeta.event_desc : ""}）。`
+        : "整场比赛局势演变相对平稳，没有出现单次剧烈反转。";
 
       const exactScoreText = ev.exactProb0 !== null
-        ? `${ev.exactKey}（赛初第 ${ev.exactRank0} 热门，概率 ${fmtFinePct(ev.exactProb0, false)}）`
-        : `${ev.exactKey}（赛初概率 ${fmtFinePct(0, false)}）`;
+        ? `${ev.exactKey}（赛前第 ${ev.exactRank0} 热门比分，赛前判断 ${fmtFinePct(ev.exactProb0, false)}）`
+        : `${ev.exactKey}`;
 
       return `
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
           <div class="p-3 sm:p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-1">
             <div class="flex items-center justify-between text-[11px] text-slate-400">
-              <span>实际赛果赛初概率</span>
+              <span>赛前对本场赛果的判断</span>
               <span class="px-1.5 py-0.5 rounded border text-[10px] ${ev.surpriseBadgeClass}">${ev.surpriseTag}</span>
             </div>
             <div class="text-xl sm:text-2xl font-extrabold text-white">${fmtPct(ev.actualProb0)}</div>
@@ -771,42 +764,33 @@
 
           <div class="p-3 sm:p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-1">
             <div class="flex items-center justify-between text-[11px] text-slate-400">
-              <span>赛初主方向命中</span>
+              <span>赛前主方向是否看准</span>
               <span class="px-1.5 py-0.5 rounded text-[10px] ${ev.hitInitial ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300"}">
-                ${ev.hitInitial ? "✓ 命中" : "✕ 未命中"}
+                ${ev.hitInitial ? "✓ 看准方向" : "✕ 赛果意外"}
               </span>
             </div>
-            <div class="text-sm sm:text-base font-bold text-slate-100 pt-0.5">赛初首选：${ev.pred0Label}</div>
+            <div class="text-sm sm:text-base font-bold text-slate-100 pt-0.5">赛前更看好：${ev.pred0Label}</div>
             <div class="text-[11px] text-slate-400 truncate" title="${exactScoreText}">波胆：${exactScoreText}</div>
           </div>
 
           <div class="p-3 sm:p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-1">
-            <div class="text-[11px] text-slate-400">模型校准误差指标</div>
-            <div class="flex items-baseline gap-3 pt-0.5">
-              <div>
-                <span class="text-[11px] text-slate-400">Brier </span>
-                <span class="text-sm sm:text-base font-bold text-sky-300">${ev.brier.toFixed(4)}</span>
-              </div>
-              <div>
-                <span class="text-[11px] text-slate-400">LogLoss </span>
-                <span class="text-sm sm:text-base font-bold text-amber-300">${ev.logLoss.toFixed(4)}</span>
-              </div>
-            </div>
-            <div class="text-[11px] text-slate-400">全流程共记录 ${snaps.length} 个快照</div>
+            <div class="text-[11px] text-slate-400">全场战况追踪记录</div>
+            <div class="text-sm sm:text-base font-bold text-sky-300 pt-0.5">共记录 ${snaps.length} 个关键节点</div>
+            <div class="text-[11px] text-slate-400">含 ${ev.turningIndices.size} 次显著局势扭转</div>
           </div>
         </div>
 
         <div class="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950/25 border border-slate-800 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h3 class="text-xs font-bold uppercase tracking-wider text-emerald-300">赛初预测 vs 临终场概率对照</h3>
-            <span class="text-[11px] text-slate-400">对比起点（${ev.initialSnap.stage_label || "赛初"}）与终点（${fin.stage_label || "终场前"}）</span>
+            <h3 class="text-xs font-bold uppercase tracking-wider text-emerald-300">赛前判断 vs 终场赛果对照</h3>
+            <span class="text-[11px] text-slate-400">${turnText}</span>
           </div>
 
           <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
             <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800/90">
               <div class="text-slate-400 mb-1">${m.home_team} 胜</div>
               <div class="flex items-center justify-between">
-                <span class="text-slate-300">赛初 ${fmtPct(ev.pH0)} → 终场 <strong class="text-white">${fmtPct(pHf)}</strong></span>
+                <span class="text-slate-300">赛前 ${fmtPct(ev.pH0)} → 终场 <strong class="text-white">${fmtPct(pHf)}</strong></span>
                 <span class="font-mono text-[11px] ${pHf - ev.pH0 >= 0 ? "text-emerald-400" : "text-rose-400"}">${fmtSignedPct(pHf - ev.pH0)}</span>
               </div>
             </div>
@@ -814,7 +798,7 @@
             <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800/90">
               <div class="text-slate-400 mb-1">平局</div>
               <div class="flex items-center justify-between">
-                <span class="text-slate-300">赛初 ${fmtPct(ev.pD0)} → 终场 <strong class="text-white">${fmtPct(pDf)}</strong></span>
+                <span class="text-slate-300">赛前 ${fmtPct(ev.pD0)} → 终场 <strong class="text-white">${fmtPct(pDf)}</strong></span>
                 <span class="font-mono text-[11px] ${pDf - ev.pD0 >= 0 ? "text-emerald-400" : "text-rose-400"}">${fmtSignedPct(pDf - ev.pD0)}</span>
               </div>
             </div>
@@ -822,20 +806,9 @@
             <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800/90">
               <div class="text-slate-400 mb-1">${m.away_team} 胜</div>
               <div class="flex items-center justify-between">
-                <span class="text-slate-300">赛初 ${fmtPct(ev.pA0)} → 终场 <strong class="text-white">${fmtPct(pAf)}</strong></span>
+                <span class="text-slate-300">赛前 ${fmtPct(ev.pA0)} → 终场 <strong class="text-white">${fmtPct(pAf)}</strong></span>
                 <span class="font-mono text-[11px] ${pAf - ev.pA0 >= 0 ? "text-emerald-400" : "text-rose-400"}">${fmtSignedPct(pAf - ev.pA0)}</span>
               </div>
-            </div>
-          </div>
-
-          <div class="text-xs text-slate-200 leading-relaxed bg-slate-950/55 p-3 rounded-xl border border-slate-800/80 space-y-1">
-            <div>
-              <span class="text-emerald-300 font-semibold">复盘结论：</span>
-              终场比分 <strong>${ev.hs} : ${ev.as}</strong>（${ev.actualLabel}），该结果在赛初模型中的概率为 <strong>${fmtPct(ev.actualProb0)}</strong>（属于「${ev.surpriseTag}」）。
-              ${meta0.lam_h !== undefined ? `赛初预期进球 λ 为主 ${meta0.lam_h} / 客 ${meta0.lam_a}，临终场剩余 λ 收敛至主 ${metaF.lam_h ?? "--"} / 客 ${metaF.lam_a ?? "--"}。` : ""}
-            </div>
-            <div class="text-slate-300">
-              <span class="text-amber-300 font-semibold">关键转折：</span>${turnText}
             </div>
           </div>
         </div>
@@ -859,13 +832,30 @@
         }).join(" ");
         html += `<div class="flex flex-wrap gap-1.5 pt-0.5">${badges}</div>`;
       } else if (meta.event_desc) {
-        html += `<div class="text-xs text-amber-200/90">动态：${meta.event_desc}</div>`;
+        html += `<div class="text-xs text-amber-200/90">${meta.event_desc}</div>`;
       }
 
       if (meta.ai_sub_comment && Array.isArray(meta.new_events) && meta.new_events.some(e => e.type === "sub")) {
-        html += `<div class="text-[11px] text-indigo-300 bg-indigo-950/35 border border-indigo-500/30 rounded-lg px-2.5 py-1">🤖 ${meta.ai_sub_comment}</div>`;
+        html += `<div class="text-[11px] text-indigo-200 bg-indigo-950/35 border border-indigo-500/30 rounded-lg px-2.5 py-1.5 leading-relaxed">🔄 ${meta.ai_sub_comment}</div>`;
       }
       return html;
+    }
+
+    function getNodeEditorialHeader(meta) {
+      const mode = meta.narrative_mode || "";
+      if (mode === "FULLTIME") {
+        return { title: "🏆 赛后深度复盘大文章", boxCls: "bg-emerald-950/25 border-emerald-500/35", titleCls: "text-emerald-300" };
+      }
+      if (mode === "HALFTIME") {
+        return { title: "📰 中场长篇综述与下半场预测", boxCls: "bg-amber-950/25 border-amber-500/35", titleCls: "text-amber-300" };
+      }
+      if (mode === "LINEUP") {
+        return { title: "📋 官方首发与替补深度战术前瞻", boxCls: "bg-indigo-950/30 border-indigo-500/35", titleCls: "text-indigo-300" };
+      }
+      if (mode === "PREMATCH_INTEL") {
+        return { title: "📡 赛前伤停与发布会动态解读", boxCls: "bg-cyan-950/25 border-cyan-500/30", titleCls: "text-cyan-300" };
+      }
+      return { title: "🎙️ 实时战况与胜算升降解读", boxCls: "bg-sky-950/30 border-sky-500/30", titleCls: "text-sky-300" };
     }
 
     function renderDetailPanel() {
@@ -893,29 +883,8 @@
           ? `${m.home_score ?? 0} : ${m.away_score ?? 0}`
           : "VS";
 
-        const liveLamH = latestMeta.lam_h !== undefined ? Number(latestMeta.lam_h).toFixed(2) : "--";
-        const liveLamA = latestMeta.lam_a !== undefined ? Number(latestMeta.lam_a).toFixed(2) : "--";
-        const liveLamTotal = (latestMeta.lam_h !== undefined && latestMeta.lam_a !== undefined)
-          ? (Number(latestMeta.lam_h) + Number(latestMeta.lam_a)).toFixed(2)
-          : (latestMeta.lam_total !== undefined ? Number(latestMeta.lam_total).toFixed(2) : "--");
-
-        const inPlayLambdaHTML = isActiveMatch ? `
-          <div class="grid grid-cols-3 gap-2 text-center">
-            <div class="p-2 sm:p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
-              <div class="text-[10px] sm:text-[11px] text-slate-400 truncate">${m.home_team} 剩余λ</div>
-              <div class="text-sm sm:text-base font-bold text-sky-300 mt-0.5">${liveLamH}</div>
-            </div>
-            <div class="p-2 sm:p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
-              <div class="text-[10px] sm:text-[11px] text-slate-400">剩余总进球 λ</div>
-              <div class="text-sm sm:text-base font-bold text-emerald-300 mt-0.5">${liveLamTotal}</div>
-            </div>
-            <div class="p-2 sm:p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
-              <div class="text-[10px] sm:text-[11px] text-slate-400 truncate">${m.away_team} 剩余λ</div>
-              <div class="text-sm sm:text-base font-bold text-amber-300 mt-0.5">${liveLamA}</div>
-            </div>
-          </div>
-          ${buildLiveStatsAndSubPanelHTML(m, latestMeta)}
-        ` : "";
+        const inPlayStatsHTML = isActiveMatch ? buildLiveStatsAndSubPanelHTML(m, latestMeta) : "";
+        const lineupCardHTML = buildLineupPreviewCardHTML(m, latestMeta);
 
         let topMetricsHTML = "";
         if (isFin) {
@@ -939,9 +908,25 @@
                 <div class="text-sm sm:text-base font-bold text-amber-300 mt-0.5">${fmtPct(pA)}</div>
               </div>
             </div>
-            ${inPlayLambdaHTML}
+            ${inPlayStatsHTML}
           `;
         }
+
+        // 顶部专栏长文（首发深度前瞻 / 中场综述与预测 / 赛后大文章复盘）
+        let featureArticleTitle = "📰 战术专栏文章";
+        if (isFin) featureArticleTitle = "🏆 赛后深度复盘大文章";
+        else if (isPaused) featureArticleTitle = "📰 中场长篇综述与下半场预测";
+        else if (latestMeta.lineup_confirmed) featureArticleTitle = "📋 首发阵容与替补深度战术前瞻";
+
+        const featureArticleHTML = m.ai_summary ? `
+          <div class="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-sky-950/20 border border-slate-700/80 space-y-2.5">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+              <h3 class="text-sm font-bold text-sky-300">${featureArticleTitle}</h3>
+              <span class="text-[11px] text-slate-400">AI 战报专栏</span>
+            </div>
+            <div class="text-xs sm:text-[13px] text-slate-200 leading-7 whitespace-pre-line">${m.ai_summary}</div>
+          </div>
+        ` : "";
 
         const prematchMatrixSectionHTML = isScheduled
           ? buildPrematchMatrixHTML(m, latest)
@@ -978,12 +963,13 @@
                 ? meta.clock_label
                 : (Number(s.minute || 0) > 0 ? `${s.minute}'` : "赛前");
               const eventBadgesHTML = buildEventBadgesHTML(meta);
+              const edHdr = getNodeEditorialHeader(meta);
 
               return `
-                <div class="p-3 rounded-xl border space-y-1.5 ${cardBorder}">
+                <div class="p-3 sm:p-3.5 rounded-xl border space-y-2 ${cardBorder}">
                   <div class="flex flex-wrap items-center justify-between gap-1.5 text-xs">
                     <div class="flex flex-wrap items-center gap-1.5">
-                      <span class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 font-medium">${s.stage_label || "预测节点"}</span>
+                      <span class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 font-medium">${s.stage_label || "战况节点"}</span>
                       ${turnBadge}
                       <span class="text-slate-400">${fmtTimeShort(s.created_at)} · ${clockTag}</span>
                     </div>
@@ -995,11 +981,14 @@
                   </div>
                   ${eventBadgesHTML}
                   ${meta.ai_analysis ? `
-                    <div class="text-xs text-sky-100/95 bg-sky-950/35 border border-sky-500/30 rounded-lg px-2.5 py-1.5 leading-relaxed">
-                      <span class="text-sky-300 font-semibold">🧠 AI 波动归因：</span>${meta.ai_analysis}
+                    <div class="text-xs sm:text-[13px] text-slate-100 ${edHdr.boxCls} border rounded-xl p-3 leading-relaxed space-y-1.5">
+                      <div class="text-[11px] font-semibold ${edHdr.titleCls} flex items-center justify-between">
+                        <span>${edHdr.title}</span>
+                        <span class="text-[10px] text-slate-400 font-normal">${clockTag}</span>
+                      </div>
+                      <div class="whitespace-pre-line text-slate-200/95 leading-6">${meta.ai_analysis}</div>
                     </div>
                   ` : ""}
-                  ${meta.rationale_desc ? `<div class="text-[11px] text-slate-400 leading-relaxed">参数：${meta.rationale_desc}</div>` : ""}
                 </div>
               `;
             }).join("")
@@ -1015,7 +1004,7 @@
               ${m.home_team} vs ${m.away_team}
             </div>
             <button type="button" onclick="openCalcModal('${m.match_id}')" class="px-2.5 py-1.5 text-[11px] rounded-lg bg-sky-600/20 text-sky-300 border border-sky-500/40 touch-manipulation shrink-0">
-              计算参数
+              比分分布
             </button>
           </div>
 
@@ -1029,7 +1018,7 @@
               <div class="flex items-center gap-2">
                 ${statusBadge(m.status)}
                 <button type="button" onclick="openCalcModal('${m.match_id}')" class="hidden lg:inline-block px-2.5 py-1 text-xs rounded-lg bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 border border-sky-500/40 transition">
-                  查看计算过程
+                  查看比分分布
                 </button>
               </div>
             </div>
@@ -1044,18 +1033,20 @@
             </div>
 
             ${topMetricsHTML}
-
-            ${m.ai_summary ? `<div class="text-xs text-slate-300 bg-slate-950/60 border border-slate-800/80 rounded-xl p-3">${m.ai_summary}</div>` : ""}
           </div>
+
+          ${featureArticleHTML}
+
+          ${lineupCardHTML}
 
           ${prematchMatrixSectionHTML}
 
           <div class="p-4 sm:p-5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 class="text-sm font-bold text-white">${isFin ? "全流程概率走势折线与关键转折复盘" : "胜平负概率走势折线与时间点记录"}</h3>
+                <h3 class="text-sm font-bold text-white">${isFin ? "全流程胜算走势与关键节点解说" : "胜平负走势折线与实时战况解说"}</h3>
                 <p class="text-xs text-slate-400 mt-0.5">
-                  点击或悬停折线节点可查看具体事件与 AI 波动归因；蓝底为赛前阶段，琥珀底及虚线右侧为赛中阶段
+                  点击或悬停折线节点可查看简短原因；蓝底为赛前阶段，琥珀底及虚线右侧为赛中阶段
                 </p>
               </div>
             </div>
@@ -1064,12 +1055,12 @@
               <canvas id="probTrendChart"></canvas>
             </div>
 
-            <div class="space-y-2">
+            <div class="space-y-2.5">
               <div class="flex items-center justify-between text-xs text-slate-400">
-                <span>对应时间点清单（共 ${snaps.length} 条${isFin && ev && ev.turningIndices ? ` · 含 ${ev.turningIndices.size} 个关键转折` : ""}）</span>
-                <span>向下滑动查看全部</span>
+                <span>全程战况与解说时间轴（共 ${snaps.length} 条${isFin && ev && ev.turningIndices ? ` · 含 ${ev.turningIndices.size} 个关键转折` : ""}）</span>
+                <span>向下滑动阅读全部</span>
               </div>
-              <div class="max-h-[460px] overflow-y-auto custom-scroll space-y-2 pr-1">
+              <div class="max-h-[620px] overflow-y-auto custom-scroll space-y-3 pr-1">
                 ${timelineItemsHTML}
               </div>
             </div>
@@ -1255,17 +1246,12 @@
                     meta.new_events.forEach(evItem => {
                       lines.push(...wrapText("", evItem.text_cn));
                     });
-                    if (meta.ai_sub_comment && meta.new_events.some(e => e.type === "sub")) {
-                      lines.push(...wrapText("🤖 ", meta.ai_sub_comment));
-                    }
                   } else if (meta.event_desc) {
                     lines.push(...wrapText("", meta.event_desc));
                   }
-                  if (meta.ai_analysis) {
-                    lines.push(...wrapText("🧠 ", meta.ai_analysis));
-                  }
-                  if (meta.lam_h !== undefined && meta.lam_a !== undefined) {
-                    lines.push(`预期进球 λ: 主 ${Number(meta.lam_h).toFixed(2)} | 客 ${Number(meta.lam_a).toFixed(2)}`);
+                  const tipSummary = meta.ai_short_summary || (meta.ai_analysis ? String(meta.ai_analysis).slice(0, 42) + "..." : "");
+                  if (tipSummary) {
+                    lines.push(...wrapText("🎙️ ", tipSummary));
                   }
                   return lines;
                 },
@@ -1297,31 +1283,17 @@
       const modalScoreEntries = getScoreEntries(m, targetSnap).slice(0, 16);
       const exactFinal = isFin ? `${m.home_score ?? 0}-${m.away_score ?? 0}` : "";
 
-      const hVal = meta.lam_h !== undefined ? Number(meta.lam_h).toFixed(3) : "--";
-      const aVal = meta.lam_a !== undefined ? Number(meta.lam_a).toFixed(3) : "--";
-      const totVal = (meta.lam_h !== undefined && meta.lam_a !== undefined)
-        ? (Number(meta.lam_h) + Number(meta.lam_a)).toFixed(3)
-        : (meta.lam_total ?? "--");
-
       const pair = (h, a, sfx = "") =>
         (h !== undefined && h !== null && a !== undefined && a !== null) ? `${h}${sfx} - ${a}${sfx}` : "--";
 
       document.getElementById("calcModalBody").innerHTML = `
         <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5">
-          <div class="text-white font-semibold">${m?.home_team || ""} vs ${m?.away_team || ""}（${isFin ? "展示赛初基准参数" : "展示最新快照全量参数"}）</div>
-          <div>预期进球 λ：<strong class="text-sky-300">主 ${hVal}</strong> · <strong class="text-amber-300">客 ${aVal}</strong> · <strong class="text-emerald-300">合计 ${totVal}</strong> · 质检 ${(meta.flags || ["ok"]).join(", ")}</div>
-          <div>赛前/首发修正：主队 ${m?.ai_home_mod ?? 1.0} · 客队 ${m?.ai_away_mod ?? 1.0} · 总节奏 ${m?.total_goals_mod ?? 1.0}</div>
-          ${meta.dyn_mod_h !== undefined ? `<div>滚球动态强度（红牌/反扑）：主 ${meta.dyn_mod_h} · 客 ${meta.dyn_mod_a}</div>` : ""}
-          ${meta.bench_mod_h !== undefined ? `<div>累计 AI 替补/伤退倍率：主 ${meta.bench_mod_h} · 客 ${meta.bench_mod_a}</div>` : ""}
-          ${meta.sot_mod_h !== undefined ? `<div>射门/射正压制倍率：主 ${meta.sot_mod_h} · 客 ${meta.sot_mod_a}（控球 ${pair(meta.poss_h, meta.poss_a, "%")} · 射门 ${pair(meta.shots_h, meta.shots_a)} · 射正 ${pair(meta.sot_h, meta.sot_a)}）</div>` : ""}
-          ${meta.atk_mod_h !== undefined ? `<div>控球/角球/越位攻势：主 ${meta.atk_mod_h} · 客 ${meta.atk_mod_a}（角球 ${pair(meta.corners_h, meta.corners_a)} · 越位 ${pair(meta.offsides_h, meta.offsides_a)}）</div>` : ""}
-          ${meta.def_mod_h !== undefined ? `<div>扑救阻力与吃牌空间：扑救主 ${meta.def_mod_h}/客 ${meta.def_mod_a} · 吃牌增益主 ${meta.disc_gain_h ?? 1.0}/客 ${meta.disc_gain_a ?? 1.0}（扑救 ${pair(meta.saves_h, meta.saves_a)} · 黄牌 ${pair(meta.yellow_h, meta.yellow_a)} · 红牌 ${pair(meta.red_h, meta.red_a)}）</div>` : ""}
-          ${meta.ai_sub_comment ? `<div class="text-indigo-300 pt-1 border-t border-slate-800/80">🤖 AI 替补战力点评：${meta.ai_sub_comment}</div>` : ""}
-          ${meta.ai_analysis ? `<div class="text-sky-200 pt-1 border-t border-slate-800/80">🧠 AI 波动归因：${meta.ai_analysis}</div>` : ""}
-          ${meta.rationale_desc ? `<div class="text-slate-400 pt-1 border-t border-slate-800/80">${meta.rationale_desc}</div>` : ""}
+          <div class="text-white font-semibold">${m?.home_team || ""} vs ${m?.away_team || ""}</div>
+          <div>场面数据：控球 ${pair(meta.poss_h, meta.poss_a, "%")} · 射门 ${pair(meta.shots_h, meta.shots_a)} · 射正 ${pair(meta.sot_h, meta.sot_a)} · 角球 ${pair(meta.corners_h, meta.corners_a)} · 扑救 ${pair(meta.saves_h, meta.saves_a)} · 黄牌 ${pair(meta.yellow_h, meta.yellow_a)} · 红牌 ${pair(meta.red_h, meta.red_a)}</div>
+          ${meta.ai_sub_comment ? `<div class="text-indigo-300 pt-1 border-t border-slate-800/80">🔄 换人点评：${meta.ai_sub_comment}</div>` : ""}
         </div>
         <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
-          <div class="text-white font-semibold">${isFin ? "赛初热门比分分布（高亮为实际终场比分）" : "当前热门比分分布（前 16）"}</div>
+          <div class="text-white font-semibold">${isFin ? "赛前热门比分判断（高亮为实际终场比分）" : "当前热门比分判断（前 16）"}</div>
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
             ${modalScoreEntries.map(([sc, prob]) => {
               const hitExact = isFin && sc === exactFinal;
