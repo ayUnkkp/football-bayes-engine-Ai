@@ -949,7 +949,12 @@
                     </div>
                   </div>
                   ${eventBadgesHTML}
-                  ${meta.rationale_desc ? `<div class="text-[11px] text-slate-400 leading-relaxed">依据：${meta.rationale_desc}</div>` : ""}
+                  ${meta.ai_analysis ? `
+                    <div class="text-xs text-sky-100/95 bg-sky-950/35 border border-sky-500/30 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                      <span class="text-sky-300 font-semibold">🧠 AI 波动归因：</span>${meta.ai_analysis}
+                    </div>
+                  ` : ""}
+                  ${meta.rationale_desc ? `<div class="text-[11px] text-slate-400 leading-relaxed">参数：${meta.rationale_desc}</div>` : ""}
                 </div>
               `;
             }).join("")
@@ -1197,6 +1202,13 @@
                     }
                   } else if (meta.event_desc) {
                     lines.push(meta.event_desc);
+                  }
+                  if (meta.ai_analysis) {
+                    // 按每 26 字自动换行，避免手机端 Tooltip 过宽被截断
+                    const wrapped = String(meta.ai_analysis).match(/.{1,26}/g) || [meta.ai_analysis];
+                    wrapped.forEach((seg, wIdx) => {
+                      lines.push(wIdx === 0 ? `🧠 ${seg}` : `   ${seg}`);
+                    });
                   }
                   if (meta.lam_h !== undefined && meta.lam_a !== undefined) {
                     lines.push(`预期进球 λ: 主 ${Number(meta.lam_h).toFixed(2)} | 客 ${Number(meta.lam_a).toFixed(2)}`);
