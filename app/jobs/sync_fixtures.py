@@ -22,6 +22,7 @@ from app.data.normalization.fixtures import normalize_api_football_fixture, norm
 from app.data.providers.api_football import ApiFootballClient, ApiFootballError
 from app.data.providers.espn import ESPNClient, ESPNError
 from app.data.supabase_client import create_supabase_client
+from app.jobs.api_fallback import sync_api_fallback_competition
 
 logger = logging.getLogger("dfis.sync")
 def _api_league_ids(settings: Settings) -> tuple[int, ...]:
@@ -206,6 +207,8 @@ async def _sync_espn(
     now: datetime,
     *,
     live_only: bool,
+    db: object | None = None,
+    fallback_ingestion: FixtureIngestionService | None = None,
 ) -> int:
     imported = 0
     leagues = _espn_leagues(settings)
@@ -216,6 +219,7 @@ async def _sync_espn(
 
     async with ESPNClient(timeout_seconds=settings.espn_timeout_seconds) as api:
         for league_slug, competition_name in leagues:
+            failed_dates: list[str] = []
             for date_filter in dates:
                 try:
                     events = await api.scoreboard(league_slug, dates=date_filter)
@@ -223,6 +227,7 @@ async def _sync_espn(
                     logger.exception(
                         "ESPN sync failed league=%s dates=%s", league_slug, date_filter
                     )
+                    failed_dates.append(date_filter)
                     continue
                 normalized = []
                 for event in events:
@@ -247,6 +252,23 @@ async def _sync_espn(
                     summary.imported,
                     summary.skipped,
                 )
+            if (
+                not live_only
+                and len(failed_dates) == len(dates)
+                and db is not None
+                and fallback_ingestion is not None
+            ):
+                start = (now - timedelta(days=14)).date()
+                end = (now + timedelta(days=settings.sync_lookahead_days)).date()
+                await sync_api_fallback_competition(
+                    settings,
+                    espn_slug=league_slug,
+                    competition_name=competition_name,
+                    start=start,
+                    end=end,
+                    ingestion=fallback_ingestion,
+                    db=db,
+                )
     return imported
 
 
@@ -255,16 +277,30 @@ async def run_sync(mode: str = "schedule", settings: Settings | None = None) -> 
     configured = settings or get_settings()
     db = create_supabase_client(configured)
     espn_ingestion = FixtureIngestionService(db, provider_name="espn")
+    api_ingestion = FixtureIngestionService(db, provider_name="api_football")
     now = datetime.now(timezone.utc)
     imported = 0
 
     if mode in {"schedule", "all"}:
         imported += await _sync_espn(
-            configured, espn_ingestion, now, live_only=False
+            configured, espn_ingestion, now, live_only=False,
+            db=db, fallback_ingestion=api_ingestion,
         )
         if configured.api_football_sync_enabled:
             try:
-                imported += await _enrich_espn_fixtures(configured, db, now)
+                espn_sources = (
+                    db.table("match_sources")
+                    .select("match_id")
+                    .eq("provider", "espn")
+                    .limit(1)
+                    .execute()
+                    .data
+                    or []
+                )
+                if espn_sources:
+                    imported += await _enrich_espn_fixtures(configured, db, now)
+                else:
+                    logger.info("Skipping API-Football field enrichment: no ESPN-backed matches exist yet")
             except ApiFootballError:
                 logger.exception("API-Football ESPN-match enrichment failed")
         try:
@@ -279,7 +315,8 @@ async def run_sync(mode: str = "schedule", settings: Settings | None = None) -> 
         espn_competition_names = {name for _, name in _espn_leagues(configured)}
         if now.minute < 15 and current_competitions & espn_competition_names:
             imported += await _sync_espn(
-                configured, espn_ingestion, now, live_only=True
+                configured, espn_ingestion, now, live_only=True,
+                db=db, fallback_ingestion=api_ingestion,
             )
 
     logger.info("DFIS fixture sync finished mode=%s imported=%s", mode, imported)

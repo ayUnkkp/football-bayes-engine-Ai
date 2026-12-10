@@ -14,7 +14,7 @@ Set these as private environment variables in the backend hosting dashboard:
 - `SUPABASE_SERVICE_ROLE_KEY`
 - `GEMINI_API_KEY` (optional; enables cached AI commentary for matches with a saved DFIS prediction)
 
-Set `API_FOOTBALL_KEY` on both ingestion jobs; the public Web Service does not need it. Never put any of these values in GitHub Pages settings, browser JavaScript, or public build artifacts.
+Set `API_FOOTBALL_KEY` on every service that runs ingestion. If cron-job.org calls the Web Service's protected sync endpoint, the key must be configured on that Web Service. Never put any of these values in GitHub Pages settings, browser JavaScript, or public build artifacts.
 
 Recommended non-secret settings:
 
@@ -23,7 +23,7 @@ Recommended non-secret settings:
 - `DFIS_API_DAILY_REQUEST_BUDGET=100`
 - `DFIS_API_BUDGET_DB_PATH=/data/dfis_request_budget.sqlite3`
 - `DFIS_GEMINI_MODEL=gemini-3.8-flash` (optional; choose a model enabled for your Gemini API project)
-- `DFIS_ENABLE_API_FOOTBALL_SYNC=true` (enables only field-level enrichment after ESPN data is inspected)
+- `DFIS_ENABLE_API_FOOTBALL_SYNC=true` (allows API-Football to fill an ESPN request failure for the same configured competitions, and to supplement fields missing from ESPN)
 - `DFIS_API_FOOTBALL_LEAGUES=39,140,135,78,61,2` (used to find matching provider fixture IDs)
 - `DFIS_API_FOOTBALL_ENRICHMENT_FIXTURE_LIMIT=8` (maximum matched live/finished fixtures checked in one schedule run)
 - `DFIS_ESPN_SOCCER_LEAGUES=eng.1=Premier League,esp.1=La Liga,ita.1=Serie A,ger.1=Bundesliga,fra.1=Ligue 1,uefa.champions=UEFA Champions League`
@@ -38,7 +38,7 @@ The API-Football budget ledger is SQLite-backed. The schedule job makes one fixt
 
 ## ESPN fixtures with field-level API-Football enrichment
 
-ESPN supplies all six configured competition schedules and canonical match records. The schedule job checks ESPN match details first and stores its available team and player statistics. It requests API-Football match statistics only if ESPN lacks team xG, and player data only if ESPN lacks player ratings. Duplicate API-Football fields are discarded; stored values retain provider provenance. ESPN uses a public, undocumented scoreboard/summary endpoint, so its availability or response format can change without notice.
+ESPN is the primary source for all configured competition schedules and canonical match records. If ESPN returns an error for every requested schedule window, the backend can use API-Football for that same competition only; it does not import any additional competitions. Those fallback rows retain `api_football` provenance. The schedule job checks ESPN match details first and stores its available team and player statistics. It requests API-Football match statistics only if ESPN lacks team xG, and player data only if ESPN lacks player ratings. Duplicate API-Football fields are discarded; stored values retain provider provenance. API-Football fallback requires `API_FOOTBALL_KEY` and `DFIS_ENABLE_API_FOOTBALL_SYNC=true`. ESPN uses a public, undocumented scoreboard/summary endpoint, so its availability or response format can change without notice.
 
 Create two separate **Cron Jobs** in Render, both connected to this repository and branch `dfis-rebuild`, using the Dockerfile at the repository root. Add Supabase variables and source settings to each job. Add the private `API_FOOTBALL_KEY` only to the schedule job. Do not reuse or alter the Render service used by `main`.
 
