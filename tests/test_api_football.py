@@ -132,3 +132,25 @@ async def test_api_client_enforces_injected_global_budget(tmp_path):
 
     assert calls == 1
     assert ledger.snapshot().daily_used == 1
+
+
+
+@pytest.mark.asyncio
+async def test_leagues_reads_provider_competition_catalog():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/leagues"
+        assert request.url.params["season"] == "2026"
+        return httpx.Response(
+            200,
+            json={"results": 1, "response": [{"league": {"id": 39, "name": "Premier League"}}]},
+        )
+
+    async with httpx.AsyncClient(
+        base_url="https://v3.football.api-sports.io",
+        transport=httpx.MockTransport(handler),
+    ) as http:
+        async with ApiFootballClient(settings(), http_client=http) as api:
+            result = await api.leagues(season=2026)
+
+    assert result.results == 1
+    assert result.response[0]["league"]["id"] == 39
