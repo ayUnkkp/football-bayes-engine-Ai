@@ -351,6 +351,68 @@
       renderMatchList();
       renderDetailPanel();
     }
+    function poissonProbJS(k, lam) {
+      const l = Math.max(0.001, Number(lam || 0));
+      let fact = 1;
+      for (let i = 2; i <= k; i++) fact *= i;
+      return (Math.pow(l, k) * Math.exp(-l)) / fact;
+    }
+
+    function dcTauJS(x, y, lamH, lamA) {
+      const rho = -0.11;
+      if (x === 0 && y === 0) return Math.max(0.1, 1.0 - lamH * lamA * rho);
+      if (x === 0 && y === 1) return Math.max(0.1, 1.0 + lamH * rho);
+      if (x === 1 && y === 0) return Math.max(0.1, 1.0 + lamA * rho);
+      if (x === 1 && y === 1) return Math.max(0.1, 1.0 - rho);
+      return 1.0;
+    }
+
+    // 返回完整 36 个比分（0-0 到 5-5）的概率字典；优先用后端快照值，缺失时用 λ 补全并归一化
+    function buildFull6x6ScoreMap(m, snap) {
+      const ts = (snap && typeof snap.top_scores === "object" && snap.top_scores) ? snap.top_scores : {};
+      const meta = getMeta(snap);
+      const map = {};
+      let missingCount = 0;
+
+      for (let h = 0; h <= 5; h++) {
+        for (let a = 0; a <= 5; a++) {
+          const key = `${h}-${a}`;
+          if (typeof ts[key] === "number" && !Number.isNaN(ts[key])) {
+            map[key] = Number(ts[key]);
+          } else {
+            missingCount += 1;
+          }
+        }
+      }
+
+      if (missingCount > 0) {
+        const lamH = Number(meta.lam_h ?? 1.35);
+        const lamA = Number(meta.lam_a ?? 1.20);
+        const useDC = !isPrematchSnapshot(snap) ? false : true;
+        const raw = {};
+        let sumRaw = 0;
+
+        for (let h = 0; h <= 5; h++) {
+          for (let a = 0; a <= 5; a++) {
+            const key = `${h}-${a}`;
+            if (map[key] !== undefined) {
+              raw[key] = map[key];
+            } else {
+              const tau = useDC ? dcTauJS(h, a, lamH, lamA) : 1.0;
+              raw[key] = poissonProbJS(h, lamH) * poissonProbJS(a, lamA) * tau;
+            }
+            sumRaw += raw[key];
+          }
+        }
+
+        const scale = sumRaw > 0 ? (1.0 / sumRaw) : 1.0;
+        for (const k of Object.keys(raw)) {
+          map[k] = Number((raw[k] * scale).toFixed(6));
+        }
+      }
+
+      return map;
+    }
 
     function buildFinishedTopAndComparisonHTML(m, snaps, ev) {
       if (!ev.hasSnaps) {
@@ -465,7 +527,8 @@
 
     function buildPrematchMatrixHTML(m, snap) {
       const meta = getMeta(snap);
-      const ts = (snap && typeof snap.top_scores === "object" && snap.top_scores) ? snap.top_scores : {};
+      const fullMap = buildFull6x6ScoreMap(m, snap);
+      const entries = Object.entries(fullMap).sort((a, b) => b[1] - a[1]);
       const entries = getScoreEntries(snap);
 
       const lamH = meta.lam_h !== undefined ? Number(meta.lam_h).toFixed(2) : "--";
