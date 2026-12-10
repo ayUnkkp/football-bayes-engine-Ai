@@ -965,7 +965,7 @@ def compute_dfis_probabilities(
         if fh <= 5 and fa <= 5:
             score_probs[f"{fh}-{fa}"] = round(norm_p, 6)
 
-    top_scores = dict(sorted(score_probs.items(), key=lambda x: x[1], reverse=True)[:12])
+    top_scores = dict(sorted(score_probs.items(), key=lambda x: x[1], reverse=True))
     top_scores["_dfis_meta"] = qa_meta
     return round(prob_h, 4), round(prob_d, 4), round(prob_a, 4), top_scores
 
