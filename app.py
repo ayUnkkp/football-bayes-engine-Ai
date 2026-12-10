@@ -9,7 +9,7 @@ import httpx
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="DFIS Football Narrative Engine", version="3.2.0")
+app = FastAPI(title="DFIS Football Narrative Engine", version="3.2.1")
 
 app.add_middleware(
     CORSMiddleware,
@@ -372,9 +372,6 @@ def compute_team_lineup_rotation(
     existing_matches: Dict[str, dict],
     existing_snaps: Dict[str, List[dict]],
 ) -> Dict[str, Any]:
-    """
-    从历史记录中检索该球队上一场比赛的首发11人，计算轮换人数、留任主力与本场新进首发球员。
-    """
     result: Dict[str, Any] = {
         "has_prev": False,
         "prev_opponent": "",
@@ -499,15 +496,53 @@ def parse_delimited_ai_output(raw_text: str) -> Tuple[str, str, str, Dict[str, f
             try:
                 parsed_mod = json.loads(json_match.group(0))
                 if "home_mod" in parsed_mod:
-                    mods["home_mod"] = round(clamp(float(parsed_mod["home_mod"]), 0.82, 1.18), 3)
+                    mods["home_mod"] = round(clamp(float(parsed_mod["home_mod"]), 0.80, 1.20), 3)
                 if "away_mod" in parsed_mod:
-                    mods["away_mod"] = round(clamp(float(parsed_mod["away_mod"]), 0.82, 1.18), 3)
+                    mods["away_mod"] = round(clamp(float(parsed_mod["away_mod"]), 0.80, 1.20), 3)
                 if "total_goals_mod" in parsed_mod:
                     mods["total_goals_mod"] = round(clamp(float(parsed_mod["total_goals_mod"]), 0.85, 1.15), 3)
             except Exception:
                 pass
 
     return long_part, short_part, sub_part, mods
+
+
+async def _call_gemini_once(
+    client: httpx.AsyncClient,
+    prompt: str,
+    use_search: bool,
+    timeout_sec: float,
+) -> Tuple[Optional[str], str]:
+    payload: Dict[str, Any] = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": 0.45,
+        },
+    }
+    if use_search:
+        payload["tools"] = [{"google_search": {}}]
+
+    try:
+        resp = await client.post(
+            f"{GEMINI_URL}?key={GEMINI_API_KEY}",
+            timeout=timeout_sec,
+            json=payload,
+        )
+        if resp.status_code != 200:
+            return None, f"HTTP_{resp.status_code}:{resp.text[:120]}"
+
+        data = resp.json()
+        parts = (
+            data.get("candidates", [{}])[0]
+            .get("content", {})
+            .get("parts", [])
+        )
+        raw_text = "\n".join(str(p.get("text") or "") for p in parts if p.get("text")).strip()
+        if not raw_text:
+            return None, "EMPTY_CANDIDATE"
+        return raw_text, "OK"
+    except Exception as exc:
+        return None, f"EXC:{type(exc).__name__}:{str(exc)[:80]}"
 
 
 async def generate_narrative_analysis_with_ai(
@@ -529,7 +564,7 @@ async def generate_narrative_analysis_with_ai(
     home_rot: Optional[Dict[str, Any]] = None,
     away_rot: Optional[Dict[str, Any]] = None,
     cur_mods: Tuple[float, float, float] = (1.0, 1.0, 1.0),
-) -> Tuple[str, str, str, Dict[str, float]]:
+) -> Tuple[str, str, str, Dict[str, float], str]:
     p_h, p_d, p_a = curr_probs
     new_subs = [e for e in new_events if e["type"] == "sub"]
     cur_h_mod, cur_a_mod, cur_tot_mod = cur_mods
@@ -547,70 +582,70 @@ async def generate_narrative_analysis_with_ai(
         dh = dd = da = 0.0
         prob_context = f"当前胜算底盘参考：{home_team}赢面 {p_h*100:.1f}%，打平 {p_d*100:.1f}%，{away_team}赢面 {p_a*100:.1f}%"
 
-    def build_fallback() -> Tuple[str, str, str, Dict[str, float]]:
+    def build_fallback(reason_tag: str) -> Tuple[str, str, str, Dict[str, float], str]:
         sub_note = "；".join(s.get("text_cn", "") for s in new_subs) if new_subs else ""
         sot_h, sot_a = box_stats.get("sot_h") or 0, box_stats.get("sot_a") or 0
         poss_h, poss_a = box_stats.get("poss_h") or 50, box_stats.get("poss_a") or 50
+        inj_list = box_stats.get("espn_injuries") or []
+        inj_note = f"官方伤停名单显示：{'；'.join(inj_list[:6])}。" if inj_list else "目前官方接口暂未列出新增伤停名单。"
         fallback_mods: Dict[str, float] = {}
 
         if mode == "LINEUP":
-            hs_str = "、".join(box_stats.get("home_starters") or []) or "主力阵容已就位"
-            as_str = "、".join(box_stats.get("away_starters") or []) or "主力阵容已就位"
+            hs_str = "、".join(box_stats.get("home_starters") or []) or "官方暂未放出完整首发名单"
+            as_str = "、".join(box_stats.get("away_starters") or []) or "官方暂未放出完整首发名单"
             h_rot_n = (home_rot or {}).get("rotated_count")
             a_rot_n = (away_rot or {}).get("rotated_count")
             rot_note = ""
             if h_rot_n is not None and h_rot_n >= 5:
-                fallback_mods["home_mod"] = round(clamp(cur_h_mod * 0.93, 0.82, 1.18), 3)
-                rot_note += f"{home_team}相比上轮轮换了 {h_rot_n} 名球员，阵容磨合与默契面临考验；"
+                fallback_mods["home_mod"] = round(clamp(cur_h_mod * 0.93, 0.80, 1.20), 3)
+                rot_note += f"{home_team}相比上轮轮换了 {h_rot_n} 名球员，阵容磨合面临考验；"
             if a_rot_n is not None and a_rot_n >= 5:
-                fallback_mods["away_mod"] = round(clamp(cur_a_mod * 0.93, 0.82, 1.18), 3)
+                fallback_mods["away_mod"] = round(clamp(cur_a_mod * 0.93, 0.80, 1.20), 3)
                 rot_note += f"{away_team}相比上轮大幅轮换 {a_rot_n} 人，客场战力有所保留；"
 
             txt = (
-                f"【双方首发与轮换深度前瞻】本场{league_cn}交锋，双方正式首发已经出炉。\n"
-                f"{home_team}首发派出了 {hs_str}；{away_team}则以 {as_str} 应战。{rot_note}\n"
-                f"从目前双方的纸面配置与替补席后手来看，{home_team}赢面约为 {p_h*100:.1f}%，平局可能 {p_d*100:.1f}%，{away_team}赢面 {p_a*100:.1f}%，下半场 60 分钟后的替补轮换将成为左右战局的关键。"
+                f"【双方首发与轮换深度前瞻】本场{league_cn}交锋（{home_team} vs {away_team}）：\n"
+                f"主队首发：{hs_str}；客队首发：{as_str}。{rot_note}{inj_note}\n"
+                f"结合目前纸面配置与主客场因素，{home_team}赢面 {p_h*100:.1f}%，平局可能 {p_d*100:.1f}%，{away_team}赢面 {p_a*100:.1f}%。"
             )
-            return txt, f"首发公布：{home_team}赢面 {p_h*100:.1f}% vs {away_team} {p_a*100:.1f}%", sub_note, fallback_mods
+            return txt, f"首发前瞻：{home_team} {p_h*100:.1f}% vs {away_team} {p_a*100:.1f}%", sub_note, fallback_mods, f"FALLBACK:{reason_tag}"
 
         if mode == "HALFTIME":
             txt = (
-                f"【上半场战况综述】半场哨响，目前场上比分为 {home_team} {home_score}-{away_score} {away_team}。"
-                f"前 45 分钟里，双方控球率 {poss_h}% 比 {poss_a}%，打正门框次数 {sot_h} 比 {sot_a}，场面攻防节奏相当紧凑。\n\n"
-                f"【下半场走势与变招预测】易边再战后，落后或急于抢分的一方势必会加快前场逼抢并率先动用替补席上的攻击手。"
-                f"结合半场局面，目前{home_team}赢面 {p_h*100:.1f}%，打平可能 {p_d*100:.1f}%，{away_team}赢面 {p_a*100:.1f}%，下半场前 15 分钟的开局强度将直接决定比赛走向。"
+                f"【上半场战况综述】半场哨响，{home_team} {home_score}-{away_score} {away_team}。"
+                f"前 45 分钟双方控球率 {poss_h}% 比 {poss_a}%，射正 {sot_h} 比 {sot_a}。\n\n"
+                f"【下半场走势预测】易边再战后，目前{home_team}赢面 {p_h*100:.1f}%，打平可能 {p_d*100:.1f}%，{away_team}赢面 {p_a*100:.1f}%。"
             )
-            return txt, f"半场 {home_score}-{away_score}：主 {p_h*100:.1f}% / 平 {p_d*100:.1f}%", sub_note, {}
+            return txt, f"半场 {home_score}-{away_score}：主 {p_h*100:.1f}% / 平 {p_d*100:.1f}%", sub_note, {}, f"FALLBACK:{reason_tag}"
 
         if mode == "FULLTIME":
             ev_list = "；".join(e["text_cn"] for e in all_events) if all_events else "双方鏖战 90 分钟"
             txt = (
-                f"【赛后深度复盘】终场哨响，{home_team}在主场与{away_team}战成 {home_score}-{away_score}。\n\n"
-                f"回顾整场比赛的关键节点（{ev_list}），双方在控球（{poss_h}%-{poss_a}%）与射正（{sot_h}-{sot_a}）上的博弈贯穿全场。"
-                f"领先方在关键时段稳住了防守阵型，最终将优势保持到了终场。"
+                f"【赛后复盘】终场哨响，{home_team}与{away_team}战成 {home_score}-{away_score}。\n\n"
+                f"关键节点：{ev_list}。全场控球 {poss_h}%-{poss_a}%，射正 {sot_h}-{sot_a}。"
             )
-            return txt, f"终场定格 {home_score}-{away_score}", sub_note, {}
+            return txt, f"终场定格 {home_score}-{away_score}", sub_note, {}, f"FALLBACK:{reason_tag}"
 
         if mode == "PREMATCH_INTEL":
             txt = (
-                f"【赛前最新动态校准】距离开赛越来越近，结合目前两队最新备战与伤停消息，场上格局依然保持微妙平衡。"
-                f"目前判断{home_team}赢面 {p_h*100:.1f}%，平局 {p_d*100:.1f}%，{away_team}赢面 {p_a*100:.1f}%，临场首发排阵仍值得重点关注。"
+                f"【赛前伤停与备战动态】本场{league_cn}对决由{home_team}主场迎战{away_team}。{inj_note}"
+                f"结合两队本赛季整体实力、近期状态与主客场对比，目前判断{home_team}赢面 {p_h*100:.1f}%，平局 {p_d*100:.1f}%，{away_team}赢面 {p_a*100:.1f}%，具体排阵仍需关注赛前1小时官方首发。"
             )
-            return txt, f"赛前校准：主 {p_h*100:.1f}% / 平 {p_d*100:.1f}%", sub_note, {}
+            return txt, f"赛前校准：主 {p_h*100:.1f}% / 客 {p_a*100:.1f}%", sub_note, {}, f"FALLBACK:{reason_tag}"
 
-        ev_desc = "；".join(e["text_cn"] for e in new_events) if new_events else f"比赛来到 {clock_label}，场上局势继续消耗"
+        ev_desc = "；".join(e["text_cn"] for e in new_events) if new_events else f"比赛来到 {clock_label}"
         txt = (
-            f"{ev_desc}。结合场上控球（{poss_h}%-{poss_a}%）和射正（{sot_h}-{sot_a}）的表现，"
-            f"{home_team}赢面调整为 {p_h*100:.1f}%（{dh:+.1f}%），平局可能 {p_d*100:.1f}%（{dd:+.1f}%），{away_team}赢面 {p_a*100:.1f}%（{da:+.1f}%）。"
+            f"{ev_desc}。场上控球 {poss_h}%-{poss_a}%，射正 {sot_h}-{sot_a}，"
+            f"{home_team}赢面 {p_h*100:.1f}%（{dh:+.1f}%），平局 {p_d*100:.1f}%（{dd:+.1f}%），{away_team}赢面 {p_a*100:.1f}%（{da:+.1f}%）。"
         )
-        return txt, f"{clock_label}：主 {dh:+.1f}% · 平 {dd:+.1f}% · 客 {da:+.1f}%", sub_note, {}
+        return txt, f"{clock_label}：主 {dh:+.1f}% · 平 {dd:+.1f}% · 客 {da:+.1f}%", sub_note, {}, f"FALLBACK:{reason_tag}"
 
     if not GEMINI_API_KEY:
-        return build_fallback()
+        return build_fallback("NO_GEMINI_KEY")
 
     common_ban_rule = (
         "【铁律：绝对说人话】在 ===LONG===、===SHORT===、===SUB=== 的正文里，严禁出现任何数学或统计建模术语（绝对不准出现“泊松”、“λ”、“lambda”、“期望进球”、“预期进球值”、“Dixon-Coles”、“参数”、“乘数”、“收敛”、“方差”、“概率分布”等词），"
-        "把概率升降用日常球迷聊球的方式表达（例如“赢面从四成出头涨到六成多”、“轮换幅度太大导致底气不足”）。"
+        "把概率升降用日常球迷聊球的方式表达（例如“拜仁作为德甲霸主客场统治力依然占优”、“主队借主场之利有一定抢分机会”）。"
     )
 
     events_timeline_str = "\n".join(f"- {e['text_cn']}" for e in all_events) if all_events else "暂无关键事件记录"
@@ -630,13 +665,13 @@ async def generate_narrative_analysis_with_ai(
     a_rot_summary = (away_rot or {}).get("summary_text") or "暂无上一场首发记录"
 
     if mode == "LINEUP":
-        h_start = "、".join(box_stats.get("home_starters") or []) or "未获取（可结合两队常规主力框架分析）"
-        a_start = "、".join(box_stats.get("away_starters") or []) or "未获取（可结合两队常规主力框架分析）"
+        h_start = "、".join(box_stats.get("home_starters") or []) or "未获取（请结合两队近期主力框架分析）"
+        a_start = "、".join(box_stats.get("away_starters") or []) or "未获取（请结合两队近期主力框架分析）"
         h_bench = "、".join(box_stats.get("home_bench") or []) or "未获取"
         a_bench = "、".join(box_stats.get("away_bench") or []) or "未获取"
         inj_str = "；".join(box_stats.get("espn_injuries") or []) or "无官方补充伤停"
 
-        prompt = f"""你是一位资深足球战术解说员。现在 {league_cn} 焦点战 {home_team}（主） vs {away_team}（客） 的首发与替补名单配置需要深度战术拆解，同时你需要根据【跨场轮换幅度、伤停缺阵与板凳深度】为两队给出战力修正系数！
+        prompt = f"""你是一位资深足球战术解说员。现在 {league_cn} 焦点战 {home_team}（主） vs {away_team}（客） 的首发与替补名单配置需要深度战术拆解，同时你需要根据【双方硬实力差距、跨场轮换幅度、伤停缺阵与板凳深度】为两队给出战力修正系数！
 {common_ban_rule}
 
 【双方名单、跨场轮换对比与胜算参考】
@@ -652,21 +687,21 @@ async def generate_narrative_analysis_with_ai(
 
 请严格按以下格式输出（写一篇 380~580 字的深度首发战术前瞻，并在最后给出量化修正）：
 ===LONG===
-【主队排兵与轮换意图】分析{home_team}这套首发排出了什么阵型打法，结合相比上一场的轮换幅度（是延续全主力、主力回归、还是战略性大轮换）剖析核心进攻点与隐患。
+【主队排兵与轮换意图】分析{home_team}这套首发排出了什么阵型打法，结合相比上一场的轮换幅度剖析核心进攻点与隐患。
 【客队应对与对位博弈】分析{away_team}的首发配置与轮换情况，双方在中场控制与边路攻防上会怎么互相限制。
 【板凳奇兵与下半场后手】点名双方替补席上真正能改变战局的球员，60分钟后谁的体能和换人空间更有优势，以及这套阵容对比如何影响两队本场的胜算格局。
 ===SHORT===
-写一句30字以内的看点摘要（可点出轮换或全主力回归）
+写一句30字以内的看点摘要
 ===SUB===
 ===MOD===
 {{"home_mod": 1.0, "away_mod": 1.0, "total_goals_mod": 1.0}}
-（注意：===MOD=== 仅输出一行纯 JSON，范围为 0.82 到 1.18。若某队大幅轮换主力或核心前锋/中卫/门将伤缺，适当下调至 0.86~0.96；若某队上轮轮换本场全主力回归且板凳雄厚，适当上调至 1.03~1.12；若基本符合常规主力预期则保持 1.0 左右。）
+（注意：===MOD=== 仅输出一行纯 JSON，范围为 0.80 到 1.20。如果某队纸面实力明显占优且全主力出战，可上调至 1.05~1.18；若某队大幅轮换主力或核心伤缺，下调至 0.82~0.95。）
 """
 
     elif mode == "PREMATCH_INTEL":
         use_search_tool = True
         inj_str = "；".join(box_stats.get("espn_injuries") or []) or "暂无"
-        prompt = f"""你是一位消息灵通的足球跟队记者与战术评论员。请结合最新联网新闻，聊聊即将开打的 {league_cn} 比赛：{home_team}（主） vs {away_team}（客）（开赛时间：{match_date_str}），并根据最新伤停与主帅轮换风声给出量化战力修正！
+        prompt = f"""你是一位消息灵通的足球跟队记者与战术评论员。请结合最新联网新闻与两队近期基本面，深度解读即将开打的 {league_cn} 比赛：{home_team}（主） vs {away_team}（客）（开赛时间：{match_date_str}），并根据最新伤停、主帅轮换风声与实力对比给出量化战力修正！
 {common_ban_rule}
 
 【当前背景】
@@ -676,15 +711,16 @@ async def generate_narrative_analysis_with_ai(
 - 当前战力系数：主队={cur_h_mod}，客队={cur_a_mod}，总进球倾向={cur_tot_mod}
 - {prob_context}
 
-请搜索两队赛前最新的伤病突发消息、核心球员复出情况、赛程密集度（如周中欧冠前后是否可能轮换），以及双方主帅在赛前新闻发布会上透露的战术信号，按以下格式输出（180~300字，像和老球迷聊天一样自然）：
+请搜索两队赛前最新的伤病突发消息、核心球员复出情况、赛程密集度（如周中欧冠前后是否轮换），以及双方主帅在赛前新闻发布会上透露的战术信号，按以下格式输出（220~350字，必须写出具体球员名字、具体伤停/轮休原因和战术理由，绝不准说空话）：
 ===LONG===
-直接讲清楚赛前这几个小时两队有什么关键人员变动（谁伤了、谁停赛、谁伤愈复出、谁可能因双线作战轮休）以及主帅在发布会上释放了什么打法信号，这些变化怎么影响了双方的底气与赢面。
+【伤停与阵容动态】具体点名两队目前谁伤缺、谁停赛、谁刚刚伤愈复出，以及近期双线作战是否会导致某一方轮换。
+【主帅战术信号与胜算理由】结合双方主帅发布会表态、近期攻防状态与硬实力对比，讲清楚为什么目前两队的赢面呈现这样的格局（例如哪一方中前场火力更猛、哪一方防线存在隐患或主场韧性极强）。
 ===SHORT===
-写一句30字以内的赛前情报摘要
+写一句30字以内的具体赛前情报摘要
 ===SUB===
 ===MOD===
 {{"home_mod": 1.0, "away_mod": 1.0, "total_goals_mod": 1.0}}
-（注意：===MOD=== 仅输出一行纯 JSON，范围为 0.82 到 1.18。若搜到重大核心伤停或明确轮换信号，下调对应球队至 0.86~0.96；若核心复出或全主力死磕，上调至 1.03~1.12；无显著突发则保持 1.0。）
+（注意：===MOD=== 仅输出一行纯 JSON，范围为 0.80 到 1.20。若搜到重大核心伤停或明确轮换信号，下调对应球队至 0.84~0.95；若豪门强队核心齐整且战意十足，上调至 1.05~1.18；无显著变化则保持 1.0。）
 """
 
     elif mode == "HALFTIME":
@@ -762,40 +798,31 @@ async def generate_narrative_analysis_with_ai(
 {"若新增事件里有换人或伤退，用60~100字大白话对比上下场两名球员的特点和这次换人的战术意图；若无换人则留空" if new_subs else ""}
 """
 
-    payload: Dict[str, Any] = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "temperature": 0.45,
-        },
-    }
-    if use_search_tool:
-        payload["tools"] = [{"google_search": {}}]
+    raw_text, status_tag = await _call_gemini_once(
+        client=client,
+        prompt=prompt,
+        use_search=use_search_tool,
+        timeout_sec=50.0 if use_search_tool else 35.0,
+    )
 
-    try:
-        resp = await client.post(
-            f"{GEMINI_URL}?key={GEMINI_API_KEY}",
-            timeout=25.0,
-            json=payload,
+    # 若开启联网搜索超时或失败，自动降级为不带 search tool 的高速模型直连推理重试一次
+    if not raw_text and use_search_tool:
+        raw_text, retry_tag = await _call_gemini_once(
+            client=client,
+            prompt=prompt,
+            use_search=False,
+            timeout_sec=30.0,
         )
-        if resp.status_code != 200:
-            return build_fallback()
+        status_tag = f"SEARCH_FAIL({status_tag})->DIRECT:{retry_tag}"
 
-        data = resp.json()
-        parts = (
-            data.get("candidates", [{}])[0]
-            .get("content", {})
-            .get("parts", [])
-        )
-        raw_text = "\n".join(str(p.get("text") or "") for p in parts if p.get("text")).strip()
-        if not raw_text:
-            return build_fallback()
+    if not raw_text:
+        return build_fallback(status_tag)
 
-        long_txt, short_txt, sub_txt, mods = parse_delimited_ai_output(raw_text)
-        if not long_txt:
-            return build_fallback()
-        return long_txt, short_txt, sub_txt, mods
-    except Exception:
-        return build_fallback()
+    long_txt, short_txt, sub_txt, mods = parse_delimited_ai_output(raw_text)
+    if not long_txt:
+        return build_fallback(f"PARSE_EMPTY:{status_tag}")
+
+    return long_txt, short_txt, sub_txt, mods, status_tag
 
 
 async def evaluate_substitutions_mod_with_ai(
@@ -836,7 +863,7 @@ async def evaluate_substitutions_mod_with_ai(
     try:
         resp = await client.post(
             f"{GEMINI_URL}?key={GEMINI_API_KEY}",
-            timeout=8.0,
+            timeout=12.0,
             json={
                 "contents": [{"parts": [{"text": prompt}]}],
                 "generationConfig": {"temperature": 0.15, "responseMimeType": "application/json"},
@@ -854,8 +881,8 @@ async def evaluate_substitutions_mod_with_ai(
 
 
 def estimate_base_lambdas(comp: Dict[str, Any], home_comp: Dict[str, Any], away_comp: Dict[str, Any]) -> Tuple[float, float]:
-    lam_h = 1.48
-    lam_a = 1.18
+    lam_h = 1.45
+    lam_a = 1.22
 
     def record_win_rate(c_obj: Dict[str, Any]) -> Optional[float]:
         recs = c_obj.get("records") or []
@@ -876,11 +903,11 @@ def estimate_base_lambdas(comp: Dict[str, Any], home_comp: Dict[str, Any], away_
     wr_h = record_win_rate(home_comp)
     wr_a = record_win_rate(away_comp)
     if wr_h is not None and wr_a is not None:
-        diff = clamp(wr_h - wr_a, -0.45, 0.45)
-        lam_h *= (1.0 + 0.35 * diff)
-        lam_a *= (1.0 - 0.30 * diff)
+        diff = clamp(wr_h - wr_a, -0.65, 0.65)
+        lam_h *= (1.0 + 0.55 * diff)
+        lam_a *= (1.0 - 0.50 * diff)
 
-    return round(clamp(lam_h, 0.45, 3.4), 3), round(clamp(lam_a, 0.35, 3.1), 3)
+    return round(clamp(lam_h, 0.45, 3.4), 3), round(clamp(lam_a, 0.40, 3.2), 3)
 
 
 def compute_full_live_bayesian_lambdas(
@@ -998,7 +1025,6 @@ def get_snap_meta(snap: Optional[dict]) -> Dict[str, Any]:
 
 
 def get_auto_snapshots(snaps: List[dict]) -> List[dict]:
-    """仅返回由自动调度产生的快照，用于冷却时间判断，避免手动强制测试重置6小时冷却。"""
     return [s for s in snaps if not get_snap_meta(s).get("is_manual_force")]
 
 
@@ -1136,7 +1162,7 @@ async def execute_single_match_update(
     elif clean_espn_id.isdigit() and league_slug != "db_fallback":
         try:
             sum_url = f"{ESPN_BASE}/{league_slug}/summary?event={clean_espn_id}"
-            s_resp = await client.get(sum_url)
+            s_resp = await client.get(sum_url, timeout=12.0)
             summary_data = s_resp.json() if s_resp.status_code == 200 else {}
         except Exception:
             summary_data = {}
@@ -1236,7 +1262,6 @@ async def execute_single_match_update(
             else:
                 return None
 
-    # 跨场比对主客队各自上一场比赛的首发名单（用于检测轮换与全主力回归）
     home_rot = compute_team_lineup_rotation(
         team_name=home_team,
         current_starters=box_stats["home_starters"],
@@ -1303,7 +1328,7 @@ async def execute_single_match_update(
 
     lam_h, lam_a, p_h, p_d, p_a, score_matrix, live_extra = calc_snapshot_probs(h_mod, a_mod, tot_mod)
 
-    ai_analysis_text, ai_short_summary, ai_sub_comment, ai_mods = await generate_narrative_analysis_with_ai(
+    ai_analysis_text, ai_short_summary, ai_sub_comment, ai_mods, ai_status = await generate_narrative_analysis_with_ai(
         client=client,
         mode=narrative_mode,
         league_cn=league_cn,
@@ -1324,7 +1349,6 @@ async def execute_single_match_update(
         cur_mods=(h_mod, a_mod, tot_mod),
     )
 
-    # 若 AI 在赛前情报或首发前瞻阶段给出了新的战力修正系数，立即更新并重算本快照概率
     mods_updated = False
     if ai_mods and narrative_mode in ("PREMATCH_INTEL", "LINEUP"):
         if "home_mod" in ai_mods:
@@ -1358,6 +1382,7 @@ async def execute_single_match_update(
 
     meta_payload: Dict[str, Any] = {
         "is_manual_force": bool(is_manual_force),
+        "ai_status": ai_status,
         "clock_label": clock_label,
         "narrative_mode": narrative_mode,
         "lam_h": lam_h,
@@ -1450,6 +1475,7 @@ async def execute_single_match_update(
         "mode": narrative_mode,
         "stage": trigger_reason,
         "clock": clock_label,
+        "ai_status": ai_status,
         "is_manual_force": is_manual_force,
         "ai_home_mod": h_mod,
         "ai_away_mod": a_mod,
@@ -1518,7 +1544,7 @@ def _build_synthetic_event_from_db(db_row: Dict[str, Any], now_utc: datetime) ->
 async def health():
     return {
         "status": "ok",
-        "service": "DFIS Narrative Engine V3.2",
+        "service": "DFIS Narrative Engine V3.2.1",
         "ai_enabled": bool(GEMINI_API_KEY),
         "time": datetime.now(timezone.utc).isoformat(),
     }
@@ -1530,10 +1556,6 @@ async def force_match_update(
     match_id: str,
     mode: Optional[str] = Query(default="AUTO", description="AUTO / PREMATCH_INTEL / LINEUP / HALFTIME / FULLTIME / LIVE_TICK"),
 ):
-    """
-    强制触发单场比赛的概率重算与 AI 解说生成（不重置 6 小时冷却计时），
-    并支持跨场首发轮换对比与战力修正系数回写。
-    """
     now_utc = datetime.now(timezone.utc)
     if not SUPABASE_URL or not SUPABASE_KEY:
         return {"status": "error", "error": "Missing SUPABASE_URL or SUPABASE_SERVICE_KEY"}
@@ -1541,8 +1563,7 @@ async def force_match_update(
     clean_req_id = match_id.strip()
     raw_target_id = clean_req_id.replace("espn_", "").strip()
 
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        # 拉取近期全量 matches_history 与 snapshots 以便进行跨场首发轮换对比
+    async with httpx.AsyncClient(timeout=90.0) as client:
         existing_matches, existing_snaps = await fetch_existing_data(client)
 
         db_row: Optional[Dict[str, Any]] = None
@@ -1584,12 +1605,11 @@ async def force_match_update(
             if item not in ordered_leagues:
                 ordered_leagues.append(item)
 
-        # 1. 第一层：优先直调 ESPN 单场 summary 接口
         if raw_target_id.isdigit():
             for league_slug, league_cn in ordered_leagues:
                 try:
                     sum_url = f"{ESPN_BASE}/{league_slug}/summary?event={raw_target_id}"
-                    s_resp = await client.get(sum_url, timeout=8.0)
+                    s_resp = await client.get(sum_url, timeout=10.0)
                     if s_resp.status_code != 200:
                         continue
                     sum_json = s_resp.json()
@@ -1617,7 +1637,6 @@ async def force_match_update(
                 except Exception:
                     continue
 
-        # 2. 第二层：按开赛日期 + 队名跨联赛匹配 ESPN 赛程
         if db_row and db_row.get("match_date"):
             try:
                 m_dt = datetime.fromisoformat(str(db_row["match_date"]).replace("Z", "+00:00"))
@@ -1625,7 +1644,7 @@ async def force_match_update(
                 for league_slug, league_cn in ordered_leagues:
                     try:
                         sb_url = f"{ESPN_BASE}/{league_slug}/scoreboard?dates={exact_range}"
-                        resp = await client.get(sb_url, timeout=8.0)
+                        resp = await client.get(sb_url, timeout=10.0)
                         if resp.status_code != 200:
                             continue
                         for ev in (resp.json().get("events") or []):
@@ -1650,7 +1669,6 @@ async def force_match_update(
             except Exception:
                 pass
 
-        # 3. 第三层：100% 数据库记录兜底生成
         if db_row:
             fallback_ev = _build_synthetic_event_from_db(db_row, now_utc)
             result = await execute_single_match_update(
@@ -1696,13 +1714,13 @@ async def run_tick():
     triggered_events: List[Dict[str, Any]] = []
     errors: List[str] = []
 
-    async with httpx.AsyncClient(timeout=25.0) as client:
+    async with httpx.AsyncClient(timeout=90.0) as client:
         existing_matches, existing_snaps = await fetch_existing_data(client)
 
         for league_slug, league_cn in LEAGUES:
             try:
                 sb_url = f"{ESPN_BASE}/{league_slug}/scoreboard?dates={date_range}"
-                resp = await client.get(sb_url)
+                resp = await client.get(sb_url, timeout=15.0)
                 if resp.status_code != 200:
                     errors.append(f"{league_slug} scoreboard HTTP {resp.status_code}")
                     continue
