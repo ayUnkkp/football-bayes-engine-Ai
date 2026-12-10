@@ -7,7 +7,6 @@ from typing import Any, Mapping
 from uuid import uuid4
 
 from app.data.normalization.fixtures import normalize_api_football_fixture
-from app.domain.competition_scope import is_supported_competition
 from app.data.normalization.teams import normalize_team_name
 from app.data.providers.api_football import ApiFootballClient
 
@@ -24,6 +23,9 @@ class FixtureIngestionService:
 
     Provider fixture IDs are the idempotency key. Team aliases are matched
     deterministically; the service never fuzzy-merges two club identities.
+    Every valid competition returned by the configured provider is eligible
+    for ingestion. Competition priority and data coverage are catalog metadata,
+    not an ingestion allowlist.
     """
 
     def __init__(self, supabase_client: Any, *, provider_name: str = "api_football") -> None:
@@ -45,9 +47,6 @@ class FixtureIngestionService:
         for raw_record in records:
             try:
                 fixture = normalize_api_football_fixture(raw_record)
-                if not is_supported_competition(fixture.league_id):
-                    skipped += 1
-                    continue
                 self._ingest_one(fixture)
             except (KeyError, TypeError, ValueError):
                 skipped += 1
