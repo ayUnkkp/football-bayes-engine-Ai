@@ -28,7 +28,7 @@
       <div>
         <h1 class="text-lg sm:text-xl font-bold tracking-tight text-white flex flex-wrap items-center gap-2">
           <span>DFIS 足球战况与胜算看板</span>
-          <span class="text-[11px] sm:text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">V3.1 强制测试 + 不重置冷却</span>
+          <span class="text-[11px] sm:text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">V3.2 战绩总览 + AI 战术解说</span>
         </h1>
         <p class="text-xs text-slate-400 mt-0.5">首发阵容深度拆解 · 实时战况人话解读 · 中场与赛后长篇战报</p>
       </div>
@@ -42,6 +42,99 @@
         </button>
       </div>
     </header>
+    <div id="dfis-xg-ou-panel" class="dfis-xg-ou-card" style="margin-top:12px;padding:12px 14px;border-radius:10px;background:#141923;color:#e6edf3;border:1px solid rgba(255,255,255,0.08);font-size:13px;">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+    <strong style="font-size:14px;">⚽ 预期进球与大小球参考</strong>
+    <span id="dfis-xg-ou-stage" style="font-size:12px;color:#9aa7b8;">等待快照</span>
+  </div>
+
+  <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:12px;">
+    <div style="padding:10px;border-radius:8px;background:#1c2333;">
+      <div style="color:#9aa7b8;font-size:12px;margin-bottom:4px;">整场 / 当前预期进球 (xG)</div>
+      <div id="dfis-xg-total-val" style="font-size:16px;font-weight:700;">-</div>
+      <div id="dfis-xg-split-val" style="font-size:12px;color:#cbd5e1;margin-top:2px;">主 - · 客 -</div>
+    </div>
+
+    <div style="padding:10px;border-radius:8px;background:#1c2333;">
+      <div style="color:#9aa7b8;font-size:12px;margin-bottom:4px;">剩余时段预期进球 (剩 xG)</div>
+      <div id="dfis-rem-xg-total-val" style="font-size:16px;font-weight:700;">-</div>
+      <div id="dfis-rem-xg-split-val" style="font-size:12px;color:#cbd5e1;margin-top:2px;">主 - · 客 -</div>
+    </div>
+  </div>
+
+  <div style="font-size:12px;color:#9aa7b8;margin-bottom:6px;">最终总进球大小球概率</div>
+  <div id="dfis-ou-grid" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;"></div>
+</div>
+
+<script>
+function formatPct(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return "-";
+  const pct = n <= 1 ? n * 100 : n;
+  return `${pct.toFixed(1)}%`;
+}
+
+function formatNum(val, digits = 2) {
+  const n = Number(val);
+  return Number.isFinite(n) ? n.toFixed(digits) : "-";
+}
+
+function renderXgAndOverUnder(snap, homeTeam = "主队", awayTeam = "客队") {
+  const panel = document.getElementById("dfis-xg-ou-panel");
+  if (!panel || !snap) return;
+
+  const meta = (snap.top_scores && snap.top_scores._dfis_meta) || {};
+  const ou = meta.over_under || {};
+
+  // 优先读取 V3.4.0 写入的字段，若为旧快照则用 lam_h / lam_a 兜底
+  const fallbackRemH = Number.isFinite(Number(meta.lam_h)) ? Number(meta.lam_h) : null;
+  const fallbackRemA = Number.isFinite(Number(meta.lam_a)) ? Number(meta.lam_a) : null;
+
+  const xgH = meta.xg_h !== undefined ? meta.xg_h : fallbackRemH;
+  const xgA = meta.xg_a !== undefined ? meta.xg_a : fallbackRemA;
+  const xgTot = meta.xg_total !== undefined
+    ? meta.xg_total
+    : (Number.isFinite(xgH) && Number.isFinite(xgA) ? xgH + xgA : null);
+
+  const remH = meta.rem_xg_h !== undefined ? meta.rem_xg_h : fallbackRemH;
+  const remA = meta.rem_xg_a !== undefined ? meta.rem_xg_a : fallbackRemA;
+  const remTot = meta.rem_xg_total !== undefined
+    ? meta.rem_xg_total
+    : (Number.isFinite(remH) && Number.isFinite(remA) ? remH + remA : null);
+
+  document.getElementById("dfis-xg-ou-stage").textContent =
+    `${snap.stage_label || "快照"} · ${meta.clock_label || (snap.minute ? snap.minute + "'" : "赛前")}`;
+
+  document.getElementById("dfis-xg-total-val").textContent = `合计 ${formatNum(xgTot, 2)} 球`;
+  document.getElementById("dfis-xg-split-val").textContent =
+    `${homeTeam} ${formatNum(xgH, 2)} · ${awayTeam} ${formatNum(xgA, 2)}`;
+
+  document.getElementById("dfis-rem-xg-total-val").textContent = `剩 ${formatNum(remTot, 2)} 球`;
+  document.getElementById("dfis-rem-xg-split-val").textContent =
+    `${homeTeam} ${formatNum(remH, 2)} · ${awayTeam} ${formatNum(remA, 2)}`;
+
+  const lines = [
+    { label: "1.5 球", over: ou.over_1_5, under: ou.under_1_5 },
+    { label: "2.5 球", over: ou.over_2_5, under: ou.under_2_5 },
+    { label: "3.5 球", over: ou.over_3_5, under: ou.under_3_5 },
+  ];
+
+  const ouGrid = document.getElementById("dfis-ou-grid");
+  ouGrid.innerHTML = lines.map(item => `
+    <div style="padding:8px;border-radius:8px;background:#1c2333;">
+      <div style="font-weight:600;margin-bottom:4px;">${item.label}</div>
+      <div style="font-size:12px;color:#38bdf8;">大 ${formatPct(item.over)}</div>
+      <div style="font-size:12px;color:#fbbf24;">小 ${formatPct(item.under)}</div>
+    </div>
+  `).join("");
+}
+</script>
+    <!-- 历史战绩统计总览面板 -->
+    <section id="historyStatsPanel" class="mt-4">
+      <div class="p-3.5 rounded-2xl bg-slate-900/60 border border-slate-800 text-xs text-slate-400">
+        正在汇总历史完赛战绩与命中率统计...
+      </div>
+    </section>
 
     <!-- 主体两栏 -->
     <main class="grid grid-cols-1 lg:grid-cols-12 gap-5 mt-4 sm:mt-5 items-start">
@@ -184,13 +277,14 @@
       if (!SUPABASE_URL.startsWith("http") || SUPABASE_URL.includes("YOUR_PROJECT")) {
         document.getElementById("matchList").innerHTML =
           `<div class="text-xs text-amber-300 p-4 rounded-xl bg-amber-950/40 border border-amber-700/50">请先在 index.html 顶部填入正确的 SUPABASE_URL 与 SUPABASE_ANON_KEY。</div>`;
+        document.getElementById("historyStatsPanel").innerHTML = "";
         return;
       }
 
       try {
         const [mRes, sRes] = await Promise.all([
-          fetch(`${SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=120`, { headers: headersSupa() }),
-          fetch(`${SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.asc&limit=1200`, { headers: headersSupa() }),
+          fetch(`${SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=150`, { headers: headersSupa() }),
+          fetch(`${SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.asc&limit=2500`, { headers: headersSupa() }),
         ]);
 
         if (!mRes.ok || !sRes.ok) {
@@ -215,6 +309,7 @@
         }
 
         syncResponsiveContainers();
+        renderHistoryStatsPanel();
         renderMatchList();
         renderDetailPanel();
         document.getElementById("lastSyncText").textContent =
@@ -368,7 +463,9 @@
       const actualOutcome = hs > as ? "HOME" : (hs === as ? "DRAW" : "AWAY");
       const actualLabel = hs > as ? `${m.home_team} 胜` : (hs === as ? "平局" : `${m.away_team} 胜`);
 
-      const initialSnap = snaps[0] || null;
+      // 优先取最早的非手动赛前基准快照，避免事后手动测试影响赛前统计
+      const prematchAutoSnaps = snaps.filter(s => !getMeta(s).is_manual_force && isPrematchSnapshot(s));
+      const initialSnap = prematchAutoSnaps[0] || snaps.find(s => !getMeta(s).is_manual_force) || snaps[0] || null;
       const finalSnap = snaps[snaps.length - 1] || null;
 
       if (!initialSnap) {
@@ -439,6 +536,147 @@
         exactKey, exactProb0, exactRank0,
         maxSwingIdx, maxSwingVal, turningIndices,
       };
+    }
+
+    function renderHistoryStatsPanel() {
+      const panel = document.getElementById("historyStatsPanel");
+      if (!panel) return;
+
+      const finishedMatches = (allMatches || [])
+        .filter(m => m.status === "FINISHED")
+        .sort((a, b) => new Date(b.match_date || 0).getTime() - new Date(a.match_date || 0).getTime());
+
+      const evaluatedList = [];
+      for (const m of finishedMatches) {
+        const snaps = snapshotsByMatch[m.match_id] || [];
+        const ev = evaluateFinishedMatch(m, snaps);
+        if (ev.hasSnaps) {
+          evaluatedList.push({ match: m, ev });
+        }
+      }
+
+      if (evaluatedList.length === 0) {
+        panel.innerHTML = `
+          <div class="p-3.5 rounded-2xl bg-slate-900/70 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="text-slate-300 font-medium">📊 历史战绩统计总览</div>
+            <div class="text-slate-400">当前共 ${finishedMatches.length} 场完赛，暂未积累到带赛前追踪记录的完赛场次</div>
+          </div>
+        `;
+        return;
+      }
+
+      const totalEval = evaluatedList.length;
+      const hitCount = evaluatedList.filter(item => item.ev.hitInitial).length;
+      const hitRatePct = (hitCount / totalEval) * 100;
+
+      const bigUpsetCount = evaluatedList.filter(item => item.ev.actualProb0 < 0.20).length;
+      const mildUpsetCount = evaluatedList.filter(item => item.ev.actualProb0 >= 0.20 && item.ev.actualProb0 < 0.32).length;
+      const chalkCount = evaluatedList.filter(item => item.ev.actualProb0 >= 0.50).length;
+
+      const top6ExactCount = evaluatedList.filter(item => item.ev.exactRank0 !== null && item.ev.exactRank0 <= 6).length;
+      const top6ExactPct = (top6ExactCount / totalEval) * 100;
+
+      // 计算当前连中与历史最长连中（evaluatedList 按时间倒序排列）
+      let currentStreak = 0;
+      for (const item of evaluatedList) {
+        if (item.ev.hitInitial) currentStreak += 1;
+        else break;
+      }
+
+      let bestStreak = 0;
+      let runningStreak = 0;
+      for (let i = evaluatedList.length - 1; i >= 0; i--) {
+        if (evaluatedList[i].ev.hitInitial) {
+          runningStreak += 1;
+          if (runningStreak > bestStreak) bestStreak = runningStreak;
+        } else {
+          runningStreak = 0;
+        }
+      }
+
+      // 近期最多 10 场战绩表现（从旧到新排列，便于看走势）
+      const recentSlice = evaluatedList.slice(0, 10);
+      const recentHitCount = recentSlice.filter(item => item.ev.hitInitial).length;
+      const recentHitPct = (recentHitCount / recentSlice.length) * 100;
+      const recentChronological = [...recentSlice].reverse();
+
+      const recentPillsHTML = recentChronological.map(({ match, ev }) => {
+        const isHit = ev.hitInitial;
+        const badgeCls = isHit
+          ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/45 hover:bg-emerald-500/30"
+          : "bg-rose-500/20 text-rose-300 border-rose-500/45 hover:bg-rose-500/30";
+        const tip = `${match.home_team} ${ev.hs}-${ev.as} ${match.away_team}（赛前看好：${ev.pred0Label} · ${isHit ? "命中" : ev.surpriseTag}）`;
+        return `
+          <button type="button"
+                  onclick="selectMatch('${match.match_id}', true)"
+                  title="${tip}"
+                  class="w-6 h-6 rounded-md border text-[11px] font-bold flex items-center justify-center transition active:scale-90 touch-manipulation ${badgeCls}">
+            ${isHit ? "✓" : "✕"}
+          </button>
+        `;
+      }).join("");
+
+      const hitRateColor = hitRatePct >= 55 ? "text-emerald-300" : (hitRatePct >= 45 ? "text-sky-300" : "text-amber-300");
+
+      panel.innerHTML = `
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+          <!-- 1. 赛前主方向命中率 -->
+          <div class="p-3 sm:p-3.5 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-1">
+            <div class="flex items-center justify-between text-[11px] text-slate-400">
+              <span>赛前主方向命中率</span>
+              <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">共 ${totalEval} 场</span>
+            </div>
+            <div class="text-xl sm:text-2xl font-extrabold ${hitRateColor}">${hitRatePct.toFixed(1)}%</div>
+            <div class="text-[11px] text-slate-400">
+              看准方向 <strong class="text-slate-200">${hitCount}</strong> 场 · 失手 <strong class="text-slate-300">${totalEval - hitCount}</strong> 场
+            </div>
+          </div>
+
+          <!-- 2. 冷门场次统计 -->
+          <div class="p-3 sm:p-3.5 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-1">
+            <div class="flex items-center justify-between text-[11px] text-slate-400">
+              <span>冷门场次统计</span>
+              <span class="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[10px]">胜算小于20%</span>
+            </div>
+            <div class="flex items-baseline gap-2">
+              <span class="text-xl sm:text-2xl font-extrabold text-rose-300">${bigUpsetCount} 场</span>
+              <span class="text-[11px] text-amber-300">另有 ${mildUpsetCount} 场偏冷</span>
+            </div>
+            <div class="text-[11px] text-slate-400">
+              高胜算正路兑现 <strong class="text-emerald-300">${chalkCount}</strong> 场
+            </div>
+          </div>
+
+          <!-- 3. 近期战绩表现 -->
+          <div class="p-3 sm:p-3.5 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-1.5 col-span-2 lg:col-span-1">
+            <div class="flex items-center justify-between text-[11px] text-slate-400">
+              <span>近 ${recentSlice.length} 场战绩表现</span>
+              <span class="font-semibold text-sky-300">命中 ${recentHitCount}/${recentSlice.length} (${recentHitPct.toFixed(0)}%)</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-1 pt-0.5">
+              ${recentPillsHTML}
+            </div>
+            <div class="text-[10px] text-slate-500">从左到右按完赛顺序 · 点击方块查看复盘</div>
+          </div>
+
+          <!-- 4. 热门波胆与连中表现 -->
+          <div class="p-3 sm:p-3.5 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-1 col-span-2 lg:col-span-1">
+            <div class="flex items-center justify-between text-[11px] text-slate-400">
+              <span>热门波胆 & 连中纪录</span>
+              <span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px]">
+                ${currentStreak > 0 ? `当前 ${currentStreak} 连中` : `最高 ${bestStreak} 连中`}
+              </span>
+            </div>
+            <div class="flex items-baseline gap-2">
+              <span class="text-xl sm:text-2xl font-extrabold text-sky-300">${top6ExactPct.toFixed(1)}%</span>
+              <span class="text-[11px] text-slate-400">前6波胆直接命中</span>
+            </div>
+            <div class="text-[11px] text-slate-400">
+              精确命中比分 <strong class="text-slate-200">${top6ExactCount}</strong> 场 · 历史最长 <strong class="text-emerald-300">${bestStreak}</strong> 连中
+            </div>
+          </div>
+        </div>
+      `;
     }
 
     function isOlderThanOneDay(match) {
