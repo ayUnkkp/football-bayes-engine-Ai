@@ -1,15 +1,15 @@
-"""DFIS initial competition scope.
+"""Curated priority competitions for DFIS.
 
-Only the five major European domestic leagues and UEFA Champions League are
-in scope for the initial release. Season values are resolved dynamically by
-the ingestion scheduler; provider league IDs are stable across seasons.
+This catalog marks competitions that receive priority treatment. It is NOT an
+ingestion allowlist: valid competitions from configured providers may also be
+ingested and classified as extended coverage.
 """
 
 from dataclasses import dataclass
 
 
 @dataclass(frozen=True, slots=True)
-class CompetitionScope:
+class CompetitionPriority:
     provider: str
     league_id: int
     canonical_name: str
@@ -17,24 +17,19 @@ class CompetitionScope:
     competition_kind: str
 
 
-API_FOOTBALL_COMPETITIONS: tuple[CompetitionScope, ...] = (
-    CompetitionScope("api_football", 39, "Premier League", "England", "league"),
-    CompetitionScope("api_football", 140, "La Liga", "Spain", "league"),
-    CompetitionScope("api_football", 135, "Serie A", "Italy", "league"),
-    CompetitionScope("api_football", 78, "Bundesliga", "Germany", "league"),
-    CompetitionScope("api_football", 61, "Ligue 1", "France", "league"),
-    CompetitionScope("api_football", 2, "UEFA Champions League", "World", "cup"),
-)
-
-SUPPORTED_LEAGUE_IDS: frozenset[int] = frozenset(
-    competition.league_id for competition in API_FOOTBALL_COMPETITIONS
-)
-
-SUPPORTED_COMPETITION_NAMES: frozenset[str] = frozenset(
-    competition.canonical_name for competition in API_FOOTBALL_COMPETITIONS
+CORE_API_FOOTBALL_COMPETITIONS: tuple[CompetitionPriority, ...] = (
+    CompetitionPriority("api_football", 39, "Premier League", "England", "league"),
+    CompetitionPriority("api_football", 140, "La Liga", "Spain", "league"),
+    CompetitionPriority("api_football", 135, "Serie A", "Italy", "league"),
+    CompetitionPriority("api_football", 78, "Bundesliga", "Germany", "league"),
+    CompetitionPriority("api_football", 61, "Ligue 1", "France", "league"),
+    CompetitionPriority("api_football", 2, "UEFA Champions League", "World", "cup"),
 )
 
 
-def is_supported_competition(league_id: int) -> bool:
-    """Return whether an API-Football competition belongs to the initial scope."""
-    return league_id in SUPPORTED_LEAGUE_IDS
+def is_core_competition(provider: str, league_id: int) -> bool:
+    """Return whether a provider competition is in DFIS's priority group."""
+    return any(
+        item.provider == provider and item.league_id == league_id
+        for item in CORE_API_FOOTBALL_COMPETITIONS
+    )
