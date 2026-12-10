@@ -34,7 +34,7 @@ jobs:
         run: |
           mkdir -p public/dfis-rebuild
           cp main-site/index.html public/index.html
-          cp frontend/. public/dfis-rebuild/
+          cp -R frontend/. public/dfis-rebuild/
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
