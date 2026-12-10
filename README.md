@@ -226,9 +226,9 @@ The FastAPI service exposes anonymous read-only endpoints. Browsers never receiv
 
 After confirming the canonical `competitions`, `teams`, and `matches` tables exist and repairing any matches with a null `competition_id`, apply migrations `0001_require_match_competition.sql` through `0005_provider_ingestion_support.sql` in order. Prediction and team-strength endpoints return 404 until a backend model pipeline persists results. AI insight generation additionally requires the backend-only `GEMINI_API_KEY`; it explains stored probabilities and is cached per prediction snapshot. The prediction/state tables use the `dfis_` prefix to avoid colliding with legacy tables. Only the trusted backend service role can write; public users can read ready output. See [the backend deployment guide](docs/deploy-backend.md) for the pre-migration checks and Render setup.
 
-For live fixture ingestion, also apply `0005_provider_ingestion_support.sql` and create the two Render Cron jobs described in [the backend deployment guide](docs/deploy-backend.md). The default source split is API-Football for Premier League, La Liga and Serie A, and ESPN for Bundesliga, Ligue 1 and UEFA Champions League. ESPN's public scoreboard endpoint is undocumented and may change; its league assignments can be changed through backend environment variables.
+For live fixture ingestion, apply `0005_provider_ingestion_support.sql` and create the two Render Cron jobs described in [the backend deployment guide](docs/deploy-backend.md). The current sync imports only events returned by ESPN. API-Football fallback is disabled until explicitly enabled later.
 
-Render Cron jobs populate and refresh fixtures from the configured API-Football and ESPN league split. The frontend polls the public fixture endpoint every minute and displays the provider sync time and source for each match. Prediction and team-strength panels remain empty until a backend model pipeline persists those records.
+Render Cron jobs populate and refresh fixtures returned by ESPN. The frontend polls the public fixture endpoint every minute and displays the provider sync time and source for each match. Prediction and team-strength panels remain empty until a backend model pipeline persists those records.
 
 ## Planned architecture
 

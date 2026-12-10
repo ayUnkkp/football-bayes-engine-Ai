@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     api_football_key: SecretStr | None = Field(
         default=None, validation_alias="API_FOOTBALL_KEY"
     )
+    api_football_sync_enabled: bool = Field(
+        default=False, validation_alias="DFIS_ENABLE_API_FOOTBALL_SYNC"
+    )
     api_football_base_url: str = Field(
         default="https://v3.football.api-sports.com",
         validation_alias="API_FOOTBALL_BASE_URL",
@@ -33,13 +36,16 @@ class Settings(BaseSettings):
     )
     api_football_timeout_seconds: float = Field(default=20.0, gt=0)
     api_football_leagues: str = Field(
-        default="39,140,135", validation_alias="DFIS_API_FOOTBALL_LEAGUES"
+        default="39,140,135,78,61,2", validation_alias="DFIS_API_FOOTBALL_LEAGUES"
     )
     api_football_live_poll_minutes: int = Field(
         default=30, ge=15, le=60, validation_alias="DFIS_API_FOOTBALL_LIVE_POLL_MINUTES"
     )
     espn_soccer_leagues: str = Field(
-        default="ger.1=Bundesliga,fra.1=Ligue 1,uefa.champions=UEFA Champions League",
+        default=(
+            "eng.1=Premier League,esp.1=La Liga,ita.1=Serie A,ger.1=Bundesliga,"
+            "fra.1=Ligue 1,uefa.champions=UEFA Champions League"
+        ),
         validation_alias="DFIS_ESPN_SOCCER_LEAGUES",
     )
     sync_lookahead_days: int = Field(default=150, gt=0, le=366, validation_alias="DFIS_SYNC_LOOKAHEAD_DAYS")

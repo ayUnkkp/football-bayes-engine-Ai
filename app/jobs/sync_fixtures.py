@@ -208,22 +208,23 @@ async def run_sync(mode: str = "schedule", settings: Settings | None = None) -> 
     imported = 0
 
     if mode in {"schedule", "all"}:
-        try:
-            imported += await _sync_api_football_schedule(
-                configured, ingestion_by_provider["api_football"], now
-            )
-        except ApiFootballError:
-            logger.exception("API-Football schedule sync failed")
+        if configured.api_football_sync_enabled:
+            try:
+                imported += await _sync_api_football_schedule(
+                    configured, ingestion_by_provider["api_football"], now
+                )
+            except ApiFootballError:
+                logger.exception("API-Football schedule sync failed")
         imported += await _sync_espn(
             configured, ingestion_by_provider["espn"], now, live_only=False
         )
     if mode in {"live", "all"}:
         current_competitions = _competitions_with_matches_near_kickoff(db, now)
-        api_competition_names = {
+        api_competition_names = ({
             API_FOOTBALL_COMPETITIONS[league_id]
             for league_id in _api_league_ids(configured)
             if league_id in API_FOOTBALL_COMPETITIONS
-        }
+        } if configured.api_football_sync_enabled else set())
         poll_period = configured.api_football_live_poll_minutes
         should_poll_api = now.minute % poll_period < 15
         if should_poll_api and current_competitions & api_competition_names:
