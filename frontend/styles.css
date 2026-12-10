@@ -1,16 +1,16 @@
 :root {
   color-scheme: light;
-  --forest: #102f28;
-  --forest-2: #1b4539;
-  --ink: #162822;
-  --muted: #78837c;
-  --line: #e7e9e3;
-  --paper: #f5f6f1;
-  --white: #fffefa;
-  --gold: #efb54f;
-  --orange: #e57957;
-  --mint: #dcefe1;
-  --shadow: 0 12px 34px rgba(20, 42, 33, .045);
+  --forest: #0f172a;
+  --forest-2: #111c31;
+  --ink: #e2e8f0;
+  --muted: #94a3b8;
+  --line: #1e293b;
+  --paper: #020617;
+  --white: #0f172a;
+  --gold: #38bdf8;
+  --orange: #fb7185;
+  --mint: #34d399;
+  --shadow: 0 12px 34px rgba(0, 0, 0, .18);
 }
 
 * { box-sizing: border-box; }
@@ -123,7 +123,7 @@ button { color: inherit; }
 .icon-button:hover { background: rgba(44,61,50,.06); transform: rotate(90deg); }
 .icon-button:disabled { opacity: .55; cursor: wait; }
 
-.dashboard-grid { display: grid; grid-template-columns: minmax(0, 1.56fr) minmax(295px, .84fr); align-items: start; gap: 15px; }
+.dashboard-grid { display: grid; grid-template-columns: minmax(0, .84fr) minmax(0, 1.16fr); align-items: start; gap: 15px; }
 .panel { min-width: 0; background: var(--white); border: 1px solid #ebede7; border-radius: 10px; box-shadow: var(--shadow); }
 .match-panel { min-height: 560px; padding: 23px 24px 17px; }
 .section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
@@ -344,3 +344,34 @@ button { color: inherit; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* DFIS v3 slate dashboard treatment, aligned with the main branch UI. */
+.topbar { background: #020617; }
+.hero { min-height: 210px; padding: 27px 32px; margin-top: 12px; border: 1px solid #1e293b; border-radius: 12px; background: #0f172a; }
+.hero::before, .hero-art, .hero-index { display: none; }
+.hero h1 { font-family: inherit; font-size: clamp(26px, 3vw, 34px); font-weight: 750; letter-spacing: -.03em; }
+.hero h1 em { color: #38bdf8; }
+.hero-copy > p { color: #94a3b8; }
+.overview-card, .overview-card-primary, .overview-card-model { background: #0f172a; border-color: #1e293b; color: #e2e8f0; }
+.card-label, .metric-caption, .metric-foot, .model-state { color: #94a3b8; }
+.metric-row > strong, .model-name { color: #f8fafc; }
+.overview-card-model .card-label, .overview-card-model .metric-foot { color: #94a3b8; }
+.panel, .fixture-card { background: #0f172a; border-color: #1e293b; color: #e2e8f0; }
+.fixture-card:hover, .fixture-card.is-selected { background: #111c31; border-color: #334155; }
+.section-heading h2, .panel-heading-row h2, .detail-placeholder h2, .detail-selected-heading, .fixture-date b, .fixture-teams, .fixture-score { color: #f8fafc; }
+.eyebrow-dark, .section-subtitle, .fixture-comp, .fixture-date span, .coverage-name, .coverage-count, .detail-placeholder p, .detail-comp, .detail-kickoff { color: #94a3b8; }
+.filter-chip { background: #0b1220; border-color: #29364a; color: #cbd5e1; }
+.filter-chip.is-active { color: #e0f2fe; background: #075985; border-color: #0284c7; }
+.status-badge { background: #1e293b; color: #cbd5e1; }
+.empty-state, .empty-preview, .freshness-card, .strength-card, .no-forecast { background: #0b1220; border-color: #263449; color: #cbd5e1; }
+.empty-copy h3, .coverage-name, .freshness-content strong, .strength-card strong { color: #e2e8f0; }
+.method-card { background: #111c31; }
+.method-card h2 { color: #f8fafc; }
+.method-card p, .coverage-footnote, .method-kicker { color: #94a3b8; }
+.detail-rule, .fixture-date { border-color: #1e293b; }
+.detail-meta, .freshness-time b, .strength-pair { color: #94a3b8; }
+.notice { background: #172033; border-color: #334155; color: #e2e8f0; }
+.notice > div span { color: #a7b3c4; }
+.notice-success { background: #052e2b; border-color: #115e59; }
+.page-footer { color: #64748b; }
+@media (max-width: 760px) { .hero { min-height: 190px; padding: 24px 19px; } }
