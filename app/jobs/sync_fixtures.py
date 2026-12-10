@@ -9,12 +9,15 @@ from datetime import datetime, timedelta, timezone
 
 from app.core.config import Settings, get_settings
 from app.data.ingestion.fixtures import FixtureIngestionService
+from app.jobs.collect_match_history import run_history_collection
 from app.data.ingestion.enrichment import (
     find_espn_match,
     get_espn_provider_match_id,
     persist_espn_match_data,
     persist_supplemental_data,
 )
+from app.data.ingestion.team_match_facts import mark_match_collection, persist_espn_team_facts
+from app.data.ingestion.team_match_facts import get_collected_match_ids
 from app.data.normalization.fixtures import normalize_api_football_fixture, normalize_espn_event
 from app.data.providers.api_football import ApiFootballClient, ApiFootballError
 from app.data.providers.espn import ESPNClient, ESPNError
@@ -78,6 +81,7 @@ async def _enrich_espn_fixtures(settings: Settings, db: object, now: datetime) -
     end = (now + timedelta(days=settings.sync_lookahead_days)).date().isoformat()
     enriched = 0
     examined: set[str] = set()
+    already_checked = get_collected_match_ids(db, provider="api_football", task="field_enrichment")
     async with ApiFootballClient(settings) as api, ESPNClient(timeout_seconds=settings.espn_timeout_seconds) as espn:
         for league_id in _api_league_ids(settings):
             result = await api.fixtures(
@@ -92,7 +96,12 @@ async def _enrich_espn_fixtures(settings: Settings, db: object, now: datetime) -
                 except (KeyError, TypeError, ValueError):
                     continue
                 match_id = find_espn_match(db, fixture)
-                if match_id is None or match_id in examined or fixture.status.value not in {"live", "finished"}:
+                if (
+                    match_id is None
+                    or match_id in examined
+                    or match_id in already_checked
+                    or fixture.status.value != "finished"
+                ):
                     continue
                 examined.add(match_id)
                 espn_event_id = get_espn_provider_match_id(db, match_id)
@@ -112,6 +121,13 @@ async def _enrich_espn_fixtures(settings: Settings, db: object, now: datetime) -
                 espn_data = persist_espn_match_data(
                     db, match_id=match_id, event_id=espn_event_id, summary=espn_summary
                 )
+                persist_espn_team_facts(
+                    db, match_id=match_id, event_id=espn_event_id, summary=espn_summary
+                )
+                mark_match_collection(
+                    db, match_id=match_id, provider="espn", task="match_summary",
+                    fields=sorted(espn_data),
+                )
                 missing = {"xg_home", "xg_away", "player_ratings"} - set(espn_data)
                 if not missing:
                     logger.info("ESPN already supplies target fields for fixture=%s; API detail calls skipped", espn_event_id)
@@ -130,7 +146,7 @@ async def _enrich_espn_fixtures(settings: Settings, db: object, now: datetime) -
                 except ApiFootballError:
                     logger.exception("API-Football detail unavailable for matched ESPN fixture=%s", fixture.provider_match_id)
                     continue
-                if persist_supplemental_data(
+                saved = persist_supplemental_data(
                     db,
                     match_id=match_id,
                     api_fixture_id=fixture.provider_match_id,
@@ -140,8 +156,13 @@ async def _enrich_espn_fixtures(settings: Settings, db: object, now: datetime) -
                     raw_away_team=fixture.away_team_name,
                     raw_competition_name=fixture.competition_name,
                     missing_fields=missing,
-                ):
+                )
+                if saved:
                     enriched += 1
+                mark_match_collection(
+                    db, match_id=match_id, provider="api_football", task="field_enrichment",
+                    fields=sorted(missing),
+                )
                 if len(examined) >= settings.api_football_enrichment_fixture_limit:
                     logger.info("Reached API-Football enrichment fixture limit=%s", settings.api_football_enrichment_fixture_limit)
                     return enriched
@@ -246,6 +267,11 @@ async def run_sync(mode: str = "schedule", settings: Settings | None = None) -> 
                 imported += await _enrich_espn_fixtures(configured, db, now)
             except ApiFootballError:
                 logger.exception("API-Football ESPN-match enrichment failed")
+        try:
+            imported, details = await run_history_collection(configured, db=db)
+            logger.info("Historical backfill added fixtures=%s detail_rows=%s", imported, details)
+        except Exception:
+            logger.exception("ESPN historical backfill failed")
     if mode in {"live", "all"}:
         current_competitions = _competitions_with_matches_near_kickoff(db, now)
         # ESPN uses an undocumented public endpoint; poll it hourly, at minute 0,

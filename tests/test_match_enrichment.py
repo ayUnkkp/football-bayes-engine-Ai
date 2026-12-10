@@ -5,6 +5,7 @@ from app.data.ingestion.enrichment import (
     persist_supplemental_data,
 )
 from app.data.ingestion.fixtures import FixtureIngestionService
+from app.data.ingestion.team_match_facts import persist_api_football_xg, persist_espn_team_facts
 
 from test_fixture_ingestion import MemorySupabase, provider_fixture
 
@@ -106,3 +107,40 @@ def test_api_football_only_persists_fields_marked_missing_from_espn():
     assert "player_ratings" in data
     assert "xg_home" not in data
     assert "xg_away" not in data
+
+
+def test_team_match_facts_are_normalized_and_api_xg_only_fills_empty_slots():
+    db = MemorySupabase()
+    db.tables["matches"] = [{
+        "match_id": "match-1", "competition_id": "comp-1", "kickoff_at": "2026-12-10T18:00:00+00:00",
+        "home_team_id": "team-home", "away_team_id": "team-away", "home_score": 2, "away_score": 1,
+    }]
+    espn_summary = {"boxscore": {"teams": [
+        {"homeAway": "home", "statistics": [
+            {"name": "totalShots", "displayValue": "14"},
+            {"name": "effectiveTackles", "displayValue": "8"},
+        ]},
+        {"homeAway": "away", "statistics": [
+            {"name": "totalShots", "displayValue": "9"},
+        ]},
+    ]}}
+    assert persist_espn_team_facts(db, match_id="match-1", event_id="e-1", summary=espn_summary) == 2
+    home = next(row for row in db.tables["dfis_team_match_facts"] if row["side"] == "home")
+    assert home["goals_for"] == 2
+    assert home["goals_against"] == 1
+    assert home["statistics"]["totalShots"] == 14
+    assert home["xg_for"] is None
+
+    persist_api_football_xg(db, match_id="match-1", api_fixture_id="a-1", home_xg=1.4, away_xg=0.8)
+    home = next(row for row in db.tables["dfis_team_match_facts"] if row["side"] == "home")
+    assert home["xg_for"] == 1.4
+    assert home["xg_against"] == 0.8
+    assert home["field_provenance"]["xg_for"]["provider"] == "api_football"
+
+    espn_summary["boxscore"]["teams"][0]["statistics"].append(
+        {"name": "expectedGoals", "displayValue": "1.6"}
+    )
+    persist_espn_team_facts(db, match_id="match-1", event_id="e-1", summary=espn_summary)
+    home = next(row for row in db.tables["dfis_team_match_facts"] if row["side"] == "home")
+    assert home["xg_for"] == 1.6
+    assert home["field_provenance"]["xg_for"]["provider"] == "espn"

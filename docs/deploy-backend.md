@@ -27,22 +27,25 @@ Recommended non-secret settings:
 - `DFIS_API_FOOTBALL_LEAGUES=39,140,135,78,61,2` (used to find matching provider fixture IDs)
 - `DFIS_API_FOOTBALL_ENRICHMENT_FIXTURE_LIMIT=8` (maximum matched live/finished fixtures checked in one schedule run)
 - `DFIS_ESPN_SOCCER_LEAGUES=eng.1=Premier League,esp.1=La Liga,ita.1=Serie A,ger.1=Bundesliga,fra.1=Ligue 1,uefa.champions=UEFA Champions League`
+- `DFIS_HISTORY_START_DATE=2023-07-01`
+- `DFIS_HISTORY_MONTHS_PER_RUN=2`
+- `DFIS_HISTORY_DETAILS_PER_RUN=40`
 - `DFIS_SYNC_LOOKAHEAD_DAYS=150`
 
 ## Persistent quota ledger
 
-The API-Football budget ledger is SQLite-backed. The Cron jobs below have a fixed upper bound: three API-Football schedule calls per daily run and at most one live call per live run; live polling also skips when no match is near kickoff. Cron runs do not share a disk, so keep these configured schedules bounded and account for any other service using the same API-Football key.
+The API-Football budget ledger is SQLite-backed. The schedule job makes one fixture lookup per configured competition and at most two detail calls for each of the bounded matches that need missing data. The live job uses ESPN only. Cron runs do not share a disk, so keep these configured schedules bounded and account for any other service using the same API-Football key.
 
 ## ESPN fixtures with field-level API-Football enrichment
 
 ESPN supplies all six configured competition schedules and canonical match records. The schedule job checks ESPN match details first and stores its available team and player statistics. It requests API-Football match statistics only if ESPN lacks team xG, and player data only if ESPN lacks player ratings. Duplicate API-Football fields are discarded; stored values retain provider provenance. ESPN uses a public, undocumented scoreboard/summary endpoint, so its availability or response format can change without notice.
 
-Create two separate **Cron Jobs** in Render, both connected to this repository and branch `dfis-rebuild`, using the Dockerfile at the repository root. Add the Supabase variables, `API_FOOTBALL_KEY`, and source settings above to each job. Do not reuse or alter the Render service used by `main`.
+Create two separate **Cron Jobs** in Render, both connected to this repository and branch `dfis-rebuild`, using the Dockerfile at the repository root. Add Supabase variables and source settings to each job. Add the private `API_FOOTBALL_KEY` only to the schedule job. Do not reuse or alter the Render service used by `main`.
 
-1. **Schedule sync:** command `python -m app.jobs.sync_fixtures schedule`; schedule `15 2 * * *` (daily at 02:15 UTC). This fetches the ESPN calendar through the configured lookahead and selectively enriches a bounded number of matching live/finished fixtures.
+1. **Schedule + history sync:** command `python -m app.jobs.sync_fixtures schedule`; schedule `15 2 * * *` (daily at 02:15 UTC). This refreshes ESPN's rolling calendar, selectively fills missing fields, backfills two calendar months per competition from `DFIS_HISTORY_START_DATE`, and collects up to 40 completed match summaries into the training dataset. No separate history Cron Job is needed.
 2. **Live sync:** command `python -m app.jobs.sync_fixtures live`; schedule `*/15 * * * *`. It checks Supabase first and polls ESPN's undocumented scoreboard hourly when a configured competition has a fixture near kickoff.
 
-For Docker-based Cron Jobs, set each command in **Advanced → Docker Command**. Render Cron schedules use UTC, can read environment variables, and do not have persistent disks. The Runs page shows the output of each scheduled sync. Check the current plan in Render before creating both jobs.
+For Docker-based Cron Jobs, set each command in **Advanced → Docker Command**. Render Cron schedules use UTC, can read environment variables, and do not have persistent disks. The Runs page shows the output of each scheduled sync. Check the current plan in Render before creating the jobs.
 
 ## Database setup
 
@@ -56,9 +59,9 @@ The migrations in this repository assume the canonical `public.competitions`, `p
    ```
 
    Resolve any such rows explicitly before continuing. Migration 0001 deliberately fails when unresolved rows exist.
-3. Apply migrations `0001_require_match_competition.sql` through `0006_match_enrichments.sql` in numeric order, using the Supabase SQL editor or the project's migration workflow.
+3. Apply migrations `0001_require_match_competition.sql` through `0007_match_training_data.sql` in numeric order, using the Supabase SQL editor or the project's migration workflow.
 
-Migration 0002 creates the DFIS-owned prediction and team-strength read models and permits public SELECT only. Migration 0003 adds backend-managed provider competition mappings. Migration 0005 adds provider team aliases and match provenance tables. Migration 0006 stores ESPN-first match details and API-Football-only missing fields. Writes remain backend-only through the service-role credential.
+Migration 0002 creates the DFIS-owned prediction and team-strength read models and permits public SELECT only. Migration 0003 adds backend-managed provider competition mappings. Migration 0005 adds provider team aliases and match provenance tables. Migration 0006 stores ESPN-first match details and API-Football-only missing fields. Migration 0007 creates the normalized team-by-match facts and incremental history cursors used as the model's training base. Writes remain backend-only through the service-role credential.
 
 The prediction and strength tables are empty until a server-side model pipeline writes snapshots. The fixture API serves canonical rows, and the schedule/live Cron jobs populate and refresh them. Gemini commentary is generated on first request for a stored prediction, then cached against that prediction snapshot. It uses only stored DFIS probabilities, expected goals and available team-strength values; it does not fetch team news and never changes the numerical prediction. Requests consume Gemini API quota, so add the key only after setting usage limits in Google AI Studio. The key stays in Render's backend environment variables.
 

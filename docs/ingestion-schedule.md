@@ -82,24 +82,30 @@ competition volume and API coverage are measured.
 - Completed matches update long-term model parameters once, after final status is
   confirmed. Polling the same final score must not train the model repeatedly.
 
-## Current fixture-sync implementation
+## Current collection jobs
 
-Render Cron invokes `python -m app.jobs.sync_fixtures schedule` once daily. It requests a
-150-day API-Football window for the configured leagues and monthly ESPN scoreboards for
-the current month through the lookahead window. `python -m app.jobs.sync_fixtures live`
-runs every 15 minutes, checks Supabase for kickoff windows first, polls API-Football no
-more often than every 30 minutes by default, and polls ESPN hourly. The public website
-rechecks the canonical fixture endpoint once per minute.
+- `python -m app.jobs.sync_fixtures schedule` refreshes ESPN's rolling calendar and, when
+  enabled, checks a bounded number of completed matches for ESPN data gaps before asking
+  API-Football for only missing xG or player ratings. It also runs the historical backfill
+  below in the same scheduled batch.
+- `python -m app.jobs.sync_fixtures live` refreshes ESPN's live scoreboard during the
+  configured kickoff window.
+- `python -m app.jobs.collect_match_history` can run by itself for a manual backfill; the
+  daily schedule command already invokes it. It backfills ESPN scoreboards month-by-month
+  from `DFIS_HISTORY_START_DATE` (default `2023-07-01`) and collects up to 40 completed
+  match summaries per run. Its database cursor resumes from the next month, and per-match
+  completion markers prevent re-collecting finished work.
 
-ESPN covers the configured canonical fixture universe (six major competitions by
-default). API-Football queries its configured leagues only to find corresponding ESPN
-fixtures, then requests per-match statistics and player data for a bounded number of
-matches (`DFIS_API_FOOTBALL_ENRICHMENT_FIXTURE_LIMIT`, default 8). Data availability
-depends on the API-Football subscription and match state. Currently supported optional
-fields include expected goals and player ratings. Missing or unavailable values remain
-null/absent; provider field provenance is recorded in `dfis_match_enrichments`. ESPN's
-scoreboard is undocumented and can change. Run migration `0006_match_enrichments.sql`
-before enabling the enrichment job.
+Every collected completed match writes two `dfis_team_match_facts` rows, one per team,
+with goals for/against, ESPN attack and defense statistics, xG/xGA where available, and
+field-level provenance. Player statistics remain in `dfis_match_enrichments`. API-Football
+xG fills only empty xG fields. Both datasets are backend-only and form the historical
+training base for future Bayesian updates. Apply migrations `0006_match_enrichments.sql`
+and `0007_match_training_data.sql` before running the collection jobs.
+
+ESPN's scoreboard and summary endpoints are undocumented and can change. API-Football
+coverage and field availability vary by competition, season, match, and subscription;
+missing values remain null/absent instead of being converted to zero.
 
 The live polling cadence is best-effort. It is not a one-minute event guarantee, and
 provider quota, service availability, or delayed source updates can delay displayed

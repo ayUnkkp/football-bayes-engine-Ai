@@ -217,6 +217,12 @@ def persist_supplemental_data(
         "raw_competition_name": raw_competition_name,
         "raw_home_team": raw_home_team, "raw_away_team": raw_away_team,
     }, on_conflict="provider,provider_match_id").execute()
+    from app.data.ingestion.team_match_facts import persist_api_football_xg
+
+    persist_api_football_xg(
+        db, match_id=match_id, api_fixture_id=api_fixture_id,
+        home_xg=values.get("xg_home"), away_xg=values.get("xg_away"),
+    )
     return True
 
 

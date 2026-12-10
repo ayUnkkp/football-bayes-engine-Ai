@@ -44,6 +44,15 @@ class Settings(BaseSettings):
     api_football_enrichment_fixture_limit: int = Field(
         default=8, ge=0, le=50, validation_alias="DFIS_API_FOOTBALL_ENRICHMENT_FIXTURE_LIMIT"
     )
+    history_start_date: str = Field(
+        default="2023-07-01", validation_alias="DFIS_HISTORY_START_DATE"
+    )
+    history_months_per_run: int = Field(
+        default=2, ge=1, le=6, validation_alias="DFIS_HISTORY_MONTHS_PER_RUN"
+    )
+    history_details_per_run: int = Field(
+        default=40, ge=1, le=100, validation_alias="DFIS_HISTORY_DETAILS_PER_RUN"
+    )
     espn_soccer_leagues: str = Field(
         default=(
             "eng.1=Premier League,esp.1=La Liga,ita.1=Serie A,ger.1=Bundesliga,"
