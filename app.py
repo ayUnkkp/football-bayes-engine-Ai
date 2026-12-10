@@ -9,7 +9,7 @@ import httpx
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="DFIS Football Narrative Engine", version="3.2.2")
+app = FastAPI(title="DFIS Football Narrative Engine", version="3.2.3")
 
 app.add_middleware(
     CORSMiddleware,
@@ -48,17 +48,6 @@ LEAGUE_CN_TO_SLUG = {cn: slug for slug, cn in ALL_SEARCH_LEAGUES}
 
 ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports/soccer"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
-
-ESPN_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/131.0.0.0 Safari/537.36"
-    ),
-    "Accept": "application/json, text/plain, */*",
-    "Accept-Language": "en-US,en;q=0.9",
-    "Referer": "https://www.espn.com/",
-}
 
 
 def supa_headers() -> Dict[str, str]:
@@ -139,6 +128,173 @@ def compute_outcome_and_matrix(
             full_6x6[k] = round(val, 6)
 
     return round(p_home, 4), round(p_draw, 4), round(p_away, 4), full_6x6
+
+
+def compute_goal_market_probs(
+    lam_h_rem: float,
+    lam_a_rem: float,
+    cur_h: int = 0,
+    cur_a: int = 0,
+    use_dc: bool = False,
+    max_add: int = 10,
+) -> Dict[str, Any]:
+    total_mass = 0.0
+    total_goal_probs: Dict[int, float] = {}
+
+    rem_h_scored_mass = 0.0
+    rem_a_scored_mass = 0.0
+    rem_both_scored_mass = 0.0
+    final_both_scored_mass = 0.0
+
+    for dh in range(max_add + 1):
+        ph = poisson_pmf(dh, lam_h_rem)
+        for da in range(max_add + 1):
+            pa = poisson_pmf(da, lam_a_rem)
+            tau = dc_tau(dh, da, lam_h_rem, lam_a_rem) if (use_dc and cur_h == 0 and cur_a == 0) else 1.0
+            prob = ph * pa * tau
+            total_mass += prob
+
+            fh = max(0, int(cur_h) + dh)
+            fa = max(0, int(cur_a) + da)
+            tot_goals = fh + fa
+
+            total_goal_probs[tot_goals] = total_goal_probs.get(tot_goals, 0.0) + prob
+
+            if fh >= 1 and fa >= 1:
+                final_both_scored_mass += prob
+            if dh >= 1:
+                rem_h_scored_mass += prob
+            if da >= 1:
+                rem_a_scored_mass += prob
+            if dh >= 1 and da >= 1:
+                rem_both_scored_mass += prob
+
+    if total_mass <= 0:
+        return {
+            "over_under": {
+                "over_0_5": 0.0, "under_0_5": 1.0,
+                "over_1_5": 0.0, "under_1_5": 1.0,
+                "over_2_5": 0.0, "under_2_5": 1.0,
+                "over_3_5": 0.0, "under_3_5": 1.0,
+                "over_4_5": 0.0, "under_4_5": 1.0,
+            },
+            "btts": {
+                "yes": 0.0, "no": 1.0,
+                "rem_yes": 0.0, "rem_no": 1.0,
+                "home_to_score_rem": 0.0, "away_to_score_rem": 0.0,
+            },
+        }
+
+    norm_goals = {g: p / total_mass for g, p in total_goal_probs.items()}
+
+    def pack_ou(threshold_min_goals: int) -> Tuple[float, float]:
+        p_over = sum(p for g, p in norm_goals.items() if g >= threshold_min_goals)
+        po = round(clamp(p_over, 0.0, 1.0), 4)
+        pu = round(clamp(1.0 - po, 0.0, 1.0), 4)
+        return po, pu
+
+    o05, u05 = pack_ou(1)
+    o15, u15 = pack_ou(2)
+    o25, u25 = pack_ou(3)
+    o35, u35 = pack_ou(4)
+    o45, u45 = pack_ou(5)
+
+    btts_yes = round(clamp(final_both_scored_mass / total_mass, 0.0, 1.0), 4)
+    btts_no = round(clamp(1.0 - btts_yes, 0.0, 1.0), 4)
+    rem_btts_yes = round(clamp(rem_both_scored_mass / total_mass, 0.0, 1.0), 4)
+    rem_btts_no = round(clamp(1.0 - rem_btts_yes, 0.0, 1.0), 4)
+    rem_h_score = round(clamp(rem_h_scored_mass / total_mass, 0.0, 1.0), 4)
+    rem_a_score = round(clamp(rem_a_scored_mass / total_mass, 0.0, 1.0), 4)
+
+    return {
+        "over_under": {
+            "over_0_5": o05, "under_0_5": u05,
+            "over_1_5": o15, "under_1_5": u15,
+            "over_2_5": o25, "under_2_5": u25,
+            "over_3_5": o35, "under_3_5": u35,
+            "over_4_5": o45, "under_4_5": u45,
+        },
+        "btts": {
+            "yes": btts_yes,
+            "no": btts_no,
+            "rem_yes": rem_btts_yes,
+            "rem_no": rem_btts_no,
+            "home_to_score_rem": rem_h_score,
+            "away_to_score_rem": rem_a_score,
+        },
+    }
+
+
+def build_xg_and_ou_payload(
+    norm_status: str,
+    minute_val: int,
+    home_score: int,
+    away_score: int,
+    adj_h: float,
+    adj_a: float,
+    lam_h_rem: float,
+    lam_a_rem: float,
+) -> Dict[str, Any]:
+    if norm_status == "SCHEDULED":
+        rem_h = round(float(adj_h), 3)
+        rem_a = round(float(adj_a), 3)
+        xg_h = rem_h
+        xg_a = rem_a
+        markets = compute_goal_market_probs(
+            lam_h_rem=rem_h,
+            lam_a_rem=rem_a,
+            cur_h=0,
+            cur_a=0,
+            use_dc=True,
+        )
+    elif norm_status == "FINISHED":
+        rem_h = 0.0
+        rem_a = 0.0
+        xg_h = round(float(home_score), 3)
+        xg_a = round(float(away_score), 3)
+        tot = int(home_score) + int(away_score)
+        both_scored = (int(home_score) >= 1 and int(away_score) >= 1)
+        markets = {
+            "over_under": {
+                "over_0_5": 1.0 if tot >= 1 else 0.0, "under_0_5": 1.0 if tot < 1 else 0.0,
+                "over_1_5": 1.0 if tot >= 2 else 0.0, "under_1_5": 1.0 if tot < 2 else 0.0,
+                "over_2_5": 1.0 if tot >= 3 else 0.0, "under_2_5": 1.0 if tot < 3 else 0.0,
+                "over_3_5": 1.0 if tot >= 4 else 0.0, "under_3_5": 1.0 if tot < 4 else 0.0,
+                "over_4_5": 1.0 if tot >= 5 else 0.0, "under_4_5": 1.0 if tot < 5 else 0.0,
+            },
+            "btts": {
+                "yes": 1.0 if both_scored else 0.0,
+                "no": 0.0 if both_scored else 1.0,
+                "rem_yes": 0.0,
+                "rem_no": 1.0,
+                "home_to_score_rem": 0.0,
+                "away_to_score_rem": 0.0,
+            },
+        }
+    else:
+        rem_h = round(max(0.0, float(lam_h_rem)), 3)
+        rem_a = round(max(0.0, float(lam_a_rem)), 3)
+        played_frac = clamp(max(0, min(90, minute_val)) / 90.0, 0.0, 1.0)
+        xg_h = round(adj_h * played_frac + rem_h, 3)
+        xg_a = round(adj_a * played_frac + rem_a, 3)
+        markets = compute_goal_market_probs(
+            lam_h_rem=rem_h,
+            lam_a_rem=rem_a,
+            cur_h=home_score,
+            cur_a=away_score,
+            use_dc=False,
+        )
+
+    return {
+        "xg_h": xg_h,
+        "xg_a": xg_a,
+        "xg_total": round(xg_h + xg_a, 3),
+        "rem_xg_h": rem_h,
+        "rem_xg_a": rem_a,
+        "rem_xg_total": round(rem_h + rem_a, 3),
+        "over_under": markets["over_under"],
+        "btts": markets["btts"],
+    }
 
 
 def parse_clock_info(status_obj: Dict[str, Any], norm_status: str) -> Tuple[int, str]:
@@ -1035,31 +1191,6 @@ def get_auto_snapshots(snaps: List[dict]) -> List[dict]:
     return [s for s in snaps if not get_snap_meta(s).get("is_manual_force")]
 
 
-async def _fetch_espn_scoreboard_with_fallback(
-    client: httpx.AsyncClient,
-    league_slug: str,
-    date_range: str,
-    errors: List[str],
-) -> Optional[Dict[str, Any]]:
-    dated_url = f"{ESPN_BASE}/{league_slug}/scoreboard?dates={date_range}"
-    try:
-        resp = await client.get(dated_url, headers=ESPN_HEADERS, timeout=15.0)
-        if resp.status_code == 200:
-            return resp.json()
-        if resp.status_code == 400:
-            plain_url = f"{ESPN_BASE}/{league_slug}/scoreboard"
-            plain_resp = await client.get(plain_url, headers=ESPN_HEADERS, timeout=15.0)
-            if plain_resp.status_code == 200:
-                return plain_resp.json()
-            errors.append(f"{league_slug} scoreboard HTTP 400->fallback HTTP {plain_resp.status_code}")
-            return None
-        errors.append(f"{league_slug} scoreboard HTTP {resp.status_code}")
-        return None
-    except Exception as exc:
-        errors.append(f"{league_slug} scoreboard err: {exc}")
-        return None
-
-
 async def execute_single_match_update(
     client: httpx.AsyncClient,
     now_utc: datetime,
@@ -1120,8 +1251,9 @@ async def execute_single_match_update(
     last_auto_snap = auto_snaps[-1] if auto_snaps else None
     last_auto_meta = get_snap_meta(last_auto_snap)
 
+    base_h, base_a = estimate_base_lambdas(comp, home_comp, away_comp)
+
     if not prev_match:
-        base_h, base_a = estimate_base_lambdas(comp, home_comp, away_comp)
         new_row = {
             "match_id": match_id,
             "league": league_cn,
@@ -1141,8 +1273,6 @@ async def execute_single_match_update(
             json=new_row,
         )
         prev_match = new_row
-    else:
-        base_h, base_a = estimate_base_lambdas(comp, home_comp, away_comp)
 
     need_summary = False
     trigger_reason = ""
@@ -1194,7 +1324,7 @@ async def execute_single_match_update(
     elif clean_espn_id.isdigit() and league_slug != "db_fallback":
         try:
             sum_url = f"{ESPN_BASE}/{league_slug}/summary?event={clean_espn_id}"
-            s_resp = await client.get(sum_url, headers=ESPN_HEADERS, timeout=12.0)
+            s_resp = await client.get(sum_url, timeout=12.0)
             summary_data = s_resp.json() if s_resp.status_code == 200 else {}
         except Exception:
             summary_data = {}
@@ -1337,13 +1467,13 @@ async def execute_single_match_update(
 
         if norm_status == "SCHEDULED":
             ph, pd, pa, mat = compute_outcome_and_matrix(adj_h, adj_a, 0, 0, use_dc=True)
-            return adj_h, adj_a, ph, pd, pa, mat, {}
+            return adj_h, adj_a, adj_h, adj_a, ph, pd, pa, mat, {}
         elif norm_status == "FINISHED":
             ph = 1.0 if home_score > away_score else 0.0
             pd = 1.0 if home_score == away_score else 0.0
             pa = 1.0 if away_score > home_score else 0.0
             mat = {f"{h}-{a}": (1.0 if (h == home_score and a == away_score) else 0.0) for h in range(6) for a in range(6)}
-            return 0.0, 0.0, ph, pd, pa, mat, {}
+            return adj_h, adj_a, 0.0, 0.0, ph, pd, pa, mat, {}
         else:
             lh_rem, la_rem, extra = compute_full_live_bayesian_lambdas(
                 base_lam_h=adj_h,
@@ -1356,9 +1486,9 @@ async def execute_single_match_update(
                 cum_sub_mod_a=cum_sub_mod_a,
             )
             ph, pd, pa, mat = compute_outcome_and_matrix(lh_rem, la_rem, home_score, away_score, use_dc=False)
-            return lh_rem, la_rem, ph, pd, pa, mat, extra
+            return adj_h, adj_a, lh_rem, la_rem, ph, pd, pa, mat, extra
 
-    lam_h, lam_a, p_h, p_d, p_a, score_matrix, live_extra = calc_snapshot_probs(h_mod, a_mod, tot_mod)
+    adj_h, adj_a, lam_h, lam_a, p_h, p_d, p_a, score_matrix, live_extra = calc_snapshot_probs(h_mod, a_mod, tot_mod)
 
     ai_analysis_text, ai_short_summary, ai_sub_comment, ai_mods, ai_status = await generate_narrative_analysis_with_ai(
         client=client,
@@ -1394,7 +1524,18 @@ async def execute_single_match_update(
             mods_updated = True
 
         if mods_updated:
-            lam_h, lam_a, p_h, p_d, p_a, score_matrix, live_extra = calc_snapshot_probs(h_mod, a_mod, tot_mod)
+            adj_h, adj_a, lam_h, lam_a, p_h, p_d, p_a, score_matrix, live_extra = calc_snapshot_probs(h_mod, a_mod, tot_mod)
+
+    xg_ou_payload = build_xg_and_ou_payload(
+        norm_status=norm_status,
+        minute_val=minute_val,
+        home_score=home_score,
+        away_score=away_score,
+        adj_h=adj_h,
+        adj_a=adj_a,
+        lam_h_rem=lam_h,
+        lam_a_rem=lam_a,
+    )
 
     if norm_status == "SCHEDULED":
         event_desc = "官方首发与替补阵容已公布" if narrative_mode == "LINEUP" else "赛前伤停与发布会情报更新"
@@ -1464,6 +1605,7 @@ async def execute_single_match_update(
         "flags": ["manual_force" if is_manual_force else "ok"],
     }
     meta_payload.update(live_extra)
+    meta_payload.update(xg_ou_payload)
 
     top_scores_payload = dict(score_matrix)
     top_scores_payload["_dfis_meta"] = meta_payload
@@ -1511,6 +1653,10 @@ async def execute_single_match_update(
         "is_manual_force": is_manual_force,
         "ai_home_mod": h_mod,
         "ai_away_mod": a_mod,
+        "xg_total": xg_ou_payload["xg_total"],
+        "rem_xg_total": xg_ou_payload["rem_xg_total"],
+        "over_2_5": xg_ou_payload["over_under"]["over_2_5"],
+        "btts_yes": xg_ou_payload["btts"]["yes"],
         "home_rotation": home_rot["rotated_count"],
         "away_rotation": away_rot["rotated_count"],
         "short_summary": ai_short_summary,
@@ -1576,7 +1722,7 @@ def _build_synthetic_event_from_db(db_row: Dict[str, Any], now_utc: datetime) ->
 async def health():
     return {
         "status": "ok",
-        "service": "DFIS Narrative Engine V3.2.2",
+        "service": "DFIS Narrative Engine V3.2.3",
         "ai_enabled": bool(GEMINI_API_KEY),
         "time": datetime.now(timezone.utc).isoformat(),
     }
@@ -1641,7 +1787,7 @@ async def force_match_update(
             for league_slug, league_cn in ordered_leagues:
                 try:
                     sum_url = f"{ESPN_BASE}/{league_slug}/summary?event={raw_target_id}"
-                    s_resp = await client.get(sum_url, headers=ESPN_HEADERS, timeout=10.0)
+                    s_resp = await client.get(sum_url, timeout=10.0)
                     if s_resp.status_code != 200:
                         continue
                     sum_json = s_resp.json()
@@ -1674,26 +1820,30 @@ async def force_match_update(
                 m_dt = datetime.fromisoformat(str(db_row["match_date"]).replace("Z", "+00:00"))
                 exact_range = f"{(m_dt - timedelta(days=2)).strftime('%Y%m%d')}-{(m_dt + timedelta(days=2)).strftime('%Y%m%d')}"
                 for league_slug, league_cn in ordered_leagues:
-                    sb_json = await _fetch_espn_scoreboard_with_fallback(client, league_slug, exact_range, [])
-                    if not sb_json:
+                    try:
+                        sb_url = f"{ESPN_BASE}/{league_slug}/scoreboard?dates={exact_range}"
+                        resp = await client.get(sb_url, timeout=10.0)
+                        if resp.status_code != 200:
+                            continue
+                        for ev in (resp.json().get("events") or []):
+                            if str(ev.get("id") or "") == raw_target_id or _team_names_match(
+                                db_row.get("home_team", ""), db_row.get("away_team", ""), ev
+                            ):
+                                result = await execute_single_match_update(
+                                    client=client,
+                                    now_utc=now_utc,
+                                    league_slug=league_slug,
+                                    league_cn=db_row.get("league") or league_cn,
+                                    ev=ev,
+                                    existing_matches=existing_matches,
+                                    existing_snaps=existing_snaps,
+                                    is_manual_force=True,
+                                    override_mode=mode,
+                                    target_db_match_id=actual_db_match_id,
+                                )
+                                return {"status": "ok", "source": "espn_scoreboard_match", "cooldown_untouched": True, "event": result}
+                    except Exception:
                         continue
-                    for ev in (sb_json.get("events") or []):
-                        if str(ev.get("id") or "") == raw_target_id or _team_names_match(
-                            db_row.get("home_team", ""), db_row.get("away_team", ""), ev
-                        ):
-                            result = await execute_single_match_update(
-                                client=client,
-                                now_utc=now_utc,
-                                league_slug=league_slug,
-                                league_cn=db_row.get("league") or league_cn,
-                                ev=ev,
-                                existing_matches=existing_matches,
-                                existing_snaps=existing_snaps,
-                                is_manual_force=True,
-                                override_mode=mode,
-                                target_db_match_id=actual_db_match_id,
-                            )
-                            return {"status": "ok", "source": "espn_scoreboard_match", "cooldown_untouched": True, "event": result}
             except Exception:
                 pass
 
@@ -1739,7 +1889,6 @@ async def run_tick():
     date_range = f"{start_dt.strftime('%Y%m%d')}-{end_dt.strftime('%Y%m%d')}"
 
     scanned_count = 0
-    seen_match_ids = set()
     triggered_events: List[Dict[str, Any]] = []
     errors: List[str] = []
 
@@ -1747,15 +1896,19 @@ async def run_tick():
         existing_matches, existing_snaps = await fetch_existing_data(client)
 
         for league_slug, league_cn in LEAGUES:
-            sb_json = await _fetch_espn_scoreboard_with_fallback(client, league_slug, date_range, errors)
-            if not sb_json:
+            try:
+                sb_url = f"{ESPN_BASE}/{league_slug}/scoreboard?dates={date_range}"
+                resp = await client.get(sb_url, timeout=15.0)
+                if resp.status_code != 200:
+                    errors.append(f"{league_slug} scoreboard HTTP {resp.status_code}")
+                    continue
+                sb_json = resp.json()
+            except Exception as exc:
+                errors.append(f"{league_slug} scoreboard err: {exc}")
                 continue
 
             for ev in sb_json.get("events") or []:
                 scanned_count += 1
-                raw_id = str(ev.get("id") or "")
-                mid = raw_id if raw_id.startswith("espn_") else f"espn_{raw_id}"
-                seen_match_ids.add(mid)
                 try:
                     triggered = await execute_single_match_update(
                         client=client,
@@ -1772,62 +1925,6 @@ async def run_tick():
                         triggered_events.append(triggered)
                 except Exception as exc:
                     errors.append(f"event {ev.get('id')} err: {exc}")
-
-        # 补充库内未完赛场次，通过 summary 接口拉取最新状态与事件
-        for mid, m_row in existing_matches.items():
-            if mid in seen_match_ids:
-                continue
-            st_upper = str(m_row.get("status") or "").upper()
-            if st_upper not in ("SCHEDULED", "IN_PLAY", "PAUSED"):
-                continue
-
-            raw_id = mid.replace("espn_", "").strip()
-            if not raw_id.isdigit():
-                continue
-
-            pref_cn = str(m_row.get("league") or "").strip()
-            pref_slug = LEAGUE_CN_TO_SLUG.get(pref_cn)
-            candidate_leagues = [(pref_slug, pref_cn)] if pref_slug else []
-            for item in ALL_SEARCH_LEAGUES:
-                if item not in candidate_leagues:
-                    candidate_leagues.append(item)
-
-            for l_slug, l_cn in candidate_leagues:
-                try:
-                    sum_url = f"{ESPN_BASE}/{l_slug}/summary?event={raw_id}"
-                    s_resp = await client.get(sum_url, headers=ESPN_HEADERS, timeout=10.0)
-                    if s_resp.status_code != 200:
-                        continue
-                    sum_json = s_resp.json()
-                    header_comps = ((sum_json.get("header") or {}).get("competitions")) or []
-                    if not header_comps:
-                        continue
-
-                    scanned_count += 1
-                    seen_match_ids.add(mid)
-                    syn_ev = {
-                        "id": raw_id,
-                        "date": header_comps[0].get("date") or m_row.get("match_date") or now_utc.isoformat(),
-                        "competitions": header_comps,
-                    }
-                    triggered = await execute_single_match_update(
-                        client=client,
-                        now_utc=now_utc,
-                        league_slug=l_slug,
-                        league_cn=pref_cn or l_cn,
-                        ev=syn_ev,
-                        existing_matches=existing_matches,
-                        existing_snaps=existing_snaps,
-                        is_manual_force=False,
-                        override_mode=None,
-                        prefetched_summary=sum_json,
-                        target_db_match_id=mid,
-                    )
-                    if triggered:
-                        triggered_events.append(triggered)
-                    break
-                except Exception as exc:
-                    errors.append(f"db fallback summary {mid} err: {exc}")
 
     return {
         "status": "ok",
