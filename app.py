@@ -15,6 +15,8 @@ app = FastAPI(title="DFIS BayesPoisson Engine")
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().strip('"').strip("'").rstrip("/")
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip().strip('"').strip("'")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip().strip('"').strip("'")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash").strip() or "gemini-3.8-flash"
+ENABLE_GOOGLE_SEARCH = os.environ.get("ENABLE_GOOGLE_SEARCH", "true").strip().lower() in ("1", "true", "yes", "on")
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
@@ -132,50 +134,171 @@ def fetch_match_weather(home_prior: dict, venue_city: str, match_dt: datetime) -
 
 
 # =========================================================================
-# 3. Gemini 2.5 Flash 情报修正（DFIS V1.0: 严格防重复修正，不看赔率）
+# 3. Gemini 情报与替补席板凳深度评估（支持可选 Google Search + 强容错）
 # =========================================================================
-def call_gemini_json(prompt: str, fallback_sum: str, mod_min: float = 0.86, mod_max: float = 1.14) -> tuple[float, float, float, str]:
-    if not GEMINI_API_KEY:
-        return 1.0, 1.0, 1.0, fallback_sum
+def _extract_json_object(raw_text: str) -> dict | None:
+    if not raw_text:
+        return None
+    cleaned = re.sub(r"```(?:json)?", "", raw_text, flags=re.IGNORECASE).replace("```", "").strip()
+    try:
+        obj = json.loads(cleaned)
+        if isinstance(obj, dict):
+            return obj
+    except Exception:
+        pass
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
+    start = cleaned.find("{")
+    if start == -1:
+        return None
+    depth = 0
+    in_str = False
+    escape = False
+    for i in range(start, len(cleaned)):
+        ch = cleaned[i]
+        if escape:
+            escape = False
+            continue
+        if ch == "\\" and in_str:
+            escape = True
+            continue
+        if ch == '"':
+            in_str = not in_str
+            continue
+        if in_str:
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                candidate = cleaned[start : i + 1]
+                try:
+                    obj = json.loads(candidate)
+                    if isinstance(obj, dict):
+                        return obj
+                except Exception:
+                    return None
+    return None
+
+
+def _safe_float(val, default: float) -> float:
+    try:
+        f = float(val)
+        return default if (math.isnan(f) or math.isinf(f)) else f
+    except Exception:
+        return default
+
+
+def call_gemini_json_full(
+    prompt: str,
+    fallback_sum: str,
+    mod_min: float = 0.86,
+    mod_max: float = 1.14,
+    use_search: bool = False,
+) -> dict:
+    default_res = {
+        "home_mod": 1.0,
+        "away_mod": 1.0,
+        "total_mod": 1.0,
+        "home_bench_boost": 1.03,
+        "away_bench_boost": 1.03,
+        "summary": fallback_sum,
     }
+    if not GEMINI_API_KEY:
+        default_res["summary"] = f"{fallback_sum}（未配置 GEMINI_API_KEY，按 1.0 中性推演）"
+        return default_res
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
+    gen_config: dict = {"temperature": 0.15}
+    if not use_search:
+        gen_config["responseMimeType"] = "application/json"
+
+    payload: dict = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": gen_config,
+    }
+    if use_search:
+        payload["tools"] = [{"google_search": {}}]
 
     try:
-        resp = requests.post(url, json=payload, timeout=14)
+        resp = requests.post(url, json=payload, timeout=20 if use_search else 14)
         resp.raise_for_status()
-        text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-        parsed = json.loads(text)
-        h_mod = max(mod_min, min(mod_max, float(parsed.get("home_mod", 1.0))))
-        a_mod = max(mod_min, min(mod_max, float(parsed.get("away_mod", 1.0))))
-        t_mod = max(0.90, min(1.08, float(parsed.get("total_mod", 1.0))))
-        raw_sum = str(parsed.get("summary", ""))[:200]
-        return round(h_mod, 3), round(a_mod, 3), round(t_mod, 3), raw_sum
+        data = resp.json()
+
+        candidates = data.get("candidates") or []
+        parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
+        text = "".join(str(p.get("text") or "") for p in parts).strip()
+
+        parsed = _extract_json_object(text)
+        if not parsed:
+            default_res["summary"] = f"{fallback_sum}（输出非标准 JSON，已安全回退 1.0 防硬猜）"
+            return default_res
+
+        evidence_ok = bool(parsed.get("has_recent_evidence", False))
+        raw_h = _safe_float(parsed.get("home_mod", 1.0), 1.0)
+        raw_a = _safe_float(parsed.get("away_mod", 1.0), 1.0)
+        raw_t = _safe_float(parsed.get("total_mod", 1.0), 1.0)
+        raw_hb = _safe_float(parsed.get("home_bench_boost", 1.03), 1.03)
+        raw_ab = _safe_float(parsed.get("away_bench_boost", 1.03), 1.03)
+
+        if use_search and not evidence_ok:
+            h_mod, a_mod, t_mod = 1.0, 1.0, 1.0
+        else:
+            h_mod = max(mod_min, min(mod_max, raw_h))
+            a_mod = max(mod_min, min(mod_max, raw_a))
+            t_mod = max(0.90, min(1.08, raw_t))
+
+        hb = max(1.00, min(1.10, raw_hb))
+        ab = max(1.00, min(1.10, raw_ab))
+
+        raw_sum = str(parsed.get("summary") or "").strip()[:200] or fallback_sum
+        search_tag = "[联网核实]" if use_search else "[本地推演]"
+        if use_search and not evidence_ok:
+            raw_sum = f"未检索到明确新增伤停/轮换依据，按中性基准推演。{raw_sum}"
+
+        return {
+            "home_mod": round(h_mod, 3),
+            "away_mod": round(a_mod, 3),
+            "total_mod": round(t_mod, 3),
+            "home_bench_boost": round(hb, 3),
+            "away_bench_boost": round(ab, 3),
+            "summary": f"{search_tag}{raw_sum}",
+        }
     except Exception:
-        return 1.0, 1.0, 1.0, fallback_sum
+        default_res["summary"] = f"{fallback_sum}（检索或请求超时，已安全回退 1.0 防硬猜）"
+        return default_res
 
 
 def analyze_prematch_with_gemini(
     home_team: str, away_team: str, league: str, match_date: str, weather_tag: str
-) -> tuple[float, float, float, str]:
+) -> dict:
+    now_utc_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    search_instruction = (
+        f"当前时间：{now_utc_str}。请使用 Google Search 搜索本场比赛（{league}：{home_team} vs {away_team}，开球 {match_date}）"
+        f"近几天最新的官方/权威伤病名单、停赛、轮换或密集赛程新闻；切勿把历史旧闻当成当前伤停，若搜不到明确近期依据请将 has_recent_evidence 设为 false 且倍率填 1.0。\n"
+        if ENABLE_GOOGLE_SEARCH
+        else ""
+    )
     prompt = (
         f"你是一名严格遵循 DFIS 方法论的足球量化分析师。请分析：{league}，{home_team}（主）vs {away_team}（客），开球时间 {match_date}，比赛地天气：{weather_tag or '未记录'}。\n"
+        f"{search_instruction}"
         f"规则：1.只基于客观伤停、轮换、赛程密度与战术对位评估，不吹捧名气，不参考赔率；"
         f"2.天气已由程序单独计算修正系数，请勿在 total_mod 中重复扣减天气影响；"
         f"3.核心球员缺阵需看位置替代能力，勿重复扣减同一因素。\n"
         f"输出修正倍率：\n"
-        f"- home_mod: 主队进攻修正（严格限制在 0.86 到 1.14 之间，无明确证据为 1.0）\n"
-        f"- away_mod: 客队进攻修正（严格限制在 0.86 到 1.14 之间，无明确证据为 1.0）\n"
-        f"- total_mod: 战术/赛程节奏修正（严格限制在 0.90 到 1.08 之间，无明确证据为 1.0）\n"
-        f"- summary: 85字以内中文精炼情报摘要（若情报不足请如实说明）。\n"
-        f'严格返回 JSON：{{"home_mod": 1.0, "away_mod": 1.0, "total_mod": 1.0, "summary": "..."}}'
+        f"- has_recent_evidence: true/false\n"
+        f"- home_mod: 主队进攻修正（0.86 ~ 1.14，无明确证据为 1.0）\n"
+        f"- away_mod: 客队进攻修正（0.86 ~ 1.14，无明确证据为 1.0）\n"
+        f"- total_mod: 战术/赛程节奏修正（0.90 ~ 1.08，无明确证据为 1.0）\n"
+        f"- home_bench_boost: 主队常规板凳深度潜力（1.00 ~ 1.10，默认 1.03）\n"
+        f"- away_bench_boost: 客队常规板凳深度潜力（1.00 ~ 1.10，默认 1.03）\n"
+        f"- summary: 85字以内中文精炼情报摘要。\n"
+        f'严格返回 JSON：{{"has_recent_evidence": false, "home_mod": 1.0, "away_mod": 1.0, "total_mod": 1.0, "home_bench_boost": 1.03, "away_bench_boost": 1.03, "summary": "..."}}'
     )
-    h_mod, a_mod, t_mod, raw_sum = call_gemini_json(prompt, "情报待补充，按基础战力模型推演", 0.86, 1.14)
-    full_sum = f"【{weather_tag}】{raw_sum}" if weather_tag else raw_sum
-    return h_mod, a_mod, t_mod, full_sum
+    res = call_gemini_json_full(prompt, "情报待补充，按基础战力模型推演", 0.86, 1.14, use_search=ENABLE_GOOGLE_SEARCH)
+    if weather_tag:
+        res["summary"] = f"【{weather_tag}】{res['summary']}"
+    return res
 
 
 def analyze_lineup_with_gemini(
@@ -187,25 +310,37 @@ def analyze_lineup_with_gemini(
     home_subs: list[str],
     away_subs: list[str],
     weather_tag: str,
-) -> tuple[float, float, float, str]:
+) -> dict:
+    search_instruction = (
+        f"若需核对首发与替补名单中是否有关键主力缺阵、伤退或刚复出，可使用 Google Search 核实 {home_team} 与 {away_team} 近期阵容状态；"
+        f"不确定时将 has_recent_evidence 设为 false 且主场/客场倍率填 1.0，但请根据列出的替补球员名单客观评估双方替补席生力军潜力（home_bench_boost / away_bench_boost）。\n"
+        if ENABLE_GOOGLE_SEARCH
+        else ""
+    )
     prompt = (
         f"你是一名严格遵循 DFIS 方法论的足球量化分析师。{league}【{home_team}（主）vs {away_team}（客）】官方首发已公布，天气：{weather_tag or '未记录'}。\n"
         f"【{home_team} 首发11人】：{', '.join(home_starters)}\n"
-        f"【{home_team} 替补】：{', '.join(home_subs) or '未列出'}\n"
+        f"【{home_team} 替补席】：{', '.join(home_subs) or '未列出'}\n"
         f"【{away_team} 首发11人】：{', '.join(away_starters)}\n"
-        f"【{away_team} 替补】：{', '.join(away_subs) or '未列出'}\n"
-        f"规则：1.重点核对核心进攻/中场/后卫/门将是否缺阵或轮换及替补替代能力；"
-        f"2.天气已单独修正，total_mod 仅评估比赛攻防节奏，勿重复扣减天气。\n"
+        f"【{away_team} 替补席】：{', '.join(away_subs) or '未列出'}\n"
+        f"{search_instruction}"
+        f"规则：1.重点核对核心进攻/中场/后卫/门将是否缺阵或轮换；"
+        f"2.评估双方替补席板凳深度（替补攻击手质量与改变战局能力）：普通为 1.02~1.03，板凳极深可给 1.06~1.10，单薄给 1.00~1.01；"
+        f"3.天气已单独修正，勿重复扣减。\n"
         f"输出修正倍率：\n"
-        f"- home_mod: 主队修正（严格限制在 0.84 到 1.16 之间，正常为 1.0）\n"
-        f"- away_mod: 客队修正（严格限制在 0.84 到 1.16 之间，正常为 1.0）\n"
-        f"- total_mod: 节奏修正（严格限制在 0.90 到 1.08 之间，正常为 1.0）\n"
-        f"- summary: 90字以内中文首发解读。\n"
-        f'严格返回 JSON：{{"home_mod": 1.0, "away_mod": 1.0, "total_mod": 1.0, "summary": "..."}}'
+        f"- has_recent_evidence: true/false\n"
+        f"- home_mod: 主队首发修正（0.84 ~ 1.16，正常为 1.0）\n"
+        f"- away_mod: 客队首发修正（0.84 ~ 1.16，正常为 1.0）\n"
+        f"- total_mod: 节奏修正（0.90 ~ 1.08，正常为 1.0）\n"
+        f"- home_bench_boost: 主队替补席生力军增益潜力（1.00 ~ 1.10）\n"
+        f"- away_bench_boost: 客队替补席生力军增益潜力（1.00 ~ 1.10）\n"
+        f"- summary: 90字以内中文首发与替补席解读。\n"
+        f'严格返回 JSON：{{"has_recent_evidence": true, "home_mod": 1.0, "away_mod": 1.0, "total_mod": 1.0, "home_bench_boost": 1.03, "away_bench_boost": 1.03, "summary": "..."}}'
     )
-    h_mod, a_mod, t_mod, raw_sum = call_gemini_json(prompt, "官方首发已确认，按常规主力强度推演", 0.84, 1.16)
+    res = call_gemini_json_full(prompt, "官方首发已确认，按常规主力强度推演", 0.84, 1.16, use_search=ENABLE_GOOGLE_SEARCH)
     prefix = f"首发确认·{weather_tag}" if weather_tag else "首发确认"
-    return h_mod, a_mod, t_mod, f"【{prefix}】{raw_sum}"
+    res["summary"] = f"【{prefix}】{res['summary']}"
+    return res
 
 
 # =========================================================================
@@ -228,7 +363,6 @@ def get_or_init_team_prior(team_name: str, league: str) -> dict:
 
 
 def record_post_match_evaluation(match_id: str, home_goals: int, away_goals: int):
-    """计算完赛场次的胜平负准确率、Brier Score 与 Log Loss（供后续校准统计）"""
     try:
         snaps = (
             supabase.table("prediction_snapshots")
@@ -245,7 +379,6 @@ def record_post_match_evaluation(match_id: str, home_goals: int, away_goals: int
         p_d = float(s.get("prob_draw") or 0.0)
         p_a = float(s.get("prob_away") or 0.0)
 
-        # 实际结果独热编码：1=主胜, 0=平局, -1=客胜
         if home_goals > away_goals:
             o_h, o_d, o_a, actual_idx = 1.0, 0.0, 0.0, 0
         elif home_goals == away_goals:
@@ -314,7 +447,7 @@ def update_bayesian_after_match(match_id: str, home_team: str, away_team: str, h
 
 
 # =========================================================================
-# 5. DFIS 对数线性 λ 计算 + λ 质量检查 + Dixon-Coles 泊松矩阵
+# 5. DFIS 对数线性 λ + 动态强度 + 体能/替补 + 攻防统计/扑救 + 矩阵
 # =========================================================================
 def poisson_pmf(k: int, lam: float) -> float:
     if lam <= 0:
@@ -335,8 +468,210 @@ def dixon_coles_tau(x: int, y: int, lam_h: float, lam_a: float) -> float:
     return 1.0
 
 
+def compute_sot_dominance_mods(minute: int, espn_state: dict) -> tuple[float, float]:
+    """根据滚球实时射正数（Shots on Target）计算 0.90~1.12 阻尼修正倍率"""
+    if minute < 10:
+        return 1.0, 1.0
+    sot_h = espn_state.get("sot_home")
+    sot_a = espn_state.get("sot_away")
+    if sot_h is None or sot_a is None:
+        return 1.0, 1.0
+    total_sot = int(sot_h) + int(sot_a)
+    if total_sot < 2:
+        return 1.0, 1.0
+
+    share_h = int(sot_h) / total_sot
+    share_a = int(sot_a) / total_sot
+
+    mod_h = max(0.90, min(1.12, 1.0 + 0.25 * (share_h - 0.5)))
+    mod_a = max(0.90, min(1.12, 1.0 + 0.25 * (share_a - 0.5)))
+    return round(mod_h, 4), round(mod_a, 4)
+
+
+def compute_stats_and_defense_mods(minute: int, espn_state: dict) -> tuple[float, float, float, float, str]:
+    """
+    结合角球、对手射门与己方扑救、防守动作及犯规计算滚球 λ 修正倍率：
+    - 扑救结合对手射门：门将扑救多且状态在线时，对对手 λ 施加轻度抑制（约 0.97~0.98）；
+    - 严格控制各分项微调幅度，防止与射正压制（sot_dominance）重复叠高。
+    """
+    if minute < 10:
+        return 1.0, 1.0, 1.0, 1.0, "开局10分钟内统计样本较少(1.00)"
+
+    notes = []
+
+    ch, ca = espn_state.get("corners_home"), espn_state.get("corners_away")
+    if ch is not None and ca is not None and (int(ch) + int(ca)) >= 3:
+        tot_c = int(ch) + int(ca)
+        share_ch = int(ch) / tot_c
+        share_ca = int(ca) / tot_c
+        atk_h = round(max(0.95, min(1.06, 1.0 + 0.14 * (share_ch - 0.5))), 4)
+        atk_a = round(max(0.95, min(1.06, 1.0 + 0.14 * (share_ca - 0.5))), 4)
+        notes.append(f"角球{ch}-{ca}→攻势微调主{atk_h:.2f}/客{atk_a:.2f}")
+    else:
+        atk_h, atk_a = 1.0, 1.0
+
+    sup_on_away = 1.0
+    sup_on_home = 1.0
+
+    sv_h, sv_a = espn_state.get("saves_home"), espn_state.get("saves_away")
+    sh_h, sh_a = espn_state.get("shots_home"), espn_state.get("shots_away")
+
+    if sv_h is not None and int(sv_h) >= 3:
+        sv_h_i = int(sv_h)
+        sh_a_i = int(sh_a) if sh_a is not None else 0
+        sv_a_i = int(sv_a) if sv_a is not None else 0
+        if sh_a_i >= 7 and sv_h_i >= 4:
+            sup_on_away *= 0.97
+            notes.append(f"主扑救{sv_h_i}/客射门{sh_a_i}（客攻势频密但主门将状态在线，微抑客λ）")
+        elif sv_h_i >= 4 and (sv_h_i - sv_a_i) >= 2:
+            sup_on_away *= 0.98
+            notes.append(f"主扑救{sv_h_i}次占优（门将状态稳健，微抑客λ）")
+        else:
+            notes.append(f"主扑救{sv_h_i}/客射门{sh_a_i if sh_a is not None else '--'}")
+
+    if sv_a is not None and int(sv_a) >= 3:
+        sv_a_i = int(sv_a)
+        sh_h_i = int(sh_h) if sh_h is not None else 0
+        sv_h_i = int(sv_h) if sv_h is not None else 0
+        if sh_h_i >= 7 and sv_a_i >= 4:
+            sup_on_home *= 0.97
+            notes.append(f"客扑救{sv_a_i}/主射门{sh_h_i}（主攻势频密但客门将状态在线，微抑主λ）")
+        elif sv_a_i >= 4 and (sv_a_i - sv_h_i) >= 2:
+            sup_on_home *= 0.98
+            notes.append(f"客扑救{sv_a_i}次占优（门将状态稳健，微抑主λ）")
+        else:
+            notes.append(f"客扑救{sv_a_i}/主射门{sh_h_i if sh_h is not None else '--'}")
+
+    def _def_work_score(side: str) -> int | None:
+        vals = [
+            espn_state.get(f"tackles_{side}"),
+            espn_state.get(f"interceptions_{side}"),
+            espn_state.get(f"clearances_{side}"),
+        ]
+        if all(v is None for v in vals):
+            return None
+        tkl = int(espn_state.get(f"tackles_{side}") or 0)
+        itc = int(espn_state.get(f"interceptions_{side}") or 0)
+        clr = int(espn_state.get(f"clearances_{side}") or 0)
+        return tkl + itc + clr
+
+    dw_h = _def_work_score("home")
+    dw_a = _def_work_score("away")
+
+    if dw_h is not None and dw_a is not None and (dw_h + dw_a) >= 8:
+        diff_d = (dw_h - dw_a) / max(8, dw_h + dw_a)
+        sup_on_away *= max(0.96, min(1.04, 1.0 - 0.06 * diff_d))
+        sup_on_home *= max(0.96, min(1.04, 1.0 + 0.06 * diff_d))
+        notes.append(f"断/截/围主{dw_h}/客{dw_a}")
+
+    fh, fa = espn_state.get("fouls_home"), espn_state.get("fouls_away")
+    if fh is not None and fa is not None:
+        if int(fh) >= 10 and (int(fh) - int(fa)) >= 4:
+            sup_on_home *= 1.03
+            notes.append(f"主队犯规偏高({int(fh)}次)")
+        if int(fa) >= 10 and (int(fa) - int(fh)) >= 4:
+            sup_on_away *= 1.03
+            notes.append(f"客队犯规偏高({int(fa)}次)")
+
+    def_h = round(max(0.94, min(1.06, sup_on_home)), 4)
+    def_a = round(max(0.94, min(1.06, sup_on_away)), 4)
+
+    note_str = "；".join(notes) if notes else "攻防细项中性或暂缺(1.00)"
+    return atk_h, atk_a, def_h, def_a, note_str
+
+
+def compute_bench_fatigue_mods(
+    minute: int,
+    curr_h: int,
+    curr_a: int,
+    espn_state: dict,
+    home_bench_boost: float,
+    away_bench_boost: float,
+) -> tuple[float, float, str]:
+    """体能衰减与替补席生力军修正（限制在 0.94 ~ 1.15 之间）"""
+    if minute < 55:
+        return 1.0, 1.0, "上半场/中段体能均衡(1.00)"
+
+    subs_h = int(espn_state.get("subs_home") or 0)
+    subs_a = int(espn_state.get("subs_away") or 0)
+
+    def side_factor(subs_used: int, bench_pot: float, goal_diff: int) -> float:
+        if subs_used <= 0:
+            return 0.96 if minute >= 65 else 0.99
+        active_ratio = min(1.0, 0.55 + 0.22 * (subs_used - 1))
+        boost = 1.0 + (bench_pot - 1.0) * active_ratio
+        if goal_diff < 0:
+            boost += 0.03
+        elif goal_diff == 0:
+            boost += 0.015
+        return max(0.94, min(1.15, boost))
+
+    fh = round(side_factor(subs_h, home_bench_boost, curr_h - curr_a), 4)
+    fa = round(side_factor(subs_a, away_bench_boost, curr_a - curr_h), 4)
+    note = (
+        f"主已换{subs_h}人(板凳潜力{home_bench_boost:.2f}→倍率{fh:.2f})，"
+        f"客已换{subs_a}人(板凳潜力{away_bench_boost:.2f}→倍率{fa:.2f})"
+    )
+    return fh, fa, note
+
+
+def compute_inplay_dynamic_lambda_mods(
+    minute: int,
+    curr_h: int,
+    curr_a: int,
+    base_lam_h: float,
+    base_lam_a: float,
+) -> tuple[float, float, str]:
+    """赛中动态贝叶斯强度修正（限制在 0.85 ~ 1.25 阻尼区间）"""
+    elapsed_ratio = max(0.08, min(1.0, float(minute) / 95.0))
+    exp_so_far_h = base_lam_h * elapsed_ratio
+    exp_so_far_a = base_lam_a * elapsed_ratio
+
+    surplus_h = curr_h - exp_so_far_h
+    surplus_a = curr_a - exp_so_far_a
+
+    mom_h = 1.0
+    mom_a = 1.0
+    notes = []
+
+    if curr_h >= 2 and surplus_h > 0.4:
+        mom_h += min(0.16, 0.08 * surplus_h)
+        notes.append(f"主队超预期连进({curr_h}球)势头+{round((mom_h - 1.0) * 100)}%")
+    if curr_a >= 2 and surplus_a > 0.4:
+        mom_a += min(0.16, 0.08 * surplus_a)
+        notes.append(f"客队超预期连进({curr_a}球)势头+{round((mom_a - 1.0) * 100)}%")
+
+    strength_gap = base_lam_h - base_lam_a
+    if strength_gap >= 0.45 and curr_h < curr_a:
+        chase_boost = min(0.15, 0.08 + 0.05 * strength_gap)
+        mom_h += chase_boost
+        mom_a *= 0.93
+        notes.append(f"强队(主)落后反扑+{round(chase_boost * 100)}%，弱队(客)领先回收")
+    elif strength_gap <= -0.45 and curr_a < curr_h:
+        chase_boost = min(0.15, 0.08 + 0.05 * abs(strength_gap))
+        mom_a += chase_boost
+        mom_h *= 0.93
+        notes.append(f"强队(客)落后反扑+{round(chase_boost * 100)}%，弱队(主)领先回收")
+    elif base_lam_h >= 1.35 and base_lam_a >= 1.35 and minute < 82:
+        diff = curr_h - curr_a
+        if diff in (-1, -2):
+            b = 0.06 if diff == -1 else 0.10
+            mom_h += b
+            mom_a *= 0.96
+            notes.append(f"强强对话主队落后{abs(diff)}球反扑+{round(b * 100)}%")
+        elif diff in (1, 2):
+            b = 0.06 if diff == 1 else 0.10
+            mom_a += b
+            mom_h *= 0.96
+            notes.append(f"强强对话客队落后{diff}球反扑+{round(b * 100)}%")
+
+    dyn_h = round(max(0.85, min(1.25, mom_h)), 4)
+    dyn_a = round(max(0.85, min(1.25, mom_a)), 4)
+    note_str = "；".join(notes) if notes else "动态势头中性(1.00)"
+    return dyn_h, dyn_a, note_str
+
+
 def validate_lambda_quality(lam_h: float, lam_a: float, is_live: bool, ai_h: float, ai_a: float, tot_mod: float) -> dict:
-    """DFIS V1.0 第 4.5 节：λ 质量检查"""
     checks = []
     passed = True
 
@@ -360,6 +695,98 @@ def validate_lambda_quality(lam_h: float, lam_a: float, is_live: bool, ai_h: flo
     }
 
 
+def build_snapshot_narrative(
+    stage_label: str,
+    is_live: bool,
+    minute: int,
+    clock_label: str,
+    curr_h: int,
+    curr_a: int,
+    home_team: str,
+    away_team: str,
+    home_prior: dict,
+    away_prior: dict,
+    ai_home_mod: float,
+    ai_away_mod: float,
+    total_mod: float,
+    sot_mod_h: float,
+    sot_mod_a: float,
+    atk_mod_h: float,
+    atk_mod_a: float,
+    def_mod_h: float,
+    def_mod_a: float,
+    stat_def_note: str,
+    dyn_mod_h: float,
+    dyn_mod_a: float,
+    dyn_note: str,
+    bench_mod_h: float,
+    bench_mod_a: float,
+    bench_note: str,
+    espn_state: dict,
+    lam_h: float,
+    lam_a: float,
+    ai_summary: str,
+) -> tuple[str, str]:
+    recent_ev = espn_state.get("latest_event_text") or ""
+    event_list = espn_state.get("recent_events_list") or []
+    disp_time = clock_label or f"{minute}'"
+
+    if "中场结束总分析" in stage_label:
+        event_desc = f"上半场结束总结（{curr_h}-{curr_a}）" + (f" · 近况：{recent_ev}" if recent_ev else "")
+    elif "下半场开球更新" in stage_label:
+        event_desc = f"下半场开球衔接（{disp_time}，当前 {curr_h}-{curr_a}）"
+    elif is_live:
+        if "关键事件" in stage_label:
+            event_desc = recent_ev or (event_list[-1] if event_list else f"比分/事件变动 ({curr_h}-{curr_a}, {disp_time})")
+        elif "冲刺滚球" in stage_label:
+            event_desc = f"末段滚球推进至 {disp_time}（当前 {curr_h}-{curr_a}）" + (f" · 近况：{recent_ev}" if recent_ev else "")
+        else:
+            event_desc = f"常规时间节点 {disp_time}（当前 {curr_h}-{curr_a}）"
+    else:
+        event_desc = stage_label
+
+    parts = [
+        f"底盘：贝叶斯攻防（{home_team} 攻{float(home_prior['attack_mean']):.2f}/守{float(home_prior['defense_mean']):.2f}，{away_team} 攻{float(away_prior['attack_mean']):.2f}/守{float(away_prior['defense_mean']):.2f}）"
+        f"，赛前/首发修正主 {ai_home_mod:.2f} / 客 {ai_away_mod:.2f} / 节奏 {total_mod:.2f}。"
+    ]
+
+    if is_live or "中场结束总分析" in stage_label:
+        rem_min = max(2.5, 95.0 - float(minute))
+        parts.append(
+            f"赛况：{disp_time}，当前 {curr_h}-{curr_a}，剩余时间系数 {rem_min/95.0:.2f}；"
+            f"红牌主{espn_state.get('red_home', 0)}/客{espn_state.get('red_away', 0)}；"
+            f"动态强度主 {dyn_mod_h:.2f}/客 {dyn_mod_a:.2f}（{dyn_note}）。"
+        )
+        parts.append(f"体能与替补：{bench_note}。")
+
+        poss_h, poss_a = espn_state.get("poss_home"), espn_state.get("poss_away")
+        shots_h, shots_a = espn_state.get("shots_home"), espn_state.get("shots_away")
+        sot_h, sot_a = espn_state.get("sot_home"), espn_state.get("sot_away")
+        ch, ca = espn_state.get("corners_home"), espn_state.get("corners_away")
+        sv_h, sv_a = espn_state.get("saves_home"), espn_state.get("saves_away")
+        fh, fa = espn_state.get("fouls_home"), espn_state.get("fouls_away")
+
+        if sot_h is not None and sot_a is not None:
+            poss_txt = f"控球 {poss_h}%-{poss_a}%，" if (poss_h is not None and poss_a is not None) else ""
+            shots_txt = f"射门 {shots_h}-{shots_a}，" if (shots_h is not None and shots_a is not None) else ""
+            cor_txt = f"角球 {ch}-{ca}，" if (ch is not None and ca is not None) else ""
+            sv_txt = f"扑救 {sv_h}-{sv_a}，" if (sv_h is not None and sv_a is not None) else ""
+            fl_txt = f"犯规 {fh}-{fa}，" if (fh is not None and fa is not None) else ""
+            parts.append(
+                f"技术统计：{poss_txt}{shots_txt}{cor_txt}{sv_txt}{fl_txt}射正 {sot_h}-{sot_a}；"
+                f"射正倍率主 {sot_mod_h:.2f}/客 {sot_mod_a:.2f}，攻势倍率主 {atk_mod_h:.2f}/客 {atk_mod_a:.2f}，防压倍率主 {def_mod_h:.2f}/客 {def_mod_a:.2f}（{stat_def_note}）。"
+            )
+        else:
+            parts.append("技术统计：ESPN 滚球统计暂缺或未齐，射正与攻防细项倍率按 1.00 处理。")
+
+    parts.append(f"剩余/预期 λ：{home_team} {lam_h:.2f} vs {away_team} {lam_a:.2f}。")
+
+    if ai_summary:
+        parts.append(f"情报备注：{ai_summary}")
+
+    return event_desc, " ".join(parts)
+
+
 def compute_dfis_probabilities(
     home_prior: dict,
     away_prior: dict,
@@ -371,6 +798,13 @@ def compute_dfis_probabilities(
     curr_h: int,
     curr_a: int,
     espn_state: dict,
+    stage_label: str = "",
+    home_team: str = "主队",
+    away_team: str = "客队",
+    ai_summary: str = "",
+    home_bench_boost: float = 1.03,
+    away_bench_boost: float = 1.03,
+    clock_label: str = "",
 ) -> tuple[float, float, float, dict]:
     A_H = math.log(max(0.35, float(home_prior["attack_mean"])) / LEAGUE_AVG_GOALS)
     D_H = -math.log(max(0.35, float(home_prior["defense_mean"])) / LEAGUE_AVG_GOALS)
@@ -383,12 +817,22 @@ def compute_dfis_probabilities(
     base_lam_h = math.exp(ln_lam_h)
     base_lam_a = math.exp(ln_lam_a)
 
-    if not is_live:
+    sot_mod_h, sot_mod_a = 1.0, 1.0
+    atk_mod_h, atk_mod_a = 1.0, 1.0
+    def_mod_h, def_mod_a = 1.0, 1.0
+    stat_def_note = "赛前基准"
+    dyn_mod_h, dyn_mod_a, dyn_note = 1.0, 1.0, "赛前基准"
+    bench_mod_h, bench_mod_a, bench_note = 1.0, 1.0, "赛前基准"
+
+    is_halftime_summary = ("中场结束总分析" in stage_label)
+
+    if not is_live and not is_halftime_summary:
         lam_h = max(0.15, min(4.2, base_lam_h))
         lam_a = max(0.15, min(4.2, base_lam_a))
         base_h, base_a = 0, 0
     else:
-        rem_minutes = max(2.5, 95.0 - float(minute))
+        eff_min = 45 if is_halftime_summary else minute
+        rem_minutes = max(2.5, 95.0 - float(eff_min))
         time_ratio = rem_minutes / 95.0
 
         red_h = espn_state.get("red_home", 0)
@@ -397,7 +841,7 @@ def compute_dfis_probabilities(
         red_factor_a = (0.76 ** red_a) * (1.18 ** red_h)
 
         late_boost_h, late_boost_a = 1.0, 1.0
-        if minute >= 75:
+        if eff_min >= 75:
             if curr_h < curr_a:
                 late_boost_h = 1.15
             elif curr_a < curr_h:
@@ -406,20 +850,104 @@ def compute_dfis_probabilities(
                 late_boost_h = 1.06
                 late_boost_a = 1.06
 
-        lam_h = max(0.03, base_lam_h * time_ratio * red_factor_h * late_boost_h)
-        lam_a = max(0.03, base_lam_a * time_ratio * red_factor_a * late_boost_a)
+        sot_mod_h, sot_mod_a = compute_sot_dominance_mods(eff_min, espn_state)
+        atk_mod_h, atk_mod_a, def_mod_h, def_mod_a, stat_def_note = compute_stats_and_defense_mods(eff_min, espn_state)
+        dyn_mod_h, dyn_mod_a, dyn_note = compute_inplay_dynamic_lambda_mods(
+            minute=eff_min,
+            curr_h=curr_h,
+            curr_a=curr_a,
+            base_lam_h=base_lam_h,
+            base_lam_a=base_lam_a,
+        )
+        bench_mod_h, bench_mod_a, bench_note = compute_bench_fatigue_mods(
+            minute=eff_min,
+            curr_h=curr_h,
+            curr_a=curr_a,
+            espn_state=espn_state,
+            home_bench_boost=home_bench_boost,
+            away_bench_boost=away_bench_boost,
+        )
+
+        lam_h = max(
+            0.03,
+            base_lam_h * time_ratio * red_factor_h * late_boost_h * sot_mod_h * atk_mod_h * def_mod_h * dyn_mod_h * bench_mod_h,
+        )
+        lam_a = max(
+            0.03,
+            base_lam_a * time_ratio * red_factor_a * late_boost_a * sot_mod_a * atk_mod_a * def_mod_a * dyn_mod_a * bench_mod_a,
+        )
         base_h, base_a = curr_h, curr_a
 
-    qa_meta = validate_lambda_quality(lam_h, lam_a, is_live, ai_home_mod, ai_away_mod, total_mod)
+    qa_meta = validate_lambda_quality(lam_h, lam_a, is_live or is_halftime_summary, ai_home_mod, ai_away_mod, total_mod)
+    event_desc, rationale_desc = build_snapshot_narrative(
+        stage_label=stage_label,
+        is_live=is_live,
+        minute=minute,
+        clock_label=clock_label,
+        curr_h=curr_h,
+        curr_a=curr_a,
+        home_team=home_team,
+        away_team=away_team,
+        home_prior=home_prior,
+        away_prior=away_prior,
+        ai_home_mod=ai_home_mod,
+        ai_away_mod=ai_away_mod,
+        total_mod=total_mod,
+        sot_mod_h=sot_mod_h,
+        sot_mod_a=sot_mod_a,
+        atk_mod_h=atk_mod_h,
+        atk_mod_a=atk_mod_a,
+        def_mod_h=def_mod_h,
+        def_mod_a=def_mod_a,
+        stat_def_note=stat_def_note,
+        dyn_mod_h=dyn_mod_h,
+        dyn_mod_a=dyn_mod_a,
+        dyn_note=dyn_note,
+        bench_mod_h=bench_mod_h,
+        bench_mod_a=bench_mod_a,
+        bench_note=bench_note,
+        espn_state=espn_state,
+        lam_h=lam_h,
+        lam_a=lam_a,
+        ai_summary=ai_summary,
+    )
+    qa_meta["event_desc"] = event_desc
+    qa_meta["rationale_desc"] = rationale_desc
+    qa_meta["clock_label"] = clock_label or (f"{minute}'" if minute > 0 else "赛前")
+    qa_meta["home_bench_boost"] = home_bench_boost
+    qa_meta["away_bench_boost"] = away_bench_boost
 
-    # 0:0 到 7:7 矩阵计算，归一化确保概率总和为 1
+    if is_live or is_halftime_summary:
+        qa_meta["dyn_mod_h"] = dyn_mod_h
+        qa_meta["dyn_mod_a"] = dyn_mod_a
+        qa_meta["bench_mod_h"] = bench_mod_h
+        qa_meta["bench_mod_a"] = bench_mod_a
+        qa_meta["sot_mod_h"] = sot_mod_h
+        qa_meta["sot_mod_a"] = sot_mod_a
+        qa_meta["atk_mod_h"] = atk_mod_h
+        qa_meta["atk_mod_a"] = atk_mod_a
+        qa_meta["def_mod_h"] = def_mod_h
+        qa_meta["def_mod_a"] = def_mod_a
+        qa_meta["poss_h"] = espn_state.get("poss_home")
+        qa_meta["poss_a"] = espn_state.get("poss_away")
+        qa_meta["shots_h"] = espn_state.get("shots_home")
+        qa_meta["shots_a"] = espn_state.get("shots_away")
+        qa_meta["sot_h"] = espn_state.get("sot_home")
+        qa_meta["sot_a"] = espn_state.get("sot_away")
+        qa_meta["corners_h"] = espn_state.get("corners_home")
+        qa_meta["corners_a"] = espn_state.get("corners_away")
+        qa_meta["saves_h"] = espn_state.get("saves_home")
+        qa_meta["saves_a"] = espn_state.get("saves_away")
+        qa_meta["fouls_h"] = espn_state.get("fouls_home")
+        qa_meta["fouls_a"] = espn_state.get("fouls_away")
+
     raw_matrix = {}
     total_mass = 0.0
     for dx in range(8):
         px = poisson_pmf(dx, lam_h)
         for dy in range(8):
             py = poisson_pmf(dy, lam_a)
-            tau = dixon_coles_tau(dx, dy, lam_h, lam_a) if not is_live else 1.0
+            tau = dixon_coles_tau(dx, dy, lam_h, lam_a) if (not is_live and not is_halftime_summary) else 1.0
             p = px * py * tau
             raw_matrix[(base_h + dx, base_a + dy)] = p
             total_mass += p
@@ -435,7 +963,7 @@ def compute_dfis_probabilities(
         else:
             prob_a += norm_p
         if fh <= 5 and fa <= 5:
-            score_probs[f"{fh}-{fa}"] = round(norm_p, 4)
+            score_probs[f"{fh}-{fa}"] = round(norm_p, 6)
 
     top_scores = dict(sorted(score_probs.items(), key=lambda x: x[1], reverse=True)[:12])
     top_scores["_dfis_meta"] = qa_meta
@@ -443,18 +971,114 @@ def compute_dfis_probabilities(
 
 
 # =========================================================================
-# 6. ESPN 实时事件与官方 11 人首发名单提取
+# 6. ESPN 时钟/补时解析、关键事件、官方首发与 boxscore 统计提取
 # =========================================================================
-def parse_match_minute(display_clock: str, period: int) -> int:
-    if not display_clock:
-        return 0
-    nums = [int(x) for x in re.findall(r"\d+", display_clock)]
+def parse_match_clock(display_clock: str, period: int, status: str = "IN_PLAY") -> tuple[int, str]:
+    raw = str(display_clock or "").strip()
+    if status == "PAUSED":
+        return 45, "中场休息"
+
+    nums = [int(x) for x in re.findall(r"\d+", raw)]
     if not nums:
-        return 45 if period == 2 else 0
-    return nums[0] + (nums[1] if len(nums) > 1 else 0)
+        if period == 2:
+            return 45, "45'"
+        return 0, raw or "0'"
+
+    base_m = nums[0]
+    add_m = nums[1] if len(nums) > 1 else 0
+    total_m = base_m + add_m
+
+    if period == 1 and (add_m > 0 or base_m > 45):
+        stoppage = add_m if add_m > 0 else (base_m - 45)
+        calc_min = 45 + max(1, stoppage)
+        return calc_min, f"45+{max(1, stoppage)}' (上半场补时)"
+
+    if period in (2, 0) and (add_m > 0 or (90 < base_m <= 105)):
+        stoppage = add_m if add_m > 0 else (base_m - 90)
+        calc_min = 90 + max(1, stoppage)
+        return calc_min, f"90+{max(1, stoppage)}' (下半场补时)"
+
+    label = raw if raw.endswith("'") else f"{total_m}'"
+    return total_m, label
 
 
-def fetch_espn_event_summary(league_slug: str, event_id: str, minutes_to_kickoff: float = 0.0) -> dict:
+def _parse_stat_float(val_str) -> float | None:
+    if val_str is None:
+        return None
+    s = str(val_str).replace("%", "").strip()
+    if not s or s == "-":
+        return None
+    m = re.search(r"-?\d+(?:\.\d+)?", s)
+    return float(m.group(0)) if m else None
+
+
+def _extract_boxscore_stats(data: dict, home_id: str, away_id: str) -> dict:
+    out = {
+        "poss_home": None,
+        "poss_away": None,
+        "shots_home": None,
+        "shots_away": None,
+        "sot_home": None,
+        "sot_away": None,
+        "corners_home": None,
+        "corners_away": None,
+        "fouls_home": None,
+        "fouls_away": None,
+        "saves_home": None,
+        "saves_away": None,
+        "tackles_home": None,
+        "tackles_away": None,
+        "interceptions_home": None,
+        "interceptions_away": None,
+        "clearances_home": None,
+        "clearances_away": None,
+    }
+    box_teams = data.get("boxscore", {}).get("teams", [])
+    for idx, bt in enumerate(box_teams):
+        ha = bt.get("homeAway", "")
+        tid = str(bt.get("team", {}).get("id", ""))
+        if ha == "home" or (home_id and tid == home_id) or (not ha and not tid and idx == 0):
+            side = "home"
+        elif ha == "away" or (away_id and tid == away_id) or (not ha and not tid and idx == 1):
+            side = "away"
+        else:
+            continue
+
+        for st in bt.get("statistics", []):
+            key_blob = " ".join([
+                str(st.get("name") or ""),
+                str(st.get("abbreviation") or ""),
+                str(st.get("label") or ""),
+            ]).lower()
+            raw_val = st.get("displayValue") if st.get("displayValue") is not None else st.get("value")
+            num = _parse_stat_float(raw_val)
+            if num is None:
+                continue
+
+            if "possession" in key_blob or key_blob.strip() == "poss":
+                out[f"poss_{side}"] = round(num, 1)
+            elif "on target" in key_blob or "shots on goal" in key_blob or key_blob.strip() in ("sog", "sot"):
+                out[f"sot_{side}"] = int(round(num))
+            elif "total shots" in key_blob or "shots" in key_blob or key_blob.strip() == "sh":
+                if out[f"shots_{side}"] is None:
+                    out[f"shots_{side}"] = int(round(num))
+            elif "corner" in key_blob or key_blob.strip() in ("ck", "cor"):
+                out[f"corners_{side}"] = int(round(num))
+            elif "foul" in key_blob or key_blob.strip() == "fc":
+                out[f"fouls_{side}"] = int(round(num))
+            elif "save" in key_blob or key_blob.strip() == "sv":
+                out[f"saves_{side}"] = int(round(num))
+            elif "tackle" in key_blob or key_blob.strip() == "tkl":
+                out[f"tackles_{side}"] = int(round(num))
+            elif "intercept" in key_blob or key_blob.strip() == "int":
+                out[f"interceptions_{side}"] = int(round(num))
+            elif "clear" in key_blob or key_blob.strip() == "clr":
+                out[f"clearances_{side}"] = int(round(num))
+
+    return out
+
+
+def fetch_espn_event_summary(league_slug: str, event_id: str, minutes_to_kickoff: float = 0.0, home_team: str = "主队", away_team: str = "客队") -> dict:
     try:
         data = espn_get(f"/apis/site/v2/sports/soccer/{league_slug}/summary?event={event_id}", timeout=8)
 
@@ -502,18 +1126,56 @@ def fetch_espn_event_summary(league_slug: str, event_id: str, minutes_to_kickoff
         lineup_ready = len(home_starters) >= 11 and len(away_starters) >= 11
 
         key_events = []
+        recent_events_list = []
         red_h, red_a = 0, 0
+        subs_h, subs_a = 0, 0
+
         for ev in data.get("keyEvents", []):
-            ev_type = (ev.get("type", {}).get("text") or "").lower()
+            ev_type_raw = ev.get("type", {}).get("text") or ""
+            ev_type = ev_type_raw.lower()
             tid = str(ev.get("team", {}).get("id", ""))
+            side_label = home_team if tid == home_id else (away_team if tid == away_id else "")
+            clk = str(ev.get("clock", {}).get("displayValue") or "").strip()
+            ev_text = str(ev.get("text") or ev.get("shortText") or "").strip()
+
+            player_name = ""
+            parts_list = ev.get("participants") or []
+            if parts_list and isinstance(parts_list, list):
+                ath = parts_list[0].get("athlete") or {}
+                player_name = str(ath.get("shortName") or ath.get("displayName") or "").strip()
+
             if "red card" in ev_type:
                 if tid == home_id:
                     red_h += 1
                 elif tid == away_id:
                     red_a += 1
+
+            if "substitution" in ev_type:
+                if tid == home_id:
+                    subs_h += 1
+                elif tid == away_id:
+                    subs_a += 1
+
             if any(k in ev_type for k in ["goal", "red card", "yellow card", "substitution"]):
-                ev_id = str(ev.get("id") or f"{ev_type}_{ev.get('clock', {}).get('displayValue', '')}")
+                ev_id = str(ev.get("id") or f"{ev_type}_{clk}_{player_name}")
                 key_events.append(ev_id)
+
+                if "goal" in ev_type and "own" not in ev_type:
+                    kind_cn = "进球"
+                elif "own" in ev_type and "goal" in ev_type:
+                    kind_cn = "乌龙球"
+                elif "red card" in ev_type:
+                    kind_cn = "红牌"
+                elif "yellow card" in ev_type:
+                    kind_cn = "黄牌"
+                else:
+                    kind_cn = "换人"
+
+                who_part = f"{side_label} {player_name}".strip() if (side_label or player_name) else ev_text[:28]
+                time_part = f" {clk}" if clk else ""
+                recent_events_list.append(f"{kind_cn}：{who_part}{time_part}".strip())
+
+        box_stats = _extract_boxscore_stats(data, home_id, away_id)
 
         return {
             "lineup_ready": lineup_ready,
@@ -523,7 +1185,12 @@ def fetch_espn_event_summary(league_slug: str, event_id: str, minutes_to_kickoff
             "away_subs": away_subs,
             "red_home": red_h,
             "red_away": red_a,
+            "subs_home": subs_h,
+            "subs_away": subs_a,
             "events_sig": ",".join(sorted(key_events)),
+            "recent_events_list": recent_events_list[-4:],
+            "latest_event_text": recent_events_list[-1] if recent_events_list else "",
+            **box_stats,
         }
     except Exception:
         return {
@@ -534,20 +1201,79 @@ def fetch_espn_event_summary(league_slug: str, event_id: str, minutes_to_kickoff
             "away_subs": [],
             "red_home": 0,
             "red_away": 0,
+            "subs_home": 0,
+            "subs_away": 0,
             "events_sig": "",
+            "recent_events_list": [],
+            "latest_event_text": "",
+            "poss_home": None,
+            "poss_away": None,
+            "shots_home": None,
+            "shots_away": None,
+            "sot_home": None,
+            "sot_away": None,
+            "corners_home": None,
+            "corners_away": None,
+            "fouls_home": None,
+            "fouls_away": None,
+            "saves_home": None,
+            "saves_away": None,
+            "tackles_home": None,
+            "tackles_away": None,
+            "interceptions_home": None,
+            "interceptions_away": None,
+            "clearances_home": None,
+            "clearances_away": None,
         }
 
 
-def check_five_tier_trigger(match_row: dict, status: str, minute: int, score_sig: str, espn_state: dict) -> tuple[bool, str, dict]:
+def get_latest_bench_boosts(match_id: str) -> tuple[float, float]:
+    try:
+        res = (
+            supabase.table("prediction_snapshots")
+            .select("top_scores")
+            .eq("match_id", match_id)
+            .order("created_at", desc=True)
+            .limit(1)
+            .execute()
+        )
+        if res.data:
+            meta = (res.data[0].get("top_scores") or {}).get("_dfis_meta") or {}
+            hb = float(meta.get("home_bench_boost") or 1.03)
+            ab = float(meta.get("away_bench_boost") or 1.03)
+            return hb, ab
+    except Exception:
+        pass
+    return 1.03, 1.03
+
+
+def check_five_tier_trigger(
+    match_row: dict,
+    status: str,
+    minute: int,
+    clock_label: str,
+    score_sig: str,
+    espn_state: dict,
+) -> tuple[bool, str, dict]:
     now = datetime.now(timezone.utc)
     updates = {}
 
     if status == "FINISHED":
         return False, "", updates
 
-    if status in ("IN_PLAY", "PAUSED", "LIVE"):
+    prev_status = match_row.get("status") or ""
+    prev_hash = match_row.get("last_event_hash") or ""
+
+    if status == "PAUSED":
+        if prev_status != "PAUSED" and "HT_SUMMARY" not in prev_hash:
+            curr_hash = f"{score_sig}|{espn_state.get('events_sig', '')}|HT_SUMMARY"
+            updates["last_event_hash"] = curr_hash
+            updates["last_pred_at"] = now.isoformat()
+            return True, "中场结束总分析", updates
+        return False, "", updates
+
+    if status in ("IN_PLAY", "LIVE"):
         curr_hash = f"{score_sig}|{espn_state.get('events_sig', '')}"
-        prev_hash = match_row.get("last_event_hash") or ""
         prev_bucket = match_row.get("last_minute_bucket")
         if prev_bucket is None:
             prev_bucket = -1
@@ -558,12 +1284,21 @@ def check_five_tier_trigger(match_row: dict, status: str, minute: int, score_sig
             updates["last_event_hash"] = curr_hash
             updates["last_minute_bucket"] = max(prev_bucket, curr_bucket)
             updates["last_pred_at"] = now.isoformat()
-            return True, f"关键事件 ({minute}')", updates
+            return True, f"关键事件 ({clock_label or str(minute) + chr(39)})", updates
+
+        second_half_restart = (
+            (prev_status == "PAUSED" and minute >= 45)
+            or (45 <= minute <= 52 and prev_bucket < 3)
+        )
+        if second_half_restart:
+            updates["last_minute_bucket"] = max(prev_bucket, 3)
+            updates["last_pred_at"] = now.isoformat()
+            return True, f"下半场开球更新 ({clock_label or str(minute) + chr(39)})", updates
 
         if curr_bucket > prev_bucket:
             updates["last_minute_bucket"] = curr_bucket
             updates["last_pred_at"] = now.isoformat()
-            label = f"冲刺滚球 ({minute}')" if minute >= 75 else f"{(minute // 15) * 15}分钟节点"
+            label = f"冲刺滚球 ({clock_label or str(minute) + chr(39)})" if minute >= 75 else f"{(minute // 15) * 15}分钟节点"
             return True, label, updates
 
         return False, "", updates
@@ -595,7 +1330,13 @@ def check_five_tier_trigger(match_row: dict, status: str, minute: int, score_sig
 # =========================================================================
 @app.get("/")
 def health_check():
-    return {"service": "DFIS BayesPoisson Engine v1.0", "status": "running", "aliases_loaded": len(TEAM_ALIASES)}
+    return {
+        "service": "DFIS BayesPoisson Engine v1.0",
+        "status": "running",
+        "gemini_model": GEMINI_MODEL,
+        "google_search_enabled": ENABLE_GOOGLE_SEARCH,
+        "aliases_loaded": len(TEAM_ALIASES),
+    }
 
 
 @app.get("/tick")
@@ -609,6 +1350,7 @@ def run_tick():
     triggered_events = []
     errors = []
     gemini_calls_this_tick = 0
+    max_gemini_calls = 6 if ENABLE_GOOGLE_SEARCH else 10
 
     db_res = supabase.table("matches_history").select("*").order("match_date", desc=True).limit(250).execute()
     db_matches = {row["match_id"]: row for row in (db_res.data or [])}
@@ -650,10 +1392,20 @@ def run_tick():
 
             status_obj = comp.get("status", {})
             state_type = status_obj.get("type", {}).get("state", "pre")
-            status = "IN_PLAY" if state_type == "in" else ("FINISHED" if state_type == "post" else "SCHEDULED")
+            detail_txt = str(status_obj.get("type", {}).get("detail") or "").lower()
+            is_halftime_flag = bool(status_obj.get("type", {}).get("completed") is False and ("halftime" in detail_txt or "half-time" in detail_txt))
 
-            minute = parse_match_minute(status_obj.get("displayClock", ""), int(status_obj.get("period", 1)))
+            if state_type == "in":
+                status = "PAUSED" if is_halftime_flag else "IN_PLAY"
+            elif state_type == "post":
+                status = "FINISHED"
+            else:
+                status = "SCHEDULED"
+
+            period = int(status_obj.get("period", 1) or 1)
+            minute, clock_label = parse_match_clock(status_obj.get("displayClock", ""), period, status)
             existing_row = db_matches.get(match_id)
+            cached_hb, cached_ab = 1.03, 1.03
 
             if not existing_row and status == "FINISHED":
                 existing_row = {
@@ -678,15 +1430,17 @@ def run_tick():
                 supabase.table("matches_history").upsert(existing_row).execute()
 
             need_ai_enrich = (status != "FINISHED") and (not existing_row or not existing_row.get("ai_summary"))
-            if need_ai_enrich and gemini_calls_this_tick < 10:
+            if need_ai_enrich and gemini_calls_this_tick < max_gemini_calls:
                 home_prior_tmp = get_or_init_team_prior(home_team, league_name)
                 venue_city = comp.get("venue", {}).get("address", {}).get("city", "")
                 weather_mod, weather_tag = fetch_match_weather(home_prior_tmp, venue_city, match_dt)
 
-                ai_h, ai_a, ai_tot, ai_sum = analyze_prematch_with_gemini(
+                ai_res = analyze_prematch_with_gemini(
                     home_team, away_team, league_name, match_date_str, weather_tag
                 )
                 gemini_calls_this_tick += 1
+                ai_h, ai_a, ai_tot, ai_sum = ai_res["home_mod"], ai_res["away_mod"], ai_res["total_mod"], ai_res["summary"]
+                cached_hb, cached_ab = ai_res["home_bench_boost"], ai_res["away_bench_boost"]
                 combined_total_mod = round(weather_mod * ai_tot, 3)
 
                 if not existing_row:
@@ -696,8 +1450,8 @@ def run_tick():
                         "match_date": match_date_str,
                         "home_team": home_team,
                         "away_team": away_team,
-                        "home_score": home_score if status == "IN_PLAY" else None,
-                        "away_score": away_score if status == "IN_PLAY" else None,
+                        "home_score": home_score if status in ("IN_PLAY", "PAUSED") else None,
+                        "away_score": away_score if status in ("IN_PLAY", "PAUSED") else None,
                         "status": status,
                         "ai_home_mod": ai_h,
                         "ai_away_mod": ai_a,
@@ -738,18 +1492,22 @@ def run_tick():
                 continue
 
             minutes_to_kickoff = (match_dt - now).total_seconds() / 60.0
-            need_summary = (status == "IN_PLAY") or (-15 <= minutes_to_kickoff <= 105 and not existing_row.get("lineup_confirmed"))
-            espn_state = fetch_espn_event_summary(slug, event_id, minutes_to_kickoff) if need_summary else {}
+            need_summary = (status in ("IN_PLAY", "PAUSED")) or (-15 <= minutes_to_kickoff <= 105 and not existing_row.get("lineup_confirmed"))
+            espn_state = (
+                fetch_espn_event_summary(slug, event_id, minutes_to_kickoff, home_team, away_team)
+                if need_summary
+                else {}
+            )
 
             score_sig = f"{home_score}-{away_score}"
             should_run, stage_label, state_updates = check_five_tier_trigger(
-                existing_row, status, minute, score_sig, espn_state
+                existing_row, status, minute, clock_label, score_sig, espn_state
             )
 
             base_update = {
                 "status": status,
-                "home_score": home_score if status == "IN_PLAY" else None,
-                "away_score": away_score if status == "IN_PLAY" else None,
+                "home_score": home_score if status in ("IN_PLAY", "PAUSED") else None,
+                "away_score": away_score if status in ("IN_PLAY", "PAUSED") else None,
             }
 
             if not should_run:
@@ -759,11 +1517,14 @@ def run_tick():
 
             home_prior = get_or_init_team_prior(home_team, league_name)
             away_prior = get_or_init_team_prior(away_team, league_name)
+            hb, ab = get_latest_bench_boosts(match_id)
+            if cached_hb != 1.03 or cached_ab != 1.03:
+                hb, ab = cached_hb, cached_ab
 
-            if stage_label == "官方首发已出" and gemini_calls_this_tick < 12:
+            if stage_label == "官方首发已出" and gemini_calls_this_tick < max_gemini_calls + 2:
                 venue_city = comp.get("venue", {}).get("address", {}).get("city", "")
                 weather_mod, weather_tag = fetch_match_weather(home_prior, venue_city, match_dt)
-                ai_h, ai_a, ai_tot, ai_sum = analyze_lineup_with_gemini(
+                ai_res = analyze_lineup_with_gemini(
                     home_team=home_team,
                     away_team=away_team,
                     league=league_name,
@@ -774,6 +1535,8 @@ def run_tick():
                     weather_tag=weather_tag,
                 )
                 gemini_calls_this_tick += 1
+                ai_h, ai_a, ai_tot, ai_sum = ai_res["home_mod"], ai_res["away_mod"], ai_res["total_mod"], ai_res["summary"]
+                hb, ab = ai_res["home_bench_boost"], ai_res["away_bench_boost"]
                 combined_total_mod = round(weather_mod * ai_tot, 3)
 
                 existing_row["ai_home_mod"] = ai_h
@@ -786,13 +1549,15 @@ def run_tick():
                 base_update["total_goals_mod"] = combined_total_mod
                 base_update["ai_summary"] = ai_sum
 
-            elif stage_label == "赛前6小时更新" and gemini_calls_this_tick < 12:
+            elif stage_label == "赛前6小时更新" and gemini_calls_this_tick < max_gemini_calls + 2:
                 venue_city = comp.get("venue", {}).get("address", {}).get("city", "")
                 weather_mod, weather_tag = fetch_match_weather(home_prior, venue_city, match_dt)
-                ai_h, ai_a, ai_tot, ai_sum = analyze_prematch_with_gemini(
+                ai_res = analyze_prematch_with_gemini(
                     home_team, away_team, league_name, match_date_str, weather_tag
                 )
                 gemini_calls_this_tick += 1
+                ai_h, ai_a, ai_tot, ai_sum = ai_res["home_mod"], ai_res["away_mod"], ai_res["total_mod"], ai_res["summary"]
+                hb, ab = ai_res["home_bench_boost"], ai_res["away_bench_boost"]
                 combined_total_mod = round(weather_mod * ai_tot, 3)
 
                 existing_row["ai_home_mod"] = ai_h
@@ -805,6 +1570,7 @@ def run_tick():
                 base_update["total_goals_mod"] = combined_total_mod
                 base_update["ai_summary"] = ai_sum
 
+            cur_summary = str(existing_row.get("ai_summary") or "")
             prob_h, prob_d, prob_a, top_scores = compute_dfis_probabilities(
                 home_prior=home_prior,
                 away_prior=away_prior,
@@ -816,12 +1582,19 @@ def run_tick():
                 curr_h=home_score,
                 curr_a=away_score,
                 espn_state=espn_state,
+                stage_label=stage_label,
+                home_team=home_team,
+                away_team=away_team,
+                ai_summary=cur_summary,
+                home_bench_boost=hb,
+                away_bench_boost=ab,
+                clock_label=clock_label,
             )
 
             supabase.table("prediction_snapshots").insert({
                 "match_id": match_id,
                 "stage_label": stage_label,
-                "minute": minute if status == "IN_PLAY" else 0,
+                "minute": minute if status in ("IN_PLAY", "PAUSED") else 0,
                 "prob_home": prob_h,
                 "prob_draw": prob_d,
                 "prob_away": prob_a,
