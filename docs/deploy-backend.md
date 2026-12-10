@@ -28,7 +28,21 @@ The API-Football budget ledger is SQLite-backed. Attach a persistent volume moun
 
 ## Database setup
 
-Apply `supabase/migrations/0002_public_read_models.sql` in the Supabase SQL editor or through the Supabase migration workflow. The migration creates the DFIS-owned prediction and team-strength read models and allows public SELECT only. Writes remain backend-only through the service-role credential.
+The migrations in this repository assume the canonical `public.competitions`, `public.teams`, and `public.matches` tables already exist. They do not create or import the legacy/core schema.
+
+1. Confirm the canonical tables and the columns used by the backend are present in the existing Supabase project.
+2. Before applying migration `0001_require_match_competition.sql`, check for matches without a competition:
+
+   ```sql
+   select count(*) from public.matches where competition_id is null;
+   ```
+
+   Resolve any such rows explicitly before continuing. Migration 0001 deliberately fails when unresolved rows exist.
+3. Apply `0001_require_match_competition.sql`, then `0002_public_read_models.sql`, then `0003_competition_sources.sql`, in that order, using the Supabase SQL editor or the project's migration workflow.
+
+Migration 0002 creates the DFIS-owned prediction and team-strength read models and permits public SELECT only. Migration 0003 adds backend-managed provider competition mappings. Writes remain backend-only through the service-role credential.
+
+The prediction and strength tables are empty until a server-side model pipeline writes snapshots. The fixture API reads canonical rows that already exist; deployment does not import historical or upcoming fixtures by itself.
 
 ## Smoke checks
 

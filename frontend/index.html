@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#102f28">
+    <meta name="description" content="DFIS football fixtures, transparent forecasts and team strength — built from football data.">
+    <title>DFIS — Football Intelligence</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='18' fill='%23102f28'/%3E%3Cpath d='M18 45V19h14c9 0 15 5 15 13S41 45 32 45H18zm8-7h6c5 0 8-2 8-6s-3-6-8-6h-6v12z' fill='%23f2b34e'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="styles.css">
+    <script src="config.js" defer></script>
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to dashboard</a>
+    <header class="topbar">
+      <a class="brand" href="#top" aria-label="DFIS home">
+        <span class="brand-mark" aria-hidden="true">D</span>
+        <span class="brand-name">DFIS<span class="brand-period">.</span><small>FOOTBALL INTELLIGENCE</small></span>
+      </a>
+      <nav class="main-nav" aria-label="Main navigation">
+        <a class="nav-link is-current" href="#matches">Matchday</a>
+        <a class="nav-link" href="#coverage">Coverage</a>
+        <a class="nav-link" href="#method">Method</a>
+      </nav>
+      <div class="topbar-end">
+        <span class="connection-pill" id="connection-pill"><span class="status-dot"></span><span id="connection-label">Preview mode</span></span>
+        <a class="text-link topbar-setup" href="https://github.com/ayUnkkp/football-bayes-engine-Ai/blob/dfis-rebuild/docs/deploy-frontend.md" target="_blank" rel="noreferrer">Setup guide <span aria-hidden="true">↗</span></a>
+      </div>
+    </header>
+
+    <main id="main" class="page-shell">
+      <section id="top" class="hero" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <div class="eyebrow"><span class="eyebrow-line"></span> DYNAMIC FOOTBALL INTELLIGENCE SYSTEM</div>
+          <h1 id="hero-title">See the game<br><em>before it unfolds.</em></h1>
+          <p>Fixtures, team strength and match probabilities — grounded in football data, open about what is known.</p>
+          <div class="hero-actions">
+            <a class="button button-gold" href="#matches">Explore matchday <span aria-hidden="true">↓</span></a>
+            <span class="quiet-note"><span class="tiny-check" aria-hidden="true">✓</span> Public data · No account needed</span>
+          </div>
+        </div>
+        <div class="hero-art" aria-hidden="true">
+          <div class="orbit orbit-outer"></div><div class="orbit orbit-inner"></div>
+          <div class="orbit-label orbit-label-top">MATCH<br>INTELLIGENCE</div>
+          <div class="orbit-label orbit-label-bottom">DATA IN<br>CONTEXT</div>
+          <div class="ball"><span class="ball-seam"></span><span class="ball-pentagon">⬟</span></div>
+          <div class="hero-coordinate">45° 26′ 00.1″ N<br>12° 19′ 59.9″ E</div>
+          <span class="hero-star star-one">✳</span><span class="hero-star star-two">·</span>
+        </div>
+        <div class="hero-index"><span>01</span> / THE PUBLIC DASHBOARD</div>
+      </section>
+
+      <section class="overview" aria-label="Dashboard overview">
+        <article class="overview-card overview-card-primary">
+          <div class="card-label">FIXTURES IN RESPONSE <span class="info-dot" title="Up to 200 fixtures from the selected date window.">i</span></div>
+          <div class="metric-row"><strong id="metric-fixtures">—</strong><span class="metric-caption" id="metric-fixtures-caption">Waiting for data</span></div>
+          <div class="metric-foot"><span class="metric-glyph">◷</span><span id="metric-window">Past 14 days · Next 120 days</span></div>
+        </article>
+        <article class="overview-card">
+          <div class="card-label">COMPETITIONS REPRESENTED</div>
+          <div class="metric-row"><strong id="metric-comps">—<small>/ 6</small></strong><span class="metric-caption">of the priority set</span></div>
+          <div class="metric-foot"><span class="metric-glyph">◎</span><span>Five leagues + Champions League</span></div>
+        </article>
+        <article class="overview-card">
+          <div class="card-label">LATEST KICK-OFF IN VIEW</div>
+          <div class="metric-row"><strong id="metric-latest">—</strong><span class="metric-caption" id="metric-latest-caption">No fixture dates yet</span></div>
+          <div class="metric-foot"><span class="metric-glyph">⌁</span><span>Local time · from the fixture feed</span></div>
+        </article>
+        <article class="overview-card overview-card-model">
+          <div class="card-label">FORECAST MODEL</div>
+          <div class="model-name">Poisson <span>+</span> Bayesian</div>
+          <div class="model-state"><span class="state-ring"></span><span id="model-state-label">Forecasts not published</span></div>
+          <div class="metric-foot"><span class="metric-glyph">⌘</span><span>Model-only · odds independent</span></div>
+        </article>
+      </section>
+
+      <div id="notice" class="notice notice-info" role="status" aria-live="polite">
+        <span class="notice-icon" aria-hidden="true">i</span>
+        <div><strong id="notice-title">Preview mode</strong><span id="notice-copy">Connect a public DFIS API URL to load fixtures and coverage.</span></div>
+        <button id="refresh-button" class="icon-button" type="button" aria-label="Refresh dashboard" title="Refresh dashboard">↻</button>
+      </div>
+
+      <div class="dashboard-grid">
+        <section id="matches" class="panel match-panel" aria-labelledby="matches-title">
+          <div class="section-heading">
+            <div>
+              <div class="eyebrow eyebrow-dark"><span class="eyebrow-line"></span> THE MATCHDAY</div>
+              <h2 id="matches-title">Fixtures <span class="heading-count" id="fixture-count">0</span></h2>
+              <p class="section-subtitle">A clear view of what is coming up, across the competitions DFIS follows.</p>
+            </div>
+            <button id="refresh-inline" class="refresh-inline" type="button"><span aria-hidden="true">↻</span> Refresh</button>
+          </div>
+          <div class="filters" id="filters" aria-label="Filter fixtures by competition">
+            <button class="filter-chip is-active" data-filter="all" type="button" aria-pressed="true">All competitions</button>
+            <button class="filter-chip" data-filter="premier-league" type="button" aria-pressed="false">Premier League</button>
+            <button class="filter-chip" data-filter="la-liga" type="button" aria-pressed="false">La Liga</button>
+            <button class="filter-chip" data-filter="serie-a" type="button" aria-pressed="false">Serie A</button>
+            <button class="filter-chip" data-filter="bundesliga" type="button" aria-pressed="false">Bundesliga</button>
+            <button class="filter-chip" data-filter="ligue-1" type="button" aria-pressed="false">Ligue 1</button>
+            <button class="filter-chip" data-filter="champions-league" type="button" aria-pressed="false">Champions League</button>
+          </div>
+          <div class="fixture-list" id="fixture-list" aria-live="polite"></div>
+          <div id="empty-state" class="empty-state" hidden>
+            <div class="empty-illustration" aria-hidden="true"><div class="empty-pitch"><span></span></div><i class="empty-spark">✳</i></div>
+            <div class="empty-copy">
+              <div class="eyebrow eyebrow-dark"><span class="eyebrow-line"></span> A CLEAN SHEET, FOR NOW</div>
+              <h3 id="empty-title">Your matchday starts here.</h3>
+              <p id="empty-copy">Fixtures will appear as soon as the DFIS backend is connected. The preview below is a layout guide only; it contains no match or prediction data.</p>
+              <div class="empty-preview" aria-label="Illustrative fixture card">
+                <div class="preview-date"><b>—</b><span>DATE</span></div>
+                <div class="preview-match"><span>HOME CLUB</span><span class="versus">v</span><span>AWAY CLUB</span></div>
+                <span class="preview-tag">LAYOUT PREVIEW</span>
+              </div>
+              <a class="text-link" href="https://github.com/ayUnkkp/football-bayes-engine-Ai/blob/dfis-rebuild/docs/deploy-frontend.md" target="_blank" rel="noreferrer">Read the setup guide <span aria-hidden="true">↗</span></a>
+            </div>
+          </div>
+          <div id="list-note" class="list-note" hidden>Showing up to 200 fixtures returned by the public API for this date window.</div>
+        </section>
+
+        <aside class="side-column">
+          <section id="coverage" class="panel coverage-panel" aria-labelledby="coverage-title">
+            <div class="panel-heading-row">
+              <div><div class="eyebrow eyebrow-dark"><span class="eyebrow-line"></span> DATA LANDSCAPE</div><h2 id="coverage-title">Coverage</h2></div>
+              <span class="coverage-period">6 COMPETITIONS</span>
+            </div>
+            <p class="section-subtitle coverage-subtitle">Fixtures returned in this view, grouped by the DFIS priority set.</p>
+            <div class="coverage-list" id="coverage-list"></div>
+            <div class="coverage-legend"><span class="legend-dot legend-active"></span> Has fixtures in range <span class="legend-dot legend-pending"></span> None returned</div>
+            <div class="freshness-card">
+              <div class="freshness-icon" aria-hidden="true">◴</div>
+              <div class="freshness-content"><strong>Data freshness</strong><span id="dataset-freshness">Not reported by the API</span></div>
+              <div class="freshness-time"><span>API checked</span><b id="last-checked">Not yet</b></div>
+            </div>
+            <p class="coverage-footnote">Coverage reflects this response only (maximum 200 fixtures). The API does not yet expose an ingestion timestamp.</p>
+          </section>
+
+          <section id="match-detail" class="panel detail-panel" aria-labelledby="detail-title">
+            <div class="eyebrow eyebrow-dark"><span class="eyebrow-line"></span> MATCH INTELLIGENCE</div>
+            <div id="detail-placeholder" class="detail-placeholder">
+              <div class="detail-orbit" aria-hidden="true"><span>✳</span></div>
+              <h2 id="detail-title">One match.<br><em>Many signals.</em></h2>
+              <p>Select any fixture to see its published forecast and both teams’ latest strength ratings.</p>
+              <div class="detail-rule"></div>
+              <div class="detail-meta"><span>01</span> PREDICTION SNAPSHOT</div>
+              <div class="detail-meta"><span>02</span> TEAM STRENGTH</div>
+              <div class="detail-meta"><span>03</span> SCORE PROBABILITIES</div>
+            </div>
+            <div id="detail-content" hidden></div>
+          </section>
+
+          <section id="method" class="method-card" aria-labelledby="method-title">
+            <div class="method-top"><span class="method-icon" aria-hidden="true">∿</span><span class="method-kicker">HOW DFIS THINKS</span></div>
+            <h2 id="method-title">Football first.<br>Probability always.</h2>
+            <p>Strength ratings begin with results. Forecasts are published only when the backend has a stored prediction — never guessed in your browser.</p>
+            <a class="method-link" href="https://github.com/ayUnkkp/football-bayes-engine-Ai/blob/dfis-rebuild/docs/prediction-design.md" target="_blank" rel="noreferrer">Explore the methodology <span aria-hidden="true">↗</span></a>
+            <div class="method-lines" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
+          </section>
+        </aside>
+      </div>
+
+      <footer class="page-footer">
+        <a class="footer-brand" href="#top">DFIS<span>.</span></a>
+        <span>Dynamic Football Intelligence System</span>
+        <span class="footer-right">A public window into the game <span aria-hidden="true">⚽</span></span>
+      </footer>
+    </main>
+  </body>
+</html>

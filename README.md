@@ -170,7 +170,7 @@ DFIS is designed as a public read-only website: visitors do not register, log in
 
 The API-Football key is a **backend-only secret**. For local development, a developer may place it in an untracked `.env` file. In production, configure `API_FOOTBALL_KEY` in the backend host's secret environment variables. Never put it in GitHub Pages build variables, frontend JavaScript, public responses, or committed files.
 
-The current GitHub Pages site is a static frontend; FastAPI must be deployed separately as the central backend. See [the public backend design](docs/public-backend-access.md) for the secret boundary, shared quota behavior, and CORS configuration.
+The GitHub Pages frontend in `frontend/` is static; FastAPI must be deployed separately as the central backend. See [frontend deployment](docs/deploy-frontend.md) for Pages setup, [backend deployment](docs/deploy-backend.md), and [the public backend design](docs/public-backend-access.md) for the secret boundary, shared quota behavior, and CORS configuration.
 
 ### Local backend configuration
 
@@ -223,7 +223,9 @@ The FastAPI service exposes anonymous read-only endpoints. Browsers never receiv
 - `GET /api/matches/{match_id}/prediction` — latest persisted prediction snapshot.
 - `GET /api/teams/{team_id}/strength` — latest persisted dynamic team-strength state.
 
-Apply `supabase/migrations/0002_public_read_models.sql` before using prediction and team-strength endpoints. These endpoints return 404 until a prediction/model pipeline has persisted a result. The new tables use the `dfis_` prefix to avoid colliding with any legacy tables. Only the trusted backend service role can write; public users can read.
+After confirming the canonical `competitions`, `teams`, and `matches` tables exist and repairing any matches with a null `competition_id`, apply migrations `0001_require_match_competition.sql`, `0002_public_read_models.sql`, and `0003_competition_sources.sql` in order. The prediction and team-strength endpoints return 404 until a backend model pipeline has persisted a result. The prediction/state tables use the `dfis_` prefix to avoid colliding with legacy tables. Only the trusted backend service role can write; public users can read. See [the backend deployment guide](docs/deploy-backend.md) for the pre-migration checks.
+
+The frontend displays fixture coverage and the time it last checked the API. The current endpoints do not expose a data-ingestion timestamp or complete coverage catalog, so the website does not claim the underlying dataset is fresh. Prediction and team-strength panels remain empty until backend jobs persist those records.
 
 ## Planned architecture
 
