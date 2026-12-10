@@ -6,10 +6,10 @@ The first DFIS website is a static, dependency-free frontend in `frontend/`. It 
 
 1. In the repository, open **Settings → Pages**.
 2. Under **Build and deployment**, choose **GitHub Actions** as the source.
-3. Keep the website changes on `dfis-rebuild`. The `Deploy DFIS website` workflow publishes the contents of `frontend/` after each push to that branch.
-4. When the workflow succeeds, the repository's Pages URL will look like `https://ayUnkkp.github.io/football-bayes-engine-Ai/`.
+3. Keep the new dashboard changes on `dfis-rebuild`. The `Deploy DFIS website` workflow preserves `main`'s existing `index.html` at the root and publishes the new dashboard under `/dfis-rebuild/`.
+4. The existing main site remains at `https://ayUnkkp.github.io/football-bayes-engine-Ai/`; the new dashboard is at `https://ayUnkkp.github.io/football-bayes-engine-Ai/dfis-rebuild/`.
 
-The workflow publishes only the static website. It does not deploy FastAPI, connect a database, or run data ingestion.
+The workflow publishes both static entry points. It does not deploy FastAPI, connect a database, or run data ingestion.
 
 ## Connect the backend
 

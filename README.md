@@ -170,7 +170,7 @@ DFIS is designed as a public read-only website: visitors do not register, log in
 
 The API-Football key is a **backend-only secret**. For local development, a developer may place it in an untracked `.env` file. In production, configure `API_FOOTBALL_KEY` in the backend host's secret environment variables. Never put it in GitHub Pages build variables, frontend JavaScript, public responses, or committed files.
 
-The GitHub Pages frontend in `frontend/` is static; FastAPI must be deployed separately as the central backend. See [frontend deployment](docs/deploy-frontend.md) for Pages setup, [backend deployment](docs/deploy-backend.md), and [the public backend design](docs/public-backend-access.md) for the secret boundary, shared quota behavior, and CORS configuration.
+The new static frontend in `frontend/` is published at `/dfis-rebuild/` so the existing main-branch site can remain at the Pages root. FastAPI must be deployed separately as the central backend. See [frontend deployment](docs/deploy-frontend.md) for Pages setup, [backend deployment](docs/deploy-backend.md), and [the public backend design](docs/public-backend-access.md) for the secret boundary, shared quota behavior, and CORS configuration.
 
 ### Local backend configuration
 
