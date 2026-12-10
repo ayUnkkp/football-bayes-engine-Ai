@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>DFIS 足球量化预测系统</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -16,19 +16,19 @@
 <body class="bg-slate-950 text-slate-100 min-h-screen">
   <script>
     // 请填入你的 Supabase 项目地址与 anon public key
-    const SUPABASE_URL = window.DFIS_SUPABASE_URL || "https://gsucexlwxeuzlwnmlnbt.supabase.co";
-    const SUPABASE_ANON_KEY = window.DFIS_SUPABASE_KEY || "sb_publishable_iLco-p-9OOLAvhF-KEQiWw_hnvXd4sb";
+    const SUPABASE_URL = window.DFIS_SUPABASE_URL || "https://YOUR_PROJECT.supabase.co";
+    const SUPABASE_ANON_KEY = window.DFIS_SUPABASE_KEY || "YOUR_SUPABASE_ANON_KEY";
   </script>
 
-  <div class="max-w-7xl mx-auto px-4 py-5">
+  <div class="max-w-7xl mx-auto px-3 sm:px-4 py-4 sm:py-5">
     <!-- 顶部栏 -->
     <header id="topHeader" class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-800">
       <div>
-        <h1 class="text-xl font-bold tracking-tight text-white flex items-center gap-2">
+        <h1 class="text-lg sm:text-xl font-bold tracking-tight text-white flex flex-wrap items-center gap-2">
           <span>DFIS 量化预测看板</span>
-          <span class="text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">V2.0 全量统计 + AI 替补战力</span>
+          <span class="text-[11px] sm:text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">V2.1 全量统计 + AI 归因</span>
         </h1>
-        <p class="text-xs text-slate-400 mt-0.5">对数线性泊松 + Dixon-Coles · 全量技术统计入模 / AI 替补与伤退星级对比</p>
+        <p class="text-xs text-slate-400 mt-0.5">对数线性泊松 + Dixon-Coles · 全量技术统计 / AI 替补与波动归因</p>
       </div>
       <div class="flex items-center gap-2">
         <span id="lastSyncText" class="text-xs text-slate-400">尚未同步</span>
@@ -38,11 +38,11 @@
       </div>
     </header>
 
-    <!-- 主体两栏 -->
-    <main class="grid grid-cols-1 lg:grid-cols-12 gap-5 mt-5 items-start">
-      <!-- 左侧赛事列表（自然滚动 + 超过 24 小时完赛折叠进历史记录） -->
-      <section id="matchListSection" class="lg:col-span-4 space-y-3 scroll-mt-4">
-        <div class="flex items-center justify-between">
+    <!-- 主体两栏（桌面端左右双栏；手机端列表为主视图，点开比赛以全屏覆盖窗口打开详情） -->
+    <main class="grid grid-cols-1 lg:grid-cols-12 gap-5 mt-4 sm:mt-5 items-start">
+      <!-- 左侧赛事列表 -->
+      <section id="matchListSection" class="lg:col-span-4 space-y-3">
+        <div class="flex items-center justify-between gap-2">
           <h2 class="text-sm font-semibold text-slate-300">赛事列表</h2>
           <div class="flex gap-1 text-xs" id="filterBar">
             <button type="button" data-filter="ALL" class="filter-btn px-2 py-1 rounded bg-sky-600 text-white touch-manipulation">全部</button>
@@ -51,13 +51,13 @@
             <button type="button" data-filter="FINISHED" class="filter-btn px-2 py-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700 touch-manipulation">完赛</button>
           </div>
         </div>
-        <div id="matchList" class="space-y-2.5">
+        <div id="matchList" class="space-y-2.5 pb-6 lg:pb-0">
           <div class="text-xs text-slate-400 p-4 rounded-xl bg-slate-900/70 border border-slate-800">正在加载比赛...</div>
         </div>
       </section>
 
-      <!-- 右侧比赛详情 -->
-      <section id="detailPanel" class="lg:col-span-8 space-y-4 scroll-mt-3">
+      <!-- 右侧比赛详情（手机端为全屏覆盖窗口 z-40，桌面端为常规右侧栏） -->
+      <section id="detailPanel" class="hidden lg:block lg:col-span-8 space-y-4">
         <div class="p-8 rounded-2xl bg-slate-900/70 border border-slate-800 text-center text-slate-400 text-sm">
           从左侧选择一场比赛查看详情、预测矩阵、概率走势与赛后复盘
         </div>
@@ -65,12 +65,12 @@
     </main>
   </div>
 
-  <!-- “查看计算过程”弹窗 -->
-  <div id="calcModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/75 p-4">
-    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full max-h-[85vh] overflow-y-auto custom-scroll p-5 space-y-4">
+  <!-- “查看计算过程”弹窗（z-50 确保高于手机端详情覆盖层） -->
+  <div id="calcModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/80 p-3 sm:p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full max-h-[86vh] overflow-y-auto custom-scroll p-4 sm:p-5 space-y-4">
       <div class="flex items-center justify-between border-b border-slate-800 pb-3">
-        <h3 class="text-base font-bold text-white">DFIS 全量参数与 AI 替补评估明细</h3>
-        <button type="button" onclick="closeCalcModal()" class="text-slate-400 hover:text-white text-sm px-2 py-1 touch-manipulation">关闭 ✕</button>
+        <h3 class="text-sm sm:text-base font-bold text-white">DFIS 全量参数与 AI 替补评估明细</h3>
+        <button type="button" onclick="closeCalcModal()" class="text-slate-300 hover:text-white text-xs sm:text-sm px-2.5 py-1 rounded-lg bg-slate-800 touch-manipulation">关闭 ✕</button>
       </div>
       <div id="calcModalBody" class="text-xs text-slate-300 space-y-3"></div>
     </div>
@@ -82,6 +82,7 @@
     let selectedMatchId = null;
     let currentFilter = "ALL";
     let showArchivedHistory = false;
+    let mobileDetailOpen = false;
     let probChartInstance = null;
 
     function headersSupa() {
@@ -91,6 +92,29 @@
         "Content-Type": "application/json",
       };
     }
+
+    function syncResponsiveContainers() {
+      const panel = document.getElementById("detailPanel");
+      if (!panel) return;
+      const isMobile = window.innerWidth < 1024;
+
+      if (isMobile) {
+        if (mobileDetailOpen && selectedMatchId) {
+          panel.className = "fixed inset-0 z-40 bg-slate-950 overflow-y-auto overscroll-contain px-3 pb-8 pt-0 space-y-3.5";
+          document.body.classList.add("overflow-hidden");
+        } else {
+          panel.className = "hidden";
+          document.body.classList.remove("overflow-hidden");
+        }
+      } else {
+        panel.className = "block lg:col-span-8 space-y-4";
+        document.body.classList.remove("overflow-hidden");
+      }
+    }
+
+    window.addEventListener("resize", () => {
+      syncResponsiveContainers();
+    });
 
     async function loadAllData(manual = false) {
       if (!SUPABASE_URL.startsWith("http") || SUPABASE_URL.includes("YOUR_PROJECT")) {
@@ -126,6 +150,7 @@
           selectedMatchId = liveFirst.match_id;
         }
 
+        syncResponsiveContainers();
         renderMatchList();
         renderDetailPanel();
         document.getElementById("lastSyncText").textContent =
@@ -158,15 +183,15 @@
       return `${(Number(v || 0) * 100).toFixed(1)}%`;
     }
 
-    function fmtFinePct(v) {
+    function fmtFinePct(v, compact = false) {
       const pct = Number(v || 0) * 100;
       if (pct <= 0 || pct < 0.05) {
-        return "小于 0.05%";
+        return compact ? "<0.05%" : "小于 0.05%";
       }
       if (pct < 1.0) {
-        return `${pct.toFixed(3)}%`;
+        return compact ? `${pct.toFixed(2)}%` : `${pct.toFixed(3)}%`;
       }
-      return `${pct.toFixed(2)}%`;
+      return `${pct.toFixed(compact ? 1 : 2)}%`;
     }
 
     function fmtSignedPct(diffRatio) {
@@ -459,7 +484,7 @@
             <span>${m.league || ""}</span>
             <div class="flex items-center gap-1.5">
               ${statusBadge(m.status)}
-              <span class="lg:hidden text-[10px] text-sky-400 font-medium">详情 ›</span>
+              <span class="lg:hidden text-[11px] text-sky-400 font-medium">查看 ›</span>
             </div>
           </div>
           <div class="flex items-center justify-between gap-2 text-sm font-semibold text-white">
@@ -516,25 +541,28 @@
 
     function selectMatch(matchId, userTriggered = false) {
       selectedMatchId = matchId;
+      if (userTriggered && window.innerWidth < 1024) {
+        mobileDetailOpen = true;
+      }
+      syncResponsiveContainers();
       renderMatchList();
       renderDetailPanel();
 
-      // 移动端（单栏布局）点击比赛后自动平滑滚动到详情面板
       if (userTriggered && window.innerWidth < 1024) {
         const panel = document.getElementById("detailPanel");
-        if (panel) {
-          requestAnimationFrame(() => {
-            panel.scrollIntoView({ behavior: "smooth", block: "start" });
-          });
-        }
+        if (panel) panel.scrollTop = 0;
       }
     }
 
-    function scrollToMatchList() {
-      const listSection = document.getElementById("matchListSection") || document.getElementById("matchList");
-      if (listSection) {
-        listSection.scrollIntoView({ behavior: "smooth", block: "start" });
-      }
+    function closeMobileDetail() {
+      mobileDetailOpen = false;
+      syncResponsiveContainers();
+    }
+
+    function inspectMatrixCell(homeTeam, awayTeam, hGoals, aGoals, fullText) {
+      const readout = document.getElementById("matrixCellReadout");
+      if (!readout) return;
+      readout.innerHTML = `已选比分：<strong class="text-white">${homeTeam} ${hGoals} - ${aGoals} ${awayTeam}</strong> · 预测概率 <strong class="text-sky-300">${fullText}</strong>`;
     }
 
     function buildPrematchMatrixHTML(m, snap) {
@@ -551,11 +579,14 @@
       const top6HTML = sortedScores.slice(0, 6).map(([sc, prob], idx) => `
         <div class="px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-slate-800 flex items-center justify-between text-xs">
           <span class="font-mono font-semibold text-white">#${idx + 1} ${sc}</span>
-          <span class="text-sky-300 font-medium">${fmtFinePct(prob)}</span>
+          <span class="text-sky-300 font-medium">${fmtFinePct(prob, false)}</span>
         </div>
       `).join("");
 
       const goalsCols = [0, 1, 2, 3, 4, 5];
+      const safeHome = String(m.home_team || "主队").replace(/'/g, "\\'");
+      const safeAway = String(m.away_team || "客队").replace(/'/g, "\\'");
+
       const matrixRowsHTML = goalsCols.map(hGoals => {
         const cells = goalsCols.map(aGoals => {
           const key = `${hGoals}-${aGoals}`;
@@ -569,47 +600,58 @@
               ? (isHot ? "bg-slate-600/30 border-slate-400/50 text-white" : "bg-slate-900/80 border-slate-800/80 text-slate-300")
               : (isHot ? "bg-amber-500/20 border-amber-500/50 text-amber-200" : (isMid ? "bg-amber-950/50 border-amber-800/70 text-amber-300" : "bg-slate-950/75 border-slate-800/80 text-slate-300")));
 
-          const dispVal = pctNum !== null ? fmtFinePct(rawVal) : "小于 0.05%";
+          const fullDisp = pctNum !== null ? fmtFinePct(rawVal, false) : "小于 0.05%";
+          const compactDisp = pctNum !== null ? fmtFinePct(rawVal, true) : "<0.05%";
+
           return `
-            <div class="p-1.5 rounded-lg border text-center ${cellBg}" title="${m.home_team} ${hGoals} - ${aGoals} ${m.away_team}: ${dispVal}">
-              <div class="text-[10px] font-mono text-slate-400">${key}</div>
-              <div class="text-[11px] font-semibold mt-0.5">${dispVal}</div>
-            </div>
+            <button type="button"
+                 onclick="inspectMatrixCell('${safeHome}', '${safeAway}', ${hGoals}, ${aGoals}, '${fullDisp}')"
+                 class="w-full py-1.5 px-0.5 sm:p-1.5 rounded-md sm:rounded-lg border text-center touch-manipulation active:scale-95 transition ${cellBg}"
+                 title="${m.home_team} ${hGoals} - ${aGoals} ${m.away_team}: ${fullDisp}">
+              <div class="text-[9px] sm:text-[10px] font-mono text-slate-400 leading-none">${key}</div>
+              <div class="text-[9px] sm:text-[11px] font-semibold mt-1 tracking-tighter sm:tracking-normal leading-none whitespace-nowrap">
+                <span class="sm:hidden">${compactDisp}</span>
+                <span class="hidden sm:inline">${fullDisp}</span>
+              </div>
+            </button>
           `;
         }).join("");
 
         return `
-          <div class="grid grid-cols-7 gap-1.5 items-center">
-            <div class="text-[11px] font-semibold text-sky-300 text-center">主 ${hGoals}球</div>
+          <div class="grid grid-cols-[30px_repeat(6,minmax(0,1fr))] sm:grid-cols-7 gap-1 sm:gap-1.5 items-center">
+            <div class="text-[10px] sm:text-[11px] font-semibold text-sky-300 text-center leading-tight">
+              <span class="sm:hidden">主${hGoals}</span>
+              <span class="hidden sm:inline">主 ${hGoals}球</span>
+            </div>
             ${cells}
           </div>
         `;
       }).join("");
 
       return `
-        <div class="p-4 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-4">
+        <div class="p-3.5 sm:p-4 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-3.5 sm:space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 class="text-sm font-bold text-white">赛前预测矩阵：输赢、预期进球与比分分布</h3>
-              <p class="text-xs text-slate-400 mt-0.5">基于贝叶斯攻防底盘、天气/情报修正与 Dixon-Coles 相关性推演（全部 36 格完整计算）</p>
+              <p class="text-xs text-slate-400 mt-0.5">全部 36 格完整计算（自适应一屏展示，无需左右滑动）</p>
             </div>
             <span class="text-[11px] px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
               ${snap?.stage_label || "赛前基准预测"}
             </span>
           </div>
 
-          <div class="grid grid-cols-3 gap-2.5 text-center">
-            <div class="p-2.5 rounded-xl bg-slate-950/75 border border-slate-800">
-              <div class="text-[11px] text-slate-400">${m.home_team} 预期进球 (λ_主)</div>
-              <div class="text-base font-bold text-sky-300 mt-0.5">${lamH}</div>
+          <div class="grid grid-cols-3 gap-2 text-center">
+            <div class="p-2 sm:p-2.5 rounded-xl bg-slate-950/75 border border-slate-800">
+              <div class="text-[10px] sm:text-[11px] text-slate-400 truncate">${m.home_team} λ_主</div>
+              <div class="text-sm sm:text-base font-bold text-sky-300 mt-0.5">${lamH}</div>
             </div>
-            <div class="p-2.5 rounded-xl bg-slate-950/75 border border-slate-800">
-              <div class="text-[11px] text-slate-400">预计总进球 (λ_合计)</div>
-              <div class="text-base font-bold text-emerald-300 mt-0.5">${lamTot}</div>
+            <div class="p-2 sm:p-2.5 rounded-xl bg-slate-950/75 border border-slate-800">
+              <div class="text-[10px] sm:text-[11px] text-slate-400">总进球 λ_合计</div>
+              <div class="text-sm sm:text-base font-bold text-emerald-300 mt-0.5">${lamTot}</div>
             </div>
-            <div class="p-2.5 rounded-xl bg-slate-950/75 border border-slate-800">
-              <div class="text-[11px] text-slate-400">${m.away_team} 预期进球 (λ_客)</div>
-              <div class="text-base font-bold text-amber-300 mt-0.5">${lamA}</div>
+            <div class="p-2 sm:p-2.5 rounded-xl bg-slate-950/75 border border-slate-800">
+              <div class="text-[10px] sm:text-[11px] text-slate-400 truncate">${m.away_team} λ_客</div>
+              <div class="text-sm sm:text-base font-bold text-amber-300 mt-0.5">${lamA}</div>
             </div>
           </div>
 
@@ -620,22 +662,25 @@
             </div>
           </div>
 
-          <div class="space-y-1.5 overflow-x-auto custom-scroll pb-1">
-            <div class="flex items-center justify-between text-[11px] text-slate-400">
-              <span>6×6 比分概率矩阵（行：主队进球 0~5 · 列：客队进球 0~5）</span>
+          <div class="space-y-1.5">
+            <div class="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-400">
+              <span>6×6 比分概率矩阵（行：主队 0~5 · 列：客队 0~5）</span>
               <span>蓝：主胜 · 灰：平局 · 琥珀：客胜</span>
             </div>
-            <div class="min-w-[460px] space-y-1.5">
-              <div class="grid grid-cols-7 gap-1.5 text-center text-[11px] font-semibold text-amber-300">
-                <div class="text-slate-500">主 \\ 客</div>
-                <div>客 0球</div>
-                <div>客 1球</div>
-                <div>客 2球</div>
-                <div>客 3球</div>
-                <div>客 4球</div>
-                <div>客 5球</div>
+            <div class="space-y-1 sm:space-y-1.5">
+              <div class="grid grid-cols-[30px_repeat(6,minmax(0,1fr))] sm:grid-cols-7 gap-1 sm:gap-1.5 text-center text-[10px] sm:text-[11px] font-semibold text-amber-300">
+                <div class="text-slate-500">主\\客</div>
+                <div><span class="sm:hidden">客0</span><span class="hidden sm:inline">客 0球</span></div>
+                <div><span class="sm:hidden">客1</span><span class="hidden sm:inline">客 1球</span></div>
+                <div><span class="sm:hidden">客2</span><span class="hidden sm:inline">客 2球</span></div>
+                <div><span class="sm:hidden">客3</span><span class="hidden sm:inline">客 3球</span></div>
+                <div><span class="sm:hidden">客4</span><span class="hidden sm:inline">客 4球</span></div>
+                <div><span class="sm:hidden">客5</span><span class="hidden sm:inline">客 5球</span></div>
               </div>
               ${matrixRowsHTML}
+            </div>
+            <div id="matrixCellReadout" class="text-[11px] text-slate-400 bg-slate-950/60 border border-slate-800/80 rounded-lg px-2.5 py-1.5 text-center">
+              点击任意比分格子可查看完整精度概率
             </div>
           </div>
         </div>
@@ -658,10 +703,10 @@
         : "";
 
       return `
-        <div class="p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-3">
+        <div class="p-3 sm:p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
             <span class="font-semibold text-slate-300">实时全量技术统计入模全景</span>
-            <span>累计替补战力倍率：主 <strong class="text-sky-300">${subH}</strong> · 客 <strong class="text-amber-300">${subA}</strong></span>
+            <span>替补战力倍率：主 <strong class="text-sky-300">${subH}</strong> · 客 <strong class="text-amber-300">${subA}</strong></span>
           </div>
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
             <div class="p-2 rounded-lg bg-slate-900/90 border border-slate-800/80">
@@ -710,48 +755,48 @@
         : "整场比赛概率演变相对平稳，未出现单次超过 5% 的剧烈跳变。";
 
       const exactScoreText = ev.exactProb0 !== null
-        ? `${ev.exactKey}（赛初第 ${ev.exactRank0} 热门，概率 ${fmtFinePct(ev.exactProb0)}）`
-        : `${ev.exactKey}（赛初概率 ${fmtFinePct(0)}）`;
+        ? `${ev.exactKey}（赛初第 ${ev.exactRank0} 热门，概率 ${fmtFinePct(ev.exactProb0, false)}）`
+        : `${ev.exactKey}（赛初概率 ${fmtFinePct(0, false)}）`;
 
       return `
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div class="p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-1">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
+          <div class="p-3 sm:p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-1">
             <div class="flex items-center justify-between text-[11px] text-slate-400">
               <span>实际赛果赛初概率</span>
               <span class="px-1.5 py-0.5 rounded border text-[10px] ${ev.surpriseBadgeClass}">${ev.surpriseTag}</span>
             </div>
-            <div class="text-2xl font-extrabold text-white">${fmtPct(ev.actualProb0)}</div>
+            <div class="text-xl sm:text-2xl font-extrabold text-white">${fmtPct(ev.actualProb0)}</div>
             <div class="text-[11px] text-slate-400">实际打出：${ev.actualLabel}</div>
           </div>
 
-          <div class="p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-1">
+          <div class="p-3 sm:p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-1">
             <div class="flex items-center justify-between text-[11px] text-slate-400">
               <span>赛初主方向命中</span>
               <span class="px-1.5 py-0.5 rounded text-[10px] ${ev.hitInitial ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300"}">
                 ${ev.hitInitial ? "✓ 命中" : "✕ 未命中"}
               </span>
             </div>
-            <div class="text-base font-bold text-slate-100 pt-0.5">赛初首选：${ev.pred0Label}</div>
+            <div class="text-sm sm:text-base font-bold text-slate-100 pt-0.5">赛初首选：${ev.pred0Label}</div>
             <div class="text-[11px] text-slate-400 truncate" title="${exactScoreText}">波胆：${exactScoreText}</div>
           </div>
 
-          <div class="p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-1">
+          <div class="p-3 sm:p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-1">
             <div class="text-[11px] text-slate-400">模型校准误差指标</div>
             <div class="flex items-baseline gap-3 pt-0.5">
               <div>
                 <span class="text-[11px] text-slate-400">Brier </span>
-                <span class="text-base font-bold text-sky-300">${ev.brier.toFixed(4)}</span>
+                <span class="text-sm sm:text-base font-bold text-sky-300">${ev.brier.toFixed(4)}</span>
               </div>
               <div>
                 <span class="text-[11px] text-slate-400">LogLoss </span>
-                <span class="text-base font-bold text-amber-300">${ev.logLoss.toFixed(4)}</span>
+                <span class="text-sm sm:text-base font-bold text-amber-300">${ev.logLoss.toFixed(4)}</span>
               </div>
             </div>
             <div class="text-[11px] text-slate-400">全流程共记录 ${snaps.length} 个快照</div>
           </div>
         </div>
 
-        <div class="p-4 rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950/25 border border-slate-800 space-y-3">
+        <div class="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950/25 border border-slate-800 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h3 class="text-xs font-bold uppercase tracking-wider text-emerald-300">赛初预测 vs 临终场概率对照</h3>
             <span class="text-[11px] text-slate-400">对比起点（${ev.initialSnap.stage_label || "赛初"}）与终点（${fin.stage_label || "终场前"}）</span>
@@ -855,18 +900,18 @@
           : (latestMeta.lam_total !== undefined ? Number(latestMeta.lam_total).toFixed(2) : "--");
 
         const inPlayLambdaHTML = isActiveMatch ? `
-          <div class="grid grid-cols-3 gap-2.5 text-center">
-            <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
-              <div class="text-[11px] text-slate-400">${m.home_team} 剩余预期进球 (λ_主)</div>
-              <div class="text-base font-bold text-sky-300 mt-0.5">${liveLamH}</div>
+          <div class="grid grid-cols-3 gap-2 text-center">
+            <div class="p-2 sm:p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
+              <div class="text-[10px] sm:text-[11px] text-slate-400 truncate">${m.home_team} 剩余λ</div>
+              <div class="text-sm sm:text-base font-bold text-sky-300 mt-0.5">${liveLamH}</div>
             </div>
-            <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
-              <div class="text-[11px] text-slate-400">剩余预期总进球 (λ_合计)</div>
-              <div class="text-base font-bold text-emerald-300 mt-0.5">${liveLamTotal}</div>
+            <div class="p-2 sm:p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
+              <div class="text-[10px] sm:text-[11px] text-slate-400">剩余总进球 λ</div>
+              <div class="text-sm sm:text-base font-bold text-emerald-300 mt-0.5">${liveLamTotal}</div>
             </div>
-            <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
-              <div class="text-[11px] text-slate-400">${m.away_team} 剩余预期进球 (λ_客)</div>
-              <div class="text-base font-bold text-amber-300 mt-0.5">${liveLamA}</div>
+            <div class="p-2 sm:p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
+              <div class="text-[10px] sm:text-[11px] text-slate-400 truncate">${m.away_team} 剩余λ</div>
+              <div class="text-sm sm:text-base font-bold text-amber-300 mt-0.5">${liveLamA}</div>
             </div>
           </div>
           ${buildLiveStatsAndSubPanelHTML(m, latestMeta)}
@@ -880,18 +925,18 @@
           const pD = Number(latest.prob_draw || 0);
           const pA = Number(latest.prob_away || 0);
           topMetricsHTML = `
-            <div class="grid grid-cols-3 gap-2.5 text-center">
-              <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
+            <div class="grid grid-cols-3 gap-2 text-center">
+              <div class="p-2 sm:p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
                 <div class="text-[11px] text-slate-400">主胜概率</div>
-                <div class="text-base font-bold text-sky-300 mt-0.5">${fmtPct(pH)}</div>
+                <div class="text-sm sm:text-base font-bold text-sky-300 mt-0.5">${fmtPct(pH)}</div>
               </div>
-              <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
+              <div class="p-2 sm:p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
                 <div class="text-[11px] text-slate-400">平局概率</div>
-                <div class="text-base font-bold text-slate-200 mt-0.5">${fmtPct(pD)}</div>
+                <div class="text-sm sm:text-base font-bold text-slate-200 mt-0.5">${fmtPct(pD)}</div>
               </div>
-              <div class="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
+              <div class="p-2 sm:p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
                 <div class="text-[11px] text-slate-400">客胜概率</div>
-                <div class="text-base font-bold text-amber-300 mt-0.5">${fmtPct(pA)}</div>
+                <div class="text-sm sm:text-base font-bold text-amber-300 mt-0.5">${fmtPct(pA)}</div>
               </div>
             </div>
             ${inPlayLambdaHTML}
@@ -936,13 +981,13 @@
 
               return `
                 <div class="p-3 rounded-xl border space-y-1.5 ${cardBorder}">
-                  <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div class="flex flex-wrap items-center justify-between gap-1.5 text-xs">
                     <div class="flex flex-wrap items-center gap-1.5">
                       <span class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 font-medium">${s.stage_label || "预测节点"}</span>
                       ${turnBadge}
                       <span class="text-slate-400">${fmtTimeShort(s.created_at)} · ${clockTag}</span>
                     </div>
-                    <div class="text-slate-300 font-medium">
+                    <div class="text-slate-300 font-medium text-[11px] sm:text-xs">
                       主 ${fmtPct(s.prob_home)} (${fmtDelta(dH)}) ·
                       平 ${fmtPct(s.prob_draw)} (${fmtDelta(dD)}) ·
                       客 ${fmtPct(s.prob_away)} (${fmtDelta(dA)})
@@ -961,15 +1006,20 @@
           : `<div class="text-xs text-slate-400 py-4 text-center">暂无时间点快照记录</div>`;
 
         panel.innerHTML = `
-          <!-- 手机端悬浮返回栏 -->
-          <div class="lg:hidden sticky top-2 z-20 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-900/95 backdrop-blur border border-slate-700/80 shadow-lg">
-            <button type="button" onclick="scrollToMatchList()" class="px-3 py-1 rounded-lg bg-sky-600/20 border border-sky-500/40 text-xs font-medium text-sky-300 active:bg-sky-600/35 touch-manipulation">
-              ↑ 返回赛事列表
+          <!-- 手机端覆盖窗口吸顶关闭栏 -->
+          <div class="lg:hidden sticky top-0 z-20 -mx-3 px-3 py-2.5 bg-slate-950/95 backdrop-blur border-b border-slate-800 flex items-center justify-between gap-2 shadow-lg">
+            <button type="button" onclick="closeMobileDetail()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-sky-300 active:scale-95 transition touch-manipulation flex items-center gap-1">
+              <span>← 返回列表</span>
             </button>
-            <span class="text-[11px] text-slate-300 truncate max-w-[55%]">${m.home_team} vs ${m.away_team}</span>
+            <div class="text-xs font-semibold text-slate-200 truncate max-w-[46%]">
+              ${m.home_team} vs ${m.away_team}
+            </div>
+            <button type="button" onclick="openCalcModal('${m.match_id}')" class="px-2.5 py-1.5 text-[11px] rounded-lg bg-sky-600/20 text-sky-300 border border-sky-500/40 touch-manipulation shrink-0">
+              计算参数
+            </button>
           </div>
 
-          <div class="p-5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-4">
+          <div class="p-4 sm:p-5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex items-center gap-2 text-xs text-slate-400">
                 <span>${m.league || ""}</span>
@@ -978,19 +1028,19 @@
               </div>
               <div class="flex items-center gap-2">
                 ${statusBadge(m.status)}
-                <button type="button" onclick="openCalcModal('${m.match_id}')" class="px-2.5 py-1 text-xs rounded-lg bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 border border-sky-500/40 transition touch-manipulation">
+                <button type="button" onclick="openCalcModal('${m.match_id}')" class="hidden lg:inline-block px-2.5 py-1 text-xs rounded-lg bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 border border-sky-500/40 transition">
                   查看计算过程
                 </button>
               </div>
             </div>
 
-            <div class="grid grid-cols-3 items-center text-center py-2">
-              <div class="text-lg sm:text-xl font-bold text-white truncate px-2">${m.home_team}</div>
+            <div class="grid grid-cols-3 items-center text-center py-1.5 sm:py-2">
+              <div class="text-base sm:text-xl font-bold text-white truncate px-1 sm:px-2">${m.home_team}</div>
               <div>
                 <div class="text-2xl sm:text-3xl font-extrabold tracking-wider ${isActiveMatch ? "text-rose-400" : "text-white"}">${scoreDisplay}</div>
                 ${isFin && ev ? `<div class="text-[11px] text-emerald-300 mt-1">终场赛果：${ev.actualLabel}</div>` : ""}
               </div>
-              <div class="text-lg sm:text-xl font-bold text-white truncate px-2">${m.away_team}</div>
+              <div class="text-base sm:text-xl font-bold text-white truncate px-1 sm:px-2">${m.away_team}</div>
             </div>
 
             ${topMetricsHTML}
@@ -1000,26 +1050,26 @@
 
           ${prematchMatrixSectionHTML}
 
-          <div class="p-5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-4">
+          <div class="p-4 sm:p-5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 class="text-sm font-bold text-white">${isFin ? "全流程概率走势折线与关键转折复盘" : "胜平负概率走势折线与时间点记录"}</h3>
                 <p class="text-xs text-slate-400 mt-0.5">
-                  点击或悬停折线节点可查看具体进球/伤退/换人及 AI 星级评价；蓝底为赛前阶段，琥珀底及虚线右侧为赛中阶段
+                  点击或悬停折线节点可查看具体事件与 AI 波动归因；蓝底为赛前阶段，琥珀底及虚线右侧为赛中阶段
                 </p>
               </div>
             </div>
 
-            <div class="h-64 w-full bg-slate-950/50 rounded-xl p-3 border border-slate-800/80">
+            <div class="h-56 sm:h-64 w-full bg-slate-950/50 rounded-xl p-2.5 sm:p-3 border border-slate-800/80">
               <canvas id="probTrendChart"></canvas>
             </div>
 
             <div class="space-y-2">
               <div class="flex items-center justify-between text-xs text-slate-400">
                 <span>对应时间点清单（共 ${snaps.length} 条${isFin && ev && ev.turningIndices ? ` · 含 ${ev.turningIndices.size} 个关键转折` : ""}）</span>
-                <span>向下滑动查看全部时间点</span>
+                <span>向下滑动查看全部</span>
               </div>
-              <div class="max-h-[440px] overflow-y-auto custom-scroll space-y-2 pr-1">
+              <div class="max-h-[460px] overflow-y-auto custom-scroll space-y-2 pr-1">
                 ${timelineItemsHTML}
               </div>
             </div>
@@ -1186,7 +1236,7 @@
               bodyColor: "#e2e8f0",
               borderColor: "rgba(100, 116, 139, 0.55)",
               borderWidth: 1,
-              padding: 11,
+              padding: 10,
               callbacks: {
                 afterBody(items) {
                   if (!items || !items.length) return [];
@@ -1194,21 +1244,25 @@
                   const snap = snaps[idx];
                   if (!snap) return [];
                   const meta = getMeta(snap);
-                  const lines = ["────────────────────"];
+                  const wrapLen = window.innerWidth < 640 ? 20 : 28;
+                  const wrapText = (prefix, txt) => {
+                    const chunks = String(txt).match(new RegExp(`.{1,${wrapLen}}`, "g")) || [txt];
+                    return chunks.map((seg, i) => (i === 0 ? `${prefix}${seg}` : `   ${seg}`));
+                  };
+
+                  const lines = ["──────────────────"];
                   if (Array.isArray(meta.new_events) && meta.new_events.length > 0) {
-                    meta.new_events.forEach(evItem => lines.push(evItem.text_cn));
+                    meta.new_events.forEach(evItem => {
+                      lines.push(...wrapText("", evItem.text_cn));
+                    });
                     if (meta.ai_sub_comment && meta.new_events.some(e => e.type === "sub")) {
-                      lines.push(`🤖 ${meta.ai_sub_comment}`);
+                      lines.push(...wrapText("🤖 ", meta.ai_sub_comment));
                     }
                   } else if (meta.event_desc) {
-                    lines.push(meta.event_desc);
+                    lines.push(...wrapText("", meta.event_desc));
                   }
                   if (meta.ai_analysis) {
-                    // 按每 26 字自动换行，避免手机端 Tooltip 过宽被截断
-                    const wrapped = String(meta.ai_analysis).match(/.{1,26}/g) || [meta.ai_analysis];
-                    wrapped.forEach((seg, wIdx) => {
-                      lines.push(wIdx === 0 ? `🧠 ${seg}` : `   ${seg}`);
-                    });
+                    lines.push(...wrapText("🧠 ", meta.ai_analysis));
                   }
                   if (meta.lam_h !== undefined && meta.lam_a !== undefined) {
                     lines.push(`预期进球 λ: 主 ${Number(meta.lam_h).toFixed(2)} | 客 ${Number(meta.lam_a).toFixed(2)}`);
@@ -1220,7 +1274,7 @@
           },
           scales: {
             x: {
-              ticks: { color: "#94a3b8", maxRotation: 22, autoSkip: true, maxTicksLimit: 8, font: { size: 10 } },
+              ticks: { color: "#94a3b8", maxRotation: 22, autoSkip: true, maxTicksLimit: 7, font: { size: 10 } },
               grid: { color: "rgba(51, 65, 85, 0.28)" },
             },
             y: {
@@ -1263,17 +1317,18 @@
           ${meta.atk_mod_h !== undefined ? `<div>控球/角球/越位攻势：主 ${meta.atk_mod_h} · 客 ${meta.atk_mod_a}（角球 ${pair(meta.corners_h, meta.corners_a)} · 越位 ${pair(meta.offsides_h, meta.offsides_a)}）</div>` : ""}
           ${meta.def_mod_h !== undefined ? `<div>扑救阻力与吃牌空间：扑救主 ${meta.def_mod_h}/客 ${meta.def_mod_a} · 吃牌增益主 ${meta.disc_gain_h ?? 1.0}/客 ${meta.disc_gain_a ?? 1.0}（扑救 ${pair(meta.saves_h, meta.saves_a)} · 黄牌 ${pair(meta.yellow_h, meta.yellow_a)} · 红牌 ${pair(meta.red_h, meta.red_a)}）</div>` : ""}
           ${meta.ai_sub_comment ? `<div class="text-indigo-300 pt-1 border-t border-slate-800/80">🤖 AI 替补战力点评：${meta.ai_sub_comment}</div>` : ""}
+          ${meta.ai_analysis ? `<div class="text-sky-200 pt-1 border-t border-slate-800/80">🧠 AI 波动归因：${meta.ai_analysis}</div>` : ""}
           ${meta.rationale_desc ? `<div class="text-slate-400 pt-1 border-t border-slate-800/80">${meta.rationale_desc}</div>` : ""}
         </div>
         <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
           <div class="text-white font-semibold">${isFin ? "赛初热门比分分布（高亮为实际终场比分）" : "当前热门比分分布（前 16）"}</div>
-          <div class="grid grid-cols-3 sm:grid-cols-4 gap-2">
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
             ${modalScoreEntries.map(([sc, prob]) => {
               const hitExact = isFin && sc === exactFinal;
               return `
                 <div class="px-2.5 py-1.5 rounded-lg border flex items-center justify-between ${hitExact ? "bg-emerald-950/60 border-emerald-500 text-emerald-200 font-bold" : "bg-slate-900 border-slate-800"}">
                   <span class="font-mono">${sc}${hitExact ? " ✓" : ""}</span>
-                  <span class="${hitExact ? "text-emerald-300" : "text-sky-300"}">${fmtFinePct(prob)}</span>
+                  <span class="${hitExact ? "text-emerald-300" : "text-sky-300"}">${fmtFinePct(prob, false)}</span>
                 </div>
               `;
             }).join("")}
