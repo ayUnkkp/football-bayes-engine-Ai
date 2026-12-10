@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     api_football_key: SecretStr | None = Field(
         default=None, validation_alias="API_FOOTBALL_KEY"
     )
+    cron_trigger_secret: SecretStr | None = Field(
+        default=None, validation_alias="DFIS_CRON_TRIGGER_SECRET"
+    )
     api_football_sync_enabled: bool = Field(
         default=False, validation_alias="DFIS_ENABLE_API_FOOTBALL_SYNC"
     )

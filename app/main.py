@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.health import router as health_router
+from app.api.cron import router as cron_router
 from app.api.public import router as public_router
 from app.core.config import Settings, get_settings
 from app.data.providers.api_football import ApiFootballClient
@@ -54,6 +55,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     application.include_router(health_router)
     application.include_router(public_router)
+    application.include_router(cron_router)
     return application
 
 

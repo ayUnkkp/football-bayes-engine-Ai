@@ -47,6 +47,17 @@ Create two separate **Cron Jobs** in Render, both connected to this repository a
 
 For Docker-based Cron Jobs, set each command in **Advanced → Docker Command**. Render Cron schedules use UTC, can read environment variables, and do not have persistent disks. The Runs page shows the output of each scheduled sync. Check the current plan in Render before creating the jobs.
 
+## Free external scheduler (cron-job.org)
+
+The same schedule can be triggered over HTTP without creating a Render Cron Job:
+
+1. Add `DFIS_CRON_TRIGGER_SECRET` as a private environment variable on the Render **Web Service**. Use a long random value and deploy the service.
+2. In cron-job.org, create a job for `https://<your-render-service>.onrender.com/api/internal/cron/sync-fixtures`.
+3. Set method to `POST`, add header `Authorization` with value `Bearer <the-same-secret>`, and schedule it daily at `02:15 UTC` (`15 2 * * *`). No request body is needed.
+4. Trigger once manually and verify the Render Web Service logs contain `DFIS fixture sync finished mode=schedule` and `History batch complete`.
+
+The endpoint returns `202 Accepted`, rejects requests without the matching secret, and rejects a second run while one is already in progress. Keep the token only in Render's private environment and cron-job.org's private request-header settings.
+
 ## Database setup
 
 The migrations in this repository assume the canonical `public.competitions`, `public.teams`, and `public.matches` tables already exist. They do not create or import the legacy/core schema.
