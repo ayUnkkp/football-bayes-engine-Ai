@@ -10,7 +10,7 @@ import httpx
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="DFIS Football Narrative Engine", version="3.4.0")
+app = FastAPI(title="DFIS Football Narrative Engine", version="3.5.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -146,16 +146,21 @@ def compute_outcome_and_matrix(
     return round(p_home, 4), round(p_draw, 4), round(p_away, 4), full_6x6
 
 
-def compute_over_under_probs(
+def compute_goal_market_probs(
     lam_h_rem: float,
     lam_a_rem: float,
     cur_h: int = 0,
     cur_a: int = 0,
     use_dc: bool = False,
     max_add: int = 10,
-) -> Dict[str, float]:
+) -> Dict[str, Any]:
     total_mass = 0.0
     total_goal_probs: Dict[int, float] = {}
+
+    rem_h_scored_mass = 0.0
+    rem_a_scored_mass = 0.0
+    rem_both_scored_mass = 0.0
+    final_both_scored_mass = 0.0
 
     for dh in range(max_add + 1):
         ph = poisson_pmf(dh, lam_h_rem)
@@ -165,34 +170,74 @@ def compute_over_under_probs(
             prob = ph * pa * tau
             total_mass += prob
 
-            tot_goals = max(0, int(cur_h) + int(cur_a) + dh + da)
+            fh = max(0, int(cur_h) + dh)
+            fa = max(0, int(cur_a) + da)
+            tot_goals = fh + fa
+
             total_goal_probs[tot_goals] = total_goal_probs.get(tot_goals, 0.0) + prob
+
+            if fh >= 1 and fa >= 1:
+                final_both_scored_mass += prob
+            if dh >= 1:
+                rem_h_scored_mass += prob
+            if da >= 1:
+                rem_a_scored_mass += prob
+            if dh >= 1 and da >= 1:
+                rem_both_scored_mass += prob
 
     if total_mass <= 0:
         return {
-            "over_1_5": 0.0, "under_1_5": 1.0,
-            "over_2_5": 0.0, "under_2_5": 1.0,
-            "over_3_5": 0.0, "under_3_5": 1.0,
+            "over_under": {
+                "over_0_5": 0.0, "under_0_5": 1.0,
+                "over_1_5": 0.0, "under_1_5": 1.0,
+                "over_2_5": 0.0, "under_2_5": 1.0,
+                "over_3_5": 0.0, "under_3_5": 1.0,
+                "over_4_5": 0.0, "under_4_5": 1.0,
+            },
+            "btts": {
+                "yes": 0.0, "no": 1.0,
+                "rem_yes": 0.0, "rem_no": 1.0,
+                "home_to_score_rem": 0.0, "away_to_score_rem": 0.0,
+            },
         }
 
     norm_goals = {g: p / total_mass for g, p in total_goal_probs.items()}
-    p_over_1_5 = sum(p for g, p in norm_goals.items() if g >= 2)
-    p_over_2_5 = sum(p for g, p in norm_goals.items() if g >= 3)
-    p_over_3_5 = sum(p for g, p in norm_goals.items() if g >= 4)
 
-    def pack(p_over: float) -> Tuple[float, float]:
+    def pack_ou(threshold_min_goals: int) -> Tuple[float, float]:
+        p_over = sum(p for g, p in norm_goals.items() if g >= threshold_min_goals)
         po = round(clamp(p_over, 0.0, 1.0), 4)
         pu = round(clamp(1.0 - po, 0.0, 1.0), 4)
         return po, pu
 
-    o15, u15 = pack(p_over_1_5)
-    o25, u25 = pack(p_over_2_5)
-    o35, u35 = pack(p_over_3_5)
+    o05, u05 = pack_ou(1)
+    o15, u15 = pack_ou(2)
+    o25, u25 = pack_ou(3)
+    o35, u35 = pack_ou(4)
+    o45, u45 = pack_ou(5)
+
+    btts_yes = round(clamp(final_both_scored_mass / total_mass, 0.0, 1.0), 4)
+    btts_no = round(clamp(1.0 - btts_yes, 0.0, 1.0), 4)
+    rem_btts_yes = round(clamp(rem_both_scored_mass / total_mass, 0.0, 1.0), 4)
+    rem_btts_no = round(clamp(1.0 - rem_btts_yes, 0.0, 1.0), 4)
+    rem_h_score = round(clamp(rem_h_scored_mass / total_mass, 0.0, 1.0), 4)
+    rem_a_score = round(clamp(rem_a_scored_mass / total_mass, 0.0, 1.0), 4)
 
     return {
-        "over_1_5": o15, "under_1_5": u15,
-        "over_2_5": o25, "under_2_5": u25,
-        "over_3_5": o35, "under_3_5": u35,
+        "over_under": {
+            "over_0_5": o05, "under_0_5": u05,
+            "over_1_5": o15, "under_1_5": u15,
+            "over_2_5": o25, "under_2_5": u25,
+            "over_3_5": o35, "under_3_5": u35,
+            "over_4_5": o45, "under_4_5": u45,
+        },
+        "btts": {
+            "yes": btts_yes,
+            "no": btts_no,
+            "rem_yes": rem_btts_yes,
+            "rem_no": rem_btts_no,
+            "home_to_score_rem": rem_h_score,
+            "away_to_score_rem": rem_a_score,
+        },
     }
 
 
@@ -211,7 +256,7 @@ def build_xg_and_ou_payload(
         rem_a = round(float(adj_a), 3)
         xg_h = rem_h
         xg_a = rem_a
-        ou_probs = compute_over_under_probs(
+        markets = compute_goal_market_probs(
             lam_h_rem=rem_h,
             lam_a_rem=rem_a,
             cur_h=0,
@@ -221,16 +266,26 @@ def build_xg_and_ou_payload(
     elif norm_status == "FINISHED":
         rem_h = 0.0
         rem_a = 0.0
-        xg_h = float(home_score)
-        xg_a = float(away_score)
+        xg_h = round(float(home_score), 3)
+        xg_a = round(float(away_score), 3)
         tot = int(home_score) + int(away_score)
-        ou_probs = {
-            "over_1_5": 1.0 if tot >= 2 else 0.0,
-            "under_1_5": 1.0 if tot < 2 else 0.0,
-            "over_2_5": 1.0 if tot >= 3 else 0.0,
-            "under_2_5": 1.0 if tot < 3 else 0.0,
-            "over_3_5": 1.0 if tot >= 4 else 0.0,
-            "under_3_5": 1.0 if tot < 4 else 0.0,
+        both_scored = (int(home_score) >= 1 and int(away_score) >= 1)
+        markets = {
+            "over_under": {
+                "over_0_5": 1.0 if tot >= 1 else 0.0, "under_0_5": 1.0 if tot < 1 else 0.0,
+                "over_1_5": 1.0 if tot >= 2 else 0.0, "under_1_5": 1.0 if tot < 2 else 0.0,
+                "over_2_5": 1.0 if tot >= 3 else 0.0, "under_2_5": 1.0 if tot < 3 else 0.0,
+                "over_3_5": 1.0 if tot >= 4 else 0.0, "under_3_5": 1.0 if tot < 4 else 0.0,
+                "over_4_5": 1.0 if tot >= 5 else 0.0, "under_4_5": 1.0 if tot < 5 else 0.0,
+            },
+            "btts": {
+                "yes": 1.0 if both_scored else 0.0,
+                "no": 0.0 if both_scored else 1.0,
+                "rem_yes": 0.0,
+                "rem_no": 1.0,
+                "home_to_score_rem": 0.0,
+                "away_to_score_rem": 0.0,
+            },
         }
     else:
         rem_h = round(max(0.0, float(lam_h_rem)), 3)
@@ -238,7 +293,7 @@ def build_xg_and_ou_payload(
         played_frac = clamp(max(0, min(90, minute_val)) / 90.0, 0.0, 1.0)
         xg_h = round(adj_h * played_frac + rem_h, 3)
         xg_a = round(adj_a * played_frac + rem_a, 3)
-        ou_probs = compute_over_under_probs(
+        markets = compute_goal_market_probs(
             lam_h_rem=rem_h,
             lam_a_rem=rem_a,
             cur_h=home_score,
@@ -253,7 +308,8 @@ def build_xg_and_ou_payload(
         "rem_xg_h": rem_h,
         "rem_xg_a": rem_a,
         "rem_xg_total": round(rem_h + rem_a, 3),
-        "over_under": ou_probs,
+        "over_under": markets["over_under"],
+        "btts": markets["btts"],
     }
 
 
@@ -1932,6 +1988,7 @@ async def execute_single_match_update(
         "xg_total": xg_ou_payload["xg_total"],
         "rem_xg_total": xg_ou_payload["rem_xg_total"],
         "over_2_5": xg_ou_payload["over_under"]["over_2_5"],
+        "btts_yes": xg_ou_payload["btts"]["yes"],
         "home_rotation": home_rot["rotated_count"],
         "away_rotation": away_rot["rotated_count"],
         "short_summary": ai_short_summary,
@@ -1997,7 +2054,7 @@ def _build_synthetic_event_from_db(db_row: Dict[str, Any], now_utc: datetime) ->
 async def health():
     return {
         "status": "ok",
-        "service": "DFIS Narrative Engine V3.4.0",
+        "service": "DFIS Narrative Engine V3.5.0",
         "ai_enabled": bool(GEMINI_API_KEY),
         "time": datetime.now(timezone.utc).isoformat(),
     }
