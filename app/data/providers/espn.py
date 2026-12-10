@@ -18,7 +18,16 @@ class ESPNClient:
         self._http = httpx.AsyncClient(
             base_url=self.BASE_URL,
             timeout=timeout_seconds,
-            headers={"User-Agent": "DFIS/0.1 (+public football fixtures)"},
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/131.0.0.0 Safari/537.36"
+                ),
+                "Accept": "application/json, text/plain, */*",
+                "Origin": "https://www.espn.com",
+                "Referer": "https://www.espn.com/",
+            },
         )
 
     async def __aenter__(self) -> ESPNClient:
