@@ -16,13 +16,13 @@
 <body class="bg-slate-950 text-slate-100 min-h-screen">
   <script>
     // 请填入你的 Supabase 项目地址与 anon public key
-    const SUPABASE_URL = window.DFIS_SUPABASE_URL || "https://gsucexlwxeuzlwnmlnbt.supabase.co";
-    const SUPABASE_ANON_KEY = window.DFIS_SUPABASE_KEY || "sb_publishable_iLco-p-9OOLAvhF-KEQiWw_hnvXd4sb";
+    const SUPABASE_URL = window.DFIS_SUPABASE_URL || "https://YOUR_PROJECT.supabase.co";
+    const SUPABASE_ANON_KEY = window.DFIS_SUPABASE_KEY || "YOUR_SUPABASE_ANON_KEY";
   </script>
 
   <div class="max-w-7xl mx-auto px-4 py-5">
     <!-- 顶部栏 -->
-    <header class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-800">
+    <header id="topHeader" class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-800">
       <div>
         <h1 class="text-xl font-bold tracking-tight text-white flex items-center gap-2">
           <span>DFIS 量化预测看板</span>
@@ -32,7 +32,7 @@
       </div>
       <div class="flex items-center gap-2">
         <span id="lastSyncText" class="text-xs text-slate-400">尚未同步</span>
-        <button type="button" onclick="loadAllData(true)" class="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition">
+        <button type="button" onclick="loadAllData(true)" class="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition touch-manipulation">
           刷新数据
         </button>
       </div>
@@ -41,14 +41,14 @@
     <!-- 主体两栏 -->
     <main class="grid grid-cols-1 lg:grid-cols-12 gap-5 mt-5 items-start">
       <!-- 左侧赛事列表（自然滚动 + 超过 24 小时完赛折叠进历史记录） -->
-      <section class="lg:col-span-4 space-y-3">
+      <section id="matchListSection" class="lg:col-span-4 space-y-3 scroll-mt-4">
         <div class="flex items-center justify-between">
           <h2 class="text-sm font-semibold text-slate-300">赛事列表</h2>
           <div class="flex gap-1 text-xs" id="filterBar">
-            <button type="button" data-filter="ALL" class="filter-btn px-2 py-1 rounded bg-sky-600 text-white">全部</button>
-            <button type="button" data-filter="IN_PLAY" class="filter-btn px-2 py-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700">滚球</button>
-            <button type="button" data-filter="SCHEDULED" class="filter-btn px-2 py-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700">未赛</button>
-            <button type="button" data-filter="FINISHED" class="filter-btn px-2 py-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700">完赛</button>
+            <button type="button" data-filter="ALL" class="filter-btn px-2 py-1 rounded bg-sky-600 text-white touch-manipulation">全部</button>
+            <button type="button" data-filter="IN_PLAY" class="filter-btn px-2 py-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700 touch-manipulation">滚球</button>
+            <button type="button" data-filter="SCHEDULED" class="filter-btn px-2 py-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700 touch-manipulation">未赛</button>
+            <button type="button" data-filter="FINISHED" class="filter-btn px-2 py-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700 touch-manipulation">完赛</button>
           </div>
         </div>
         <div id="matchList" class="space-y-2.5">
@@ -57,7 +57,7 @@
       </section>
 
       <!-- 右侧比赛详情 -->
-      <section id="detailPanel" class="lg:col-span-8 space-y-4">
+      <section id="detailPanel" class="lg:col-span-8 space-y-4 scroll-mt-3">
         <div class="p-8 rounded-2xl bg-slate-900/70 border border-slate-800 text-center text-slate-400 text-sm">
           从左侧选择一场比赛查看详情、预测矩阵、概率走势与赛后复盘
         </div>
@@ -70,7 +70,7 @@
     <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full max-h-[85vh] overflow-y-auto custom-scroll p-5 space-y-4">
       <div class="flex items-center justify-between border-b border-slate-800 pb-3">
         <h3 class="text-base font-bold text-white">DFIS 全量参数与 AI 替补评估明细</h3>
-        <button type="button" onclick="closeCalcModal()" class="text-slate-400 hover:text-white text-sm px-2 py-1">关闭 ✕</button>
+        <button type="button" onclick="closeCalcModal()" class="text-slate-400 hover:text-white text-sm px-2 py-1 touch-manipulation">关闭 ✕</button>
       </div>
       <div id="calcModalBody" class="text-xs text-slate-300 space-y-3"></div>
     </div>
@@ -140,9 +140,9 @@
       btn.addEventListener("click", () => {
         currentFilter = btn.dataset.filter;
         document.querySelectorAll(".filter-btn").forEach(b => {
-          b.className = "filter-btn px-2 py-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700";
+          b.className = "filter-btn px-2 py-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700 touch-manipulation";
         });
-        btn.className = "filter-btn px-2 py-1 rounded bg-sky-600 text-white";
+        btn.className = "filter-btn px-2 py-1 rounded bg-sky-600 text-white touch-manipulation";
         renderMatchList();
       });
     });
@@ -449,13 +449,18 @@
       );
 
       return `
-        <div onclick="selectMatch('${m.match_id}')"
-             class="p-3 rounded-xl border cursor-pointer transition ${active
+        <button type="button"
+             data-match-id="${m.match_id}"
+             onclick="selectMatch('${m.match_id}', true)"
+             class="w-full text-left block p-3 rounded-xl border cursor-pointer touch-manipulation select-none transition active:scale-[0.99] ${active
                ? "bg-slate-800/95 border-sky-500/70 shadow-lg shadow-sky-950/30"
                : "bg-slate-900/75 border-slate-800 hover:border-slate-700"}">
           <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400 mb-1.5">
             <span>${m.league || ""}</span>
-            ${statusBadge(m.status)}
+            <div class="flex items-center gap-1.5">
+              ${statusBadge(m.status)}
+              <span class="lg:hidden text-[10px] text-sky-400 font-medium">详情 ›</span>
+            </div>
           </div>
           <div class="flex items-center justify-between gap-2 text-sm font-semibold text-white">
             <span class="truncate">${m.home_team}</span>
@@ -464,7 +469,7 @@
           </div>
           ${extraFooterHTML}
           ${barHTML}
-        </div>
+        </button>
       `;
     }
 
@@ -497,7 +502,7 @@
         archiveSectionHTML = `
           <div class="pt-2 border-t border-slate-800/80">
             <button type="button" onclick="toggleArchivedHistory()"
-                    class="w-full px-3 py-2 rounded-xl bg-slate-900/85 hover:bg-slate-800/85 border border-slate-800 text-xs text-slate-300 flex items-center justify-between transition">
+                    class="w-full px-3 py-2 rounded-xl bg-slate-900/85 hover:bg-slate-800/85 border border-slate-800 text-xs text-slate-300 flex items-center justify-between transition touch-manipulation">
               <span>历史记录（结束超过 24 小时 · ${archivedOlder.length} 场）</span>
               <span class="text-slate-400">${showArchivedHistory ? "收起 ▲" : "展开 ▼"}</span>
             </button>
@@ -509,10 +514,27 @@
       box.innerHTML = `${activeListHTML}${archiveSectionHTML}`;
     }
 
-    function selectMatch(matchId) {
+    function selectMatch(matchId, userTriggered = false) {
       selectedMatchId = matchId;
       renderMatchList();
       renderDetailPanel();
+
+      // 移动端（单栏布局）点击比赛后自动平滑滚动到详情面板
+      if (userTriggered && window.innerWidth < 1024) {
+        const panel = document.getElementById("detailPanel");
+        if (panel) {
+          requestAnimationFrame(() => {
+            panel.scrollIntoView({ behavior: "smooth", block: "start" });
+          });
+        }
+      }
+    }
+
+    function scrollToMatchList() {
+      const listSection = document.getElementById("matchListSection") || document.getElementById("matchList");
+      if (listSection) {
+        listSection.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
     }
 
     function buildPrematchMatrixHTML(m, snap) {
@@ -934,6 +956,14 @@
           : `<div class="text-xs text-slate-400 py-4 text-center">暂无时间点快照记录</div>`;
 
         panel.innerHTML = `
+          <!-- 手机端悬浮返回栏 -->
+          <div class="lg:hidden sticky top-2 z-20 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-900/95 backdrop-blur border border-slate-700/80 shadow-lg">
+            <button type="button" onclick="scrollToMatchList()" class="px-3 py-1 rounded-lg bg-sky-600/20 border border-sky-500/40 text-xs font-medium text-sky-300 active:bg-sky-600/35 touch-manipulation">
+              ↑ 返回赛事列表
+            </button>
+            <span class="text-[11px] text-slate-300 truncate max-w-[55%]">${m.home_team} vs ${m.away_team}</span>
+          </div>
+
           <div class="p-5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex items-center gap-2 text-xs text-slate-400">
@@ -943,7 +973,7 @@
               </div>
               <div class="flex items-center gap-2">
                 ${statusBadge(m.status)}
-                <button type="button" onclick="openCalcModal('${m.match_id}')" class="px-2.5 py-1 text-xs rounded-lg bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 border border-sky-500/40 transition">
+                <button type="button" onclick="openCalcModal('${m.match_id}')" class="px-2.5 py-1 text-xs rounded-lg bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 border border-sky-500/40 transition touch-manipulation">
                   查看计算过程
                 </button>
               </div>
@@ -970,7 +1000,7 @@
               <div>
                 <h3 class="text-sm font-bold text-white">${isFin ? "全流程概率走势折线与关键转折复盘" : "胜平负概率走势折线与时间点记录"}</h3>
                 <p class="text-xs text-slate-400 mt-0.5">
-                  鼠标悬停折线节点可查看具体进球/伤退/换人及 AI 星级评价；蓝底为赛前阶段，琥珀底及虚线右侧为赛中阶段
+                  点击或悬停折线节点可查看具体进球/伤退/换人及 AI 星级评价；蓝底为赛前阶段，琥珀底及虚线右侧为赛中阶段
                 </p>
               </div>
             </div>
