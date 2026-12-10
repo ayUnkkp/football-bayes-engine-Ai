@@ -1,5 +1,6 @@
 """Anonymous, read-only endpoints for the public DFIS website."""
 
+import logging
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -10,6 +11,7 @@ from app.data.providers.gemini import GeminiUnavailable, explain_prediction
 from app.core.config import get_settings
 
 router = APIRouter(prefix="/api", tags=["public"])
+logger = logging.getLogger(__name__)
 
 
 def _database():
@@ -38,25 +40,81 @@ def list_fixtures(
     if from_date and to_date and from_date > to_date:
         raise HTTPException(status_code=422, detail="from_date must not exceed to_date")
 
-    query = (
-        _database()
-        .table("matches")
-        .select(
-            "match_id,kickoff_at,status,home_score,away_score,"
-            "home:teams!matches_home_team_id_fkey(team_id,canonical_name),"
-            "away:teams!matches_away_team_id_fkey(team_id,canonical_name),"
-            "competition:competitions(competition_id,canonical_name,season)"
+    database = _database()
+    try:
+        query = database.table("matches").select(
+            "match_id,kickoff_at,status,home_score,away_score,home_team_id,away_team_id,competition_id"
         )
-    )
-    if from_date:
-        query = query.gte("kickoff_at", from_date.astimezone(timezone.utc).isoformat())
-    if to_date:
-        query = query.lte("kickoff_at", to_date.astimezone(timezone.utc).isoformat())
-    if status:
-        query = query.eq("status", status.upper())
-    result = query.order("kickoff_at").limit(limit).execute()
+        if from_date:
+            query = query.gte("kickoff_at", from_date.astimezone(timezone.utc).isoformat())
+        if to_date:
+            query = query.lte("kickoff_at", to_date.astimezone(timezone.utc).isoformat())
+        if status:
+            query = query.eq("status", status.lower())
+        result = query.order("kickoff_at").limit(limit).execute()
+        matches = result.data or []
+        team_ids = list({
+            team_id
+            for item in matches
+            for team_id in (item.get("home_team_id"), item.get("away_team_id"))
+            if team_id
+        })
+        competition_ids = list({item["competition_id"] for item in matches if item.get("competition_id")})
+        teams = (
+            database.table("teams").select("team_id,canonical_name").in_("team_id", team_ids).execute().data
+            if team_ids else []
+        )
+        competitions = (
+            database.table("competitions")
+            .select("competition_id,canonical_name,season")
+            .in_("competition_id", competition_ids)
+            .execute()
+            .data
+            if competition_ids else []
+        )
+        source_rows = (
+            database.table("competition_sources")
+            .select("competition_id,provider,last_synced_at")
+            .in_("competition_id", competition_ids)
+            .execute()
+            .data
+            if competition_ids else []
+        )
+    except Exception as exc:
+        logger.exception("Could not read canonical fixtures from Supabase")
+        raise HTTPException(
+            status_code=503,
+            detail="Fixture database query failed. Check canonical table columns and Supabase schema.",
+        ) from exc
+
+    team_by_id = {str(item["team_id"]): item for item in (teams or [])}
+    competition_by_id = {str(item["competition_id"]): item for item in (competitions or [])}
+    source_by_competition = {}
+    for source in source_rows or []:
+        key = str(source.get("competition_id"))
+        current = source_by_competition.get(key)
+        if current is None or str(source.get("last_synced_at") or "") > str(current.get("last_synced_at") or ""):
+            source_by_competition[key] = source
+    items = []
+    for item in matches:
+        row = dict(item)
+        row["home"] = team_by_id.get(str(item.get("home_team_id")))
+        row["away"] = team_by_id.get(str(item.get("away_team_id")))
+        row["competition"] = competition_by_id.get(str(item.get("competition_id")))
+        source = source_by_competition.get(str(item.get("competition_id")))
+        row["source"] = source.get("provider") if source else None
+        row["source_updated_at"] = source.get("last_synced_at") if source else None
+        row.pop("home_team_id", None)
+        row.pop("away_team_id", None)
+        row.pop("competition_id", None)
+        items.append(row)
     response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
-    return {"items": result.data or [], "count": len(result.data or [])}
+    source_sync_times = [item["source_updated_at"] for item in items if item.get("source_updated_at")]
+    return {
+        "items": items,
+        "count": len(items),
+        "last_source_sync_at": max(source_sync_times) if source_sync_times else None,
+    }
 
 
 @router.get("/matches/{match_id}/prediction")

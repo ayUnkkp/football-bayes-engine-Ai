@@ -32,6 +32,18 @@ class Settings(BaseSettings):
         validation_alias="DFIS_API_BUDGET_DB_PATH",
     )
     api_football_timeout_seconds: float = Field(default=20.0, gt=0)
+    api_football_leagues: str = Field(
+        default="39,140,135", validation_alias="DFIS_API_FOOTBALL_LEAGUES"
+    )
+    api_football_live_poll_minutes: int = Field(
+        default=30, ge=15, le=60, validation_alias="DFIS_API_FOOTBALL_LIVE_POLL_MINUTES"
+    )
+    espn_soccer_leagues: str = Field(
+        default="ger.1=Bundesliga,fra.1=Ligue 1,uefa.champions=UEFA Champions League",
+        validation_alias="DFIS_ESPN_SOCCER_LEAGUES",
+    )
+    sync_lookahead_days: int = Field(default=150, gt=0, le=366, validation_alias="DFIS_SYNC_LOOKAHEAD_DAYS")
+    espn_timeout_seconds: float = Field(default=20.0, gt=0, validation_alias="DFIS_ESPN_TIMEOUT_SECONDS")
     supabase_url: str | None = Field(default=None, validation_alias="SUPABASE_URL")
     supabase_service_role_key: SecretStr | None = Field(
         default=None, validation_alias="SUPABASE_SERVICE_ROLE_KEY"

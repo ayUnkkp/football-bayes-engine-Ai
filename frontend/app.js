@@ -14,6 +14,7 @@
     filter: "all",
     mode: "preview",
     checkedAt: null,
+    sourceSyncAt: null,
     error: null,
     selectedId: null,
     selectionToken: 0,
@@ -178,7 +179,14 @@
       byId("metric-latest-caption").textContent = "No fixture dates yet";
     }
     byId("last-checked").textContent = formatChecked(state.checkedAt);
+    byId("dataset-freshness").textContent = state.sourceSyncAt
+      ? "Source sync " + formatDate(state.sourceSyncAt, { dateStyle: "medium", timeStyle: "short" })
+      : (state.mode === "ready" ? "Source sync time unavailable" : "Not reported by the API");
     renderCoverage();
+  }
+
+  function providerLabel(source) {
+    return source === "api_football" ? "API-Football" : (source === "espn" ? "ESPN" : "");
   }
 
   function renderFixtures() {
@@ -217,9 +225,10 @@
       var date = new Date(fixture.kickoff_at);
       var score = fixture.home_score != null && fixture.away_score != null;
       var isSelected = String(fixture.match_id) === String(state.selectedId);
+      var source = providerLabel(fixture.source);
       return '<button class="fixture-card' + (isSelected ? " is-selected" : "") + '" type="button" data-match-id="' + escapeHtml(fixture.match_id) + '" aria-pressed="' + (isSelected ? "true" : "false") + '">' +
         '<span class="fixture-date"><b>' + (Number.isNaN(date.getTime()) ? "—" : escapeHtml(formatDate(date, { day: "2-digit" }))) + '</b><span>' + (Number.isNaN(date.getTime()) ? "TBD" : escapeHtml(formatDate(date, { weekday: "short", month: "short" }))) + '</span></span>' +
-        '<span class="fixture-main"><span class="fixture-comp"><i class="competition-mark" aria-hidden="true"></i>' + escapeHtml(currentCompetitionName(fixture)) + " · " + escapeHtml(fixture.competition && fixture.competition.season || "") + '</span>' +
+        '<span class="fixture-main"><span class="fixture-comp"><i class="competition-mark" aria-hidden="true"></i>' + escapeHtml(currentCompetitionName(fixture)) + " · " + escapeHtml(fixture.competition && fixture.competition.season || "") + (source ? " · " + escapeHtml(source) : "") + '</span>' +
         '<span class="fixture-teams"><span class="team-name">' + escapeHtml(home.canonical_name || home.name) + '</span><span aria-hidden="true">—</span><span class="team-name">' + escapeHtml(away.canonical_name || away.name) + '</span></span></span>' +
         '<span class="score-or-time">' + (score ? '<b class="fixture-score">' + escapeHtml(fixture.home_score) + ' : ' + escapeHtml(fixture.away_score) + '</b>' : '<b class="fixture-time">' + (Number.isNaN(date.getTime()) ? "TBC" : escapeHtml(formatClock(date))) + '</b>') +
         '<span class="status-badge' + statusClass(fixture.status) + '">' + escapeHtml(statusLabel(fixture.status)) + '</span></span></button>';
@@ -382,6 +391,7 @@
   }
 
   async function refreshDashboard() {
+    if (state.mode === "loading") return;
     if (!state.apiBaseUrl) {
       state.mode = "preview";
       state.error = null;
@@ -411,11 +421,15 @@
 
     if (fixtures.status === "fulfilled" && fixtures.value && Array.isArray(fixtures.value.items)) {
       state.fixtures = fixtures.value.items;
+      state.sourceSyncAt = fixtures.value.last_source_sync_at || null;
       state.mode = "ready";
       state.error = null;
-      setNotice("success", "Public fixture feed connected", "Showing the latest response from DFIS. Dataset sync time is not included in the API yet.");
+      setNotice("success", "Public fixture feed connected", state.sourceSyncAt
+        ? "Stored from API-Football and ESPN sources. Latest source sync: " + formatDate(state.sourceSyncAt, { dateStyle: "medium", timeStyle: "short" })
+        : "The API is connected. Source update time will appear after the first scheduled import.");
     } else {
       state.fixtures = [];
+      state.sourceSyncAt = null;
       state.mode = "error";
       state.error = fixtures.status === "rejected" ? fixtures.reason : new Error("The fixture endpoint returned an unexpected response.");
       var message = state.error && state.error.message || "The fixture feed is not ready.";
@@ -471,6 +485,7 @@
     renderMetrics();
     renderCoverage();
     refreshDashboard();
+    window.setInterval(refreshDashboard, 60000);
   }
 
   document.addEventListener("DOMContentLoaded", init);

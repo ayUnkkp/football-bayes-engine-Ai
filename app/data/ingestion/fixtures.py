@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Mapping
 from uuid import uuid4
 
-from app.data.normalization.fixtures import normalize_api_football_fixture
+from app.data.normalization.fixtures import NormalizedFixture, normalize_api_football_fixture
 from app.data.normalization.teams import normalize_team_name
 from app.data.providers.api_football import ApiFootballClient
 
@@ -42,18 +43,38 @@ class FixtureIngestionService:
     def ingest_records(
         self, records: list[Mapping[str, Any]]
     ) -> FixtureIngestionSummary:
-        imported = 0
         skipped = 0
+        normalized: list[NormalizedFixture] = []
         for raw_record in records:
             try:
                 fixture = normalize_api_football_fixture(raw_record)
+            except (KeyError, TypeError, ValueError):
+                skipped += 1
+                continue
+            normalized.append(fixture)
+        return self.ingest_normalized_records(
+            normalized, received=len(records), skipped=skipped
+        )
+
+    def ingest_normalized_records(
+        self,
+        records: list[NormalizedFixture],
+        *,
+        received: int | None = None,
+        skipped: int = 0,
+    ) -> FixtureIngestionSummary:
+        imported = 0
+        for fixture in records:
+            try:
                 self._ingest_one(fixture)
             except (KeyError, TypeError, ValueError):
                 skipped += 1
                 continue
             imported += 1
         return FixtureIngestionSummary(
-            received=len(records), imported=imported, skipped=skipped
+            received=received if received is not None else len(records) + skipped,
+            imported=imported,
+            skipped=skipped,
         )
 
     def _ingest_one(self, fixture: Any) -> None:
@@ -80,6 +101,24 @@ class FixtureIngestionService:
             .execute()
         )
         competition_id = _required_id(competition_response.data, "competition_id")
+
+        provider_competition_id = str(fixture.league_id)
+        self._db.table("competition_sources").upsert(
+            {
+                "competition_id": competition_id,
+                "provider": self._provider,
+                "provider_competition_id": provider_competition_id,
+                "provider_competition_name": fixture.competition_name,
+                "provider_country": fixture.competition_country,
+                "season": fixture.season,
+                "priority_tier": "core",
+                "data_tier": "standard_match_data",
+                "coverage": {"fixtures": True, "events": True},
+                "raw_payload": {"provider": self._provider},
+                "last_synced_at": datetime.now(timezone.utc).isoformat(),
+            },
+            on_conflict="provider,provider_competition_id,season",
+        ).execute()
 
         source_lookup = (
             self._db.table("match_sources")
@@ -117,6 +156,7 @@ class FixtureIngestionService:
                 "raw_competition_name": fixture.competition_name,
                 "raw_home_team": fixture.home_team_name,
                 "raw_away_team": fixture.away_team_name,
+                "last_synced_at": datetime.now(timezone.utc).isoformat(),
             },
             on_conflict="provider,provider_match_id",
         ).execute()

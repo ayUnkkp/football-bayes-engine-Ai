@@ -32,10 +32,15 @@ async with ApiFootballClient() as api:
     matches = await api.fixtures_for_date("2026-12-10")
 ```
 
-## Important boundaries
+## Scheduled fixture updates
 
-This commit provides the HTTP adapter, not the complete ingestion runtime.
-Persistent quota accounting, scheduling, raw-payload storage, canonical normalization,
-and exactly-once match processing remain separate implementation steps.
-The free plan currently advertises 100 requests/day and 10 requests/minute;
-DFIS must reserve capacity centrally before production polling is enabled.
+The provider adapter is used by `app.jobs.sync_fixtures` for scheduled and live batches.
+The default provider assignment is Premier League, La Liga and Serie A. A daily Cron run
+fetches a rolling fixture window; a live Cron checks Supabase kickoff windows before
+calling the batched `live=all` endpoint. API-Football live calls default to at most every
+30 minutes. See [backend deployment](deploy-backend.md) for the exact Render job setup.
+
+The internal SQLite ledger counts a run's dispatched calls, while Cron runs themselves
+do not share a persistent disk. The job bounds API-Football calls by configured leagues
+and polling cadence; account for calls from any other service sharing the same API key.
+Tune `DFIS_API_FOOTBALL_LIVE_POLL_MINUTES` to the account's actual quota.

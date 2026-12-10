@@ -36,4 +36,4 @@ The dashboard reports when it last checked the API. The current backend does not
 
 ## Current backend readiness
 
-The read endpoints are present, but the repository does not yet include a production ingestion worker or a process that persists prediction and team-strength snapshots. Deploying the static site alone therefore produces a useful connected or preview state, not a populated live prediction dashboard. See [backend deployment](deploy-backend.md) and [prediction design](prediction-design.md) for the remaining backend work.
+The repository includes scheduled multi-source fixture ingestion; create the two Render Cron jobs from [backend deployment](deploy-backend.md) to populate and refresh the match calendar. Prediction and team-strength snapshots still require a separate model pipeline. Deploying the static site alone therefore does not generate forecasts or AI commentary without persisted model data.

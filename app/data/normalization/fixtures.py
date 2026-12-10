@@ -18,7 +18,7 @@ CANCELLED_STATUSES = {"CANC", "ABD", "AWD", "WO"}
 @dataclass(frozen=True, slots=True)
 class NormalizedFixture:
     provider_match_id: str
-    league_id: int
+    league_id: int | str
     competition_name: str
     competition_country: str | None
     season: str
@@ -91,7 +91,6 @@ def normalize_api_football_fixture(payload: Mapping[str, Any]) -> NormalizedFixt
         else CompetitionType.CUP if "cup" in league_type
         else CompetitionType.OTHER
     )
-
     return NormalizedFixture(
         provider_match_id=str(provider_id),
         league_id=league_id,
@@ -110,6 +109,96 @@ def normalize_api_football_fixture(payload: Mapping[str, Any]) -> NormalizedFixt
     )
 
 
+def normalize_espn_event(
+    payload: Mapping[str, Any], *, league_slug: str, competition_name: str
+) -> NormalizedFixture:
+    """Map one ESPN soccer scoreboard event to the canonical fixture shape.
+
+    ESPN's public scoreboard feed is undocumented. Keep this parser defensive and
+    make the league-to-canonical-name mapping explicit in backend configuration.
+    """
+    event_id = payload.get("id")
+    kickoff_raw = payload.get("date")
+    season_data = payload.get("season") or {}
+    season = season_data.get("year") if isinstance(season_data, Mapping) else None
+    competitions = payload.get("competitions") or []
+    competition = competitions[0] if competitions and isinstance(competitions[0], Mapping) else {}
+    competitors = competition.get("competitors") or []
+    status = competition.get("status") or payload.get("status") or {}
+    status_type = status.get("type") or {}
+    state = str(status_type.get("state") or "pre").casefold()
+    description = str(status_type.get("description") or "").casefold()
+
+    if event_id is None or not str(event_id).strip():
+        raise ValueError("ESPN event id is required")
+    if not isinstance(kickoff_raw, str):
+        raise ValueError("ESPN event date is required")
+    if isinstance(season, bool) or not isinstance(season, int) or season < 1900:
+        raise ValueError("ESPN season year is required")
+    if not isinstance(competitors, list) or len(competitors) < 2:
+        raise ValueError("ESPN event must contain two competitors")
+    by_side = {
+        str(item.get("homeAway")): item
+        for item in competitors
+        if isinstance(item, Mapping)
+    }
+    home = (by_side.get("home") or {}).get("team") or {}
+    away = (by_side.get("away") or {}).get("team") or {}
+    home_name = home.get("displayName") or home.get("name")
+    away_name = away.get("displayName") or away.get("name")
+    if not isinstance(home_name, str) or not home_name.strip():
+        raise ValueError("ESPN home team name is required")
+    if not isinstance(away_name, str) or not away_name.strip():
+        raise ValueError("ESPN away team name is required")
+
+    try:
+        kickoff_at = datetime.fromisoformat(kickoff_raw.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("ESPN event date must be ISO-8601") from exc
+    if kickoff_at.tzinfo is None or kickoff_at.utcoffset() is None:
+        raise ValueError("ESPN event date must include a timezone")
+
+    if state == "in":
+        normalized_status = MatchStatus.LIVE
+    elif state == "post" or status_type.get("completed") is True:
+        normalized_status = MatchStatus.FINISHED
+    elif "postpon" in description or "delayed" in description:
+        normalized_status = MatchStatus.POSTPONED
+    elif "cancel" in description:
+        normalized_status = MatchStatus.CANCELLED
+    else:
+        normalized_status = MatchStatus.SCHEDULED
+
+    home_score = _espn_score(by_side.get("home", {}).get("score"), "home score")
+    away_score = _espn_score(by_side.get("away", {}).get("score"), "away score")
+    if normalized_status == MatchStatus.SCHEDULED:
+        home_score = away_score = None
+    if (home_score is None) != (away_score is None):
+        home_score = away_score = None
+    if normalized_status == MatchStatus.FINISHED and home_score is None:
+        raise ValueError("finished ESPN event must include both scores")
+
+    return NormalizedFixture(
+        provider_match_id=str(event_id),
+        league_id=league_slug,
+        competition_name=competition_name,
+        competition_country=None,
+        season=str(season),
+        competition_type=(
+            CompetitionType.CUP
+            if any(token in league_slug.casefold() for token in ("champions", "cup", "world"))
+            else CompetitionType.LEAGUE
+        ),
+        kickoff_at=kickoff_at.astimezone(timezone.utc),
+        status=normalized_status,
+        home_team_name=home_name.strip(),
+        away_team_name=away_name.strip(),
+        home_team_country=None,
+        away_team_country=None,
+        home_score=home_score,
+        away_score=away_score,
+    )
+
 def _required_mapping(value: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     result = value.get(key)
     if not isinstance(result, Mapping):
@@ -122,6 +211,16 @@ def _optional_text(value: Any) -> str | None:
         return None
     text = str(value).strip()
     return text or None
+
+
+def _espn_score(value: Any, field: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        if not value.strip().isdigit():
+            raise ValueError(f"{field} must be a non-negative integer")
+        value = int(value.strip())
+    return _optional_nonnegative_int(value, field)
 
 
 def _optional_nonnegative_int(value: Any, field: str) -> int | None:

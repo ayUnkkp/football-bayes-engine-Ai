@@ -81,8 +81,21 @@ competition volume and API coverage are measured.
 - Completed matches update long-term model parameters once, after final status is
   confirmed. Polling the same final score must not train the model repeatedly.
 
-## Implementation status
+## Current fixture-sync implementation
 
-The cadence and pure scheduling rules are implemented and unit-testable. A persistent
-request ledger, provider adapter, event store, and background worker are still required
-before this policy can run automatically against the API.
+Render Cron invokes `python -m app.jobs.sync_fixtures schedule` once daily. It requests a
+150-day API-Football window for the configured leagues and monthly ESPN scoreboards for
+the current month through the lookahead window. `python -m app.jobs.sync_fixtures live`
+runs every 15 minutes, checks Supabase for kickoff windows first, polls API-Football no
+more often than every 30 minutes by default, and polls ESPN hourly. The public website
+rechecks the canonical fixture endpoint once per minute.
+
+The provider assignment is explicit to prevent duplicate feeds: API-Football covers
+Premier League, La Liga and Serie A; ESPN covers Bundesliga, Ligue 1 and UEFA Champions
+League. Change `DFIS_API_FOOTBALL_LEAGUES` and `DFIS_ESPN_SOCCER_LEAGUES` together if you
+move a competition between providers. ESPN's scoreboard is undocumented and can change.
+
+The live polling cadence is best-effort. It is not a one-minute event guarantee, and
+provider quota, service availability, or delayed source updates can delay displayed
+scores. News, lineups, injury refreshes, historical model training and prediction
+snapshot generation still require separate ingestion/model jobs.
