@@ -16,8 +16,8 @@
 <body class="bg-slate-950 text-slate-100 min-h-screen">
   <script>
     // 请填入你的 Supabase 项目地址与 anon public key
-    const SUPABASE_URL = window.DFIS_SUPABASE_URL || "https://gsucexlwxeuzlwnmlnbt.supabase.co";
-    const SUPABASE_ANON_KEY = window.DFIS_SUPABASE_KEY || "sb_publishable_iLco-p-9OOLAvhF-KEQiWw_hnvXd4sb";
+    const SUPABASE_URL = window.DFIS_SUPABASE_URL || "https://YOUR_PROJECT.supabase.co";
+    const SUPABASE_ANON_KEY = window.DFIS_SUPABASE_KEY || "YOUR_SUPABASE_ANON_KEY";
   </script>
 
   <div class="max-w-7xl mx-auto px-4 py-5">
@@ -26,9 +26,9 @@
       <div>
         <h1 class="text-xl font-bold tracking-tight text-white flex items-center gap-2">
           <span>DFIS 量化预测看板</span>
-          <span class="text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">V1.0</span>
+          <span class="text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">V1.2</span>
         </h1>
-        <p class="text-xs text-slate-400 mt-0.5">对数线性泊松 + Dixon-Coles 修正 · 赛前矩阵 / 赛中滚球 / 赛后复盘</p>
+        <p class="text-xs text-slate-400 mt-0.5">对数线性泊松 + Dixon-Coles 修正 · 赛前矩阵 / 赛中具体事件追踪 / 赛后复盘</p>
       </div>
       <div class="flex items-center gap-2">
         <span id="lastSyncText" class="text-xs text-slate-400">尚未同步</span>
@@ -194,10 +194,15 @@
       const clk = String(meta?.clock_label || "");
       const minVal = Number(snap?.minute || 0);
       if (lbl.includes("赛前") || lbl.includes("首发")) return true;
-      if (lbl.includes("中场") || lbl.includes("滚球") || lbl.includes("开球") || lbl.includes("关键事件") || lbl.includes("节点")) {
+      if (
+        lbl.includes("中场") || lbl.includes("滚球") || lbl.includes("开球") ||
+        lbl.includes("事件") || lbl.includes("节点") || lbl.includes("进球") ||
+        lbl.includes("红牌") || lbl.includes("黄牌") || lbl.includes("换人") ||
+        lbl.includes("尾声") || lbl.includes("完赛")
+      ) {
         return false;
       }
-      if (clk.includes("中场") || clk.includes("+") || minVal > 0) return false;
+      if (clk.includes("中场") || clk.includes("完赛") || clk.includes("+") || minVal > 0) return false;
       return true;
     }
 
@@ -727,6 +732,24 @@
       `;
     }
 
+    function buildEventBadgesHTML(meta) {
+      if (Array.isArray(meta.new_events) && meta.new_events.length > 0) {
+        const badges = meta.new_events.map(evItem => {
+          let badgeCls = "bg-slate-800/90 text-slate-200 border-slate-700";
+          if (evItem.type === "goal") badgeCls = "bg-emerald-950/70 text-emerald-300 border-emerald-600/50 font-medium";
+          else if (evItem.type === "red_card") badgeCls = "bg-rose-950/75 text-rose-300 border-rose-600/50 font-medium";
+          else if (evItem.type === "yellow_card") badgeCls = "bg-amber-950/70 text-amber-300 border-amber-600/50";
+          else if (evItem.type === "sub") badgeCls = "bg-indigo-950/65 text-indigo-300 border-indigo-600/40";
+          return `<span class="inline-block px-2 py-0.5 rounded-md border text-[11px] ${badgeCls}">${evItem.text_cn}</span>`;
+        }).join(" ");
+        return `<div class="flex flex-wrap gap-1.5 pt-0.5">${badges}</div>`;
+      }
+      if (meta.event_desc) {
+        return `<div class="text-xs text-amber-200/90">动态：${meta.event_desc}</div>`;
+      }
+      return "";
+    }
+
     function renderDetailPanel() {
       const panel = document.getElementById("detailPanel");
       if (!panel) return;
@@ -835,6 +858,7 @@
               const clockTag = meta.clock_label
                 ? meta.clock_label
                 : (Number(s.minute || 0) > 0 ? `${s.minute}'` : "赛前");
+              const eventBadgesHTML = buildEventBadgesHTML(meta);
 
               return `
                 <div class="p-3 rounded-xl border space-y-1.5 ${cardBorder}">
@@ -850,7 +874,7 @@
                       客 ${fmtPct(s.prob_away)} (${fmtDelta(dA)})
                     </div>
                   </div>
-                  ${meta.event_desc ? `<div class="text-xs text-amber-200/90">事件：${meta.event_desc}</div>` : ""}
+                  ${eventBadgesHTML}
                   ${meta.rationale_desc ? `<div class="text-[11px] text-slate-400 leading-relaxed">依据：${meta.rationale_desc}</div>` : ""}
                 </div>
               `;
@@ -894,7 +918,7 @@
               <div>
                 <h3 class="text-sm font-bold text-white">${isFin ? "全流程概率走势折线与关键转折复盘" : "胜平负概率走势折线与时间点记录"}</h3>
                 <p class="text-xs text-slate-400 mt-0.5">
-                  蓝底为赛前阶段，琥珀底及虚线右侧为赛中阶段（含中场/补时），下方清单可独立滑动
+                  鼠标悬停折线节点可查看具体进球/换人/得牌明细；蓝底为赛前阶段，琥珀底及虚线右侧为赛中阶段
                 </p>
               </div>
             </div>
@@ -996,13 +1020,16 @@
         const t = fmtTimeShort(s.created_at);
         const clkPart = meta.clock_label ? ` ${meta.clock_label}` : (Number(s.minute || 0) > 0 ? ` ${s.minute}'` : "");
         const phaseTag = isPrematchSnapshot(s) ? "[赛前]" : "[赛中]";
-        const star = ev && ev.maxSwingIdx === idx ? "★" : "";
+        const hasConcreteEvent = Array.isArray(meta.new_events) && meta.new_events.length > 0;
+        const star = (ev && ev.maxSwingIdx === idx) ? "★" : (hasConcreteEvent ? "●" : "");
         return `${star}${phaseTag}${t}${clkPart} · ${s.stage_label || "节点"}`;
       });
 
-      const pointRadii = snaps.map((_, idx) => {
+      const pointRadii = snaps.map((s, idx) => {
+        const meta = getMeta(s);
+        const hasConcreteEvent = Array.isArray(meta.new_events) && meta.new_events.length > 0;
         if (ev && ev.maxSwingIdx === idx) return 6;
-        if (ev && ev.turningIndices && ev.turningIndices.has(idx)) return 4.5;
+        if ((ev && ev.turningIndices && ev.turningIndices.has(idx)) || hasConcreteEvent) return 4.5;
         return 2.5;
       });
 
@@ -1031,7 +1058,7 @@
               tension: 0.38,
               cubicInterpolationMode: "monotone",
               pointRadius: pointRadii,
-              pointHoverRadius: 6,
+              pointHoverRadius: 6.5,
             },
             {
               label: "平局 (%)",
@@ -1043,7 +1070,7 @@
               tension: 0.38,
               cubicInterpolationMode: "monotone",
               pointRadius: pointRadii,
-              pointHoverRadius: 5.5,
+              pointHoverRadius: 6,
             },
             {
               label: `${m.away_team} 胜 (%)`,
@@ -1055,7 +1082,7 @@
               tension: 0.38,
               cubicInterpolationMode: "monotone",
               pointRadius: pointRadii,
-              pointHoverRadius: 6,
+              pointHoverRadius: 6.5,
             },
           ],
         },
@@ -1067,12 +1094,34 @@
           plugins: {
             legend: { labels: { color: "#cbd5e1", font: { size: 11 }, usePointStyle: true, boxWidth: 8 } },
             tooltip: {
-              backgroundColor: "rgba(15, 23, 42, 0.94)",
+              backgroundColor: "rgba(15, 23, 42, 0.96)",
               titleColor: "#f8fafc",
               bodyColor: "#e2e8f0",
-              borderColor: "rgba(100, 116, 139, 0.45)",
+              footerColor: "#fde68a",
+              borderColor: "rgba(100, 116, 139, 0.55)",
               borderWidth: 1,
-              padding: 10,
+              padding: 11,
+              callbacks: {
+                afterBody(items) {
+                  if (!items || !items.length) return [];
+                  const idx = items[0].dataIndex;
+                  const snap = snaps[idx];
+                  if (!snap) return [];
+                  const meta = getMeta(snap);
+                  const lines = ["────────────────────"];
+                  if (Array.isArray(meta.new_events) && meta.new_events.length > 0) {
+                    meta.new_events.forEach(evItem => {
+                      lines.push(evItem.text_cn);
+                    });
+                  } else if (meta.event_desc) {
+                    lines.push(meta.event_desc);
+                  }
+                  if (meta.lam_h !== undefined && meta.lam_a !== undefined) {
+                    lines.push(`预期进球 λ: 主 ${Number(meta.lam_h).toFixed(2)} | 客 ${Number(meta.lam_a).toFixed(2)}`);
+                  }
+                  return lines;
+                },
+              },
             },
           },
           scales: {
@@ -1131,7 +1180,7 @@
           <div>预期进球 λ：<strong class="text-sky-300">主 ${hVal}</strong> · <strong class="text-amber-300">客 ${aVal}</strong> · <strong class="text-emerald-300">合计 ${totVal}</strong> · 质检 ${(meta.flags || ["ok"]).join(", ")}</div>
           <div>赛前/首发修正：主队 ${m?.ai_home_mod ?? 1.0} · 客队 ${m?.ai_away_mod ?? 1.0} · 总节奏 ${m?.total_goals_mod ?? 1.0}</div>
           ${meta.dyn_mod_h !== undefined ? `<div>滚球动态强度：主 ${meta.dyn_mod_h} · 客 ${meta.dyn_mod_a}</div>` : ""}
-          ${meta.bench_mod_h !== undefined ? `<div>体能/替补倍率：主 ${meta.bench_mod_h} · 客 ${meta.bench_mod_a}（板凳潜力 主 ${meta.home_bench_boost ?? 1.03} / 客 ${meta.away_bench_boost ?? 1.03}）</div>` : ""}
+          ${meta.bench_mod_h !== undefined ? `<div>体能/替补倍率：主 ${meta.bench_mod_h} · 客 ${meta.bench_mod_a}</div>` : ""}
           ${meta.sot_mod_h !== undefined ? `<div>射正压制倍率：主 ${meta.sot_mod_h} · 客 ${meta.sot_mod_a}（控球 ${possText} · 射门 ${shotsText} · 射正 ${sotText}）</div>` : ""}
           ${meta.atk_mod_h !== undefined ? `<div>角球/防压倍率：攻势主 ${meta.atk_mod_h}/客 ${meta.atk_mod_a} · 防压主 ${meta.def_mod_h}/客 ${meta.def_mod_a}（角球 ${corText} · 扑救 ${svText} · 犯规 ${flText}）</div>` : ""}
           ${meta.rationale_desc ? `<div class="text-slate-400 pt-1 border-t border-slate-800/80">${meta.rationale_desc}</div>` : ""}
