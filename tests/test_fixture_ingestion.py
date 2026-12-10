@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from app.data.ingestion.fixtures import FixtureIngestionService
+from app.domain.competition_scope import is_core_competition
 
 
 class MemoryQuery:
@@ -133,27 +134,30 @@ def test_invalid_provider_fixture_is_counted_as_skipped():
     assert result.skipped == 1
 
 
-
-def test_unsupported_competition_is_skipped_without_database_writes():
+def test_competition_outside_core_group_is_still_ingested():
     database = MemorySupabase()
     service = FixtureIngestionService(database)
     payload = provider_fixture()
-    payload["league"]["id"] = 999
+    payload["league"].update(
+        {"id": 999, "name": "Eredivisie", "country": "Netherlands"}
+    )
 
     result = service.ingest_records([payload])
 
     assert result.received == 1
-    assert result.imported == 0
-    assert result.skipped == 1
-    assert database.tables == {}
+    assert result.imported == 1
+    assert result.skipped == 0
+    assert len(database.tables["matches"]) == 1
+    assert database.tables["competitions"][0]["canonical_name"] == "Eredivisie"
+    assert not is_core_competition("api_football", 999)
 
 
-def test_all_six_initial_competitions_are_accepted():
+def test_all_six_priority_competitions_are_accepted():
     database = MemorySupabase()
     service = FixtureIngestionService(database)
-    supported_ids = (39, 140, 135, 78, 61, 2)
+    core_ids = (39, 140, 135, 78, 61, 2)
     records = []
-    for index, league_id in enumerate(supported_ids):
+    for index, league_id in enumerate(core_ids):
         payload = provider_fixture()
         payload["fixture"]["id"] += index
         payload["league"]["id"] = league_id
@@ -166,3 +170,4 @@ def test_all_six_initial_competitions_are_accepted():
     assert result.skipped == 0
     assert len(database.tables["matches"]) == 6
     assert len(database.tables["match_sources"]) == 6
+    assert all(is_core_competition("api_football", item) for item in core_ids)
