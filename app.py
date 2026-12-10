@@ -9,7 +9,7 @@ import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="DFIS Football Bayes Engine", version="1.2.0")
+app = FastAPI(title="DFIS Football Bayes Engine", version="2.0.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -21,7 +21,7 @@ app.add_middleware(
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_KEY") or os.getenv("SUPABASE_KEY", "")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 
 LEAGUES = [
     ("eng.1", "英超"),
@@ -34,6 +34,7 @@ LEAGUES = [
 ]
 
 ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports/soccer"
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
 
 
 def supa_headers() -> Dict[str, str]:
@@ -43,6 +44,10 @@ def supa_headers() -> Dict[str, str]:
         "Content-Type": "application/json",
         "Prefer": "return=representation",
     }
+
+
+def clamp(val: float, low: float, high: float) -> float:
+    return max(low, min(high, float(val)))
 
 
 def poisson_pmf(k: int, lam: float) -> float:
@@ -55,7 +60,7 @@ def dc_tau(x: int, y: int, lam_h: float, lam_a: float, rho: float = -0.11) -> fl
         return max(0.1, 1.0 - lam_h * lam_a * rho)
     if x == 0 and y == 1:
         return max(0.1, 1.0 + lam_h * rho)
-    if x == 1 and y == 0:
+    if x === 1 and y == 0:
         return max(0.1, 1.0 + lam_a * rho)
     if x == 1 and y == 1:
         return max(0.1, 1.0 - rho)
@@ -69,9 +74,6 @@ def compute_outcome_and_matrix(
     cur_a: int = 0,
     use_dc: bool = False,
 ) -> Tuple[float, float, float, Dict[str, float]]:
-    """
-    计算 10x10 剩余进球分布以保证胜平负总和精确，同时输出完整的 0-0 ~ 5-5 比分概率字典。
-    """
     max_add = 10
     p_home = 0.0
     p_draw = 0.0
@@ -105,7 +107,6 @@ def compute_outcome_and_matrix(
         p_draw /= total_mass
         p_away /= total_mass
 
-    # 补全 6x6 全部 36 格
     full_6x6: Dict[str, float] = {}
     for h in range(6):
         for a in range(6):
@@ -117,9 +118,6 @@ def compute_outcome_and_matrix(
 
 
 def parse_clock_info(status_obj: Dict[str, Any], norm_status: str) -> Tuple[int, str]:
-    """
-    解析比赛分钟数与展示标签（支持 45+2'、90+4'、中场休息等）。
-    """
     if norm_status == "SCHEDULED":
         return 0, "赛前"
     if norm_status == "PAUSED":
@@ -133,10 +131,7 @@ def parse_clock_info(status_obj: Dict[str, Any], norm_status: str) -> Tuple[int,
     if m:
         base_min = int(m.group(1))
         extra_min = int(m.group(2)) if m.group(2) else 0
-        if extra_min > 0:
-            label = f"{base_min}+{extra_min}'"
-        else:
-            label = f"{base_min}'"
+        label = f"{base_min}+{extra_min}'" if extra_min > 0 else f"{base_min}'"
         return base_min + extra_min, label
 
     clock_sec = float(status_obj.get("clock") or 0)
@@ -151,12 +146,12 @@ def extract_concrete_events(
     home_team_id: str,
     home_name: str,
     away_name: str,
-) -> List[Dict[str, str]]:
+) -> List[Dict[str, Any]]:
     """
-    从 ESPN summary 的 keyEvents 提取具体进球（含助攻/点球/乌龙）、黄牌、红牌（含两黄变一红）、换人明细。
+    提取具体进球（含助攻/点球/乌龙）、黄牌、红牌（含两黄变一红）、换人及受伤离场明细。
     """
     raw_events = summary_data.get("keyEvents") or []
-    parsed: List[Dict[str, str]] = []
+    parsed: List[Dict[str, Any]] = []
 
     for idx, ev in enumerate(raw_events):
         ev_type_obj = ev.get("type") or {}
@@ -167,10 +162,12 @@ def extract_concrete_events(
         team_obj = ev.get("team") or {}
         t_id = str(team_obj.get("id") or "")
         if t_id and home_team_id:
-            side = f"主队({home_name})" if t_id == str(home_team_id) else f"客队({away_name})"
+            side_key = "HOME" if t_id == str(home_team_id) else "AWAY"
+            side = f"主队({home_name})" if side_key == "HOME" else f"客队({away_name})"
         else:
             t_disp = str(team_obj.get("displayName") or "")
-            side = f"主队({home_name})" if t_disp == home_name else (f"客队({away_name})" if t_disp else "")
+            side_key = "HOME" if t_disp == home_name else ("AWAY" if t_disp else "")
+            side = f"主队({home_name})" if side_key == "HOME" else (f"客队({away_name})" if side_key == "AWAY" else "")
 
         participants = ev.get("participants") or []
         names: List[str] = []
@@ -183,7 +180,7 @@ def extract_concrete_events(
         ev_id = str(ev.get("id") or f"{clock}_{type_text}_{'_'.join(names)}_{idx}")
         low_raw = raw_text.lower()
 
-        # 1. 进球（含点球、乌龙、助攻）
+        # 1. 进球
         if ev.get("scoringPlay") or "goal" in type_text or "penalty - scored" in type_text:
             scorer = names[0] if len(names) >= 1 else "未知球员"
             assister = names[1] if len(names) >= 2 else ""
@@ -196,23 +193,32 @@ def extract_concrete_events(
                 assist_str = f"（助攻：{assister}）" if assister else ""
                 detail = f"⚽ {clock} [{side}] {scorer} 进球{assist_str}"
 
-            parsed.append({"uid": ev_id, "type": "goal", "clock": clock, "side": side, "text_cn": detail})
+            parsed.append({
+                "uid": ev_id, "type": "goal", "side_key": side_key,
+                "clock": clock, "side": side, "text_cn": detail,
+            })
 
-        # 2. 红牌 / 两黄变一红
+        # 2. 红牌
         elif ev.get("redCard") or "red card" in type_text or "red card" in low_raw:
             player = names[0] if names else "未知球员"
             is_second_yellow = "second yellow" in low_raw or "second yellow" in type_text
             tag = "两黄变一红" if is_second_yellow else "直红罚下"
             detail = f"🟥 {clock} [{side}] {player} 红牌（{tag}）"
-            parsed.append({"uid": ev_id, "type": "red_card", "clock": clock, "side": side, "text_cn": detail})
+            parsed.append({
+                "uid": ev_id, "type": "red_card", "side_key": side_key,
+                "clock": clock, "side": side, "text_cn": detail,
+            })
 
         # 3. 黄牌
         elif ev.get("yellowCard") or "yellow card" in type_text or "yellow card" in low_raw:
             player = names[0] if names else "未知球员"
             detail = f"🟨 {clock} [{side}] {player} 黄牌"
-            parsed.append({"uid": ev_id, "type": "yellow_card", "clock": clock, "side": side, "text_cn": detail})
+            parsed.append({
+                "uid": ev_id, "type": "yellow_card", "side_key": side_key,
+                "clock": clock, "side": side, "text_cn": detail,
+            })
 
-        # 4. 换人（从 ESPN 原文 "<替补上场> replaces <被换下>" 解析）
+        # 4. 换人（重点识别因伤离场）
         elif "substitution" in type_text or "replaces" in low_raw:
             sub_in, sub_out = "", ""
             m_rep = re.search(
@@ -228,31 +234,50 @@ def extract_concrete_events(
             elif len(names) == 1:
                 sub_in = names[0]
 
+            is_injury = ("injury" in low_raw) or ("injured" in low_raw)
             if sub_in and sub_out:
-                detail = f"🔄 {clock} [{side}] {sub_in} 换下 {sub_out}"
+                if is_injury:
+                    detail = f"🚑 {clock} [{side}] {sub_out} 受伤离场，{sub_in} 替补登场"
+                else:
+                    detail = f"🔄 {clock} [{side}] {sub_in} 换下 {sub_out}"
             elif sub_in:
                 detail = f"🔄 {clock} [{side}] 换上 {sub_in}"
             else:
                 detail = f"🔄 {clock} [{side}] 人员调整"
 
-            parsed.append({"uid": ev_id, "type": "sub", "clock": clock, "side": side, "text_cn": detail})
+            parsed.append({
+                "uid": ev_id,
+                "type": "sub",
+                "side_key": side_key,
+                "clock": clock,
+                "side": side,
+                "sub_in": sub_in,
+                "sub_out": sub_out,
+                "is_injury": is_injury,
+                "text_cn": detail,
+            })
 
     return parsed
 
 
-def extract_boxscore_stats(summary_data: Dict[str, Any], home_team_id: str) -> Dict[str, Any]:
+def extract_all_boxscore_stats(summary_data: Dict[str, Any], home_team_id: str) -> Dict[str, Any]:
     """
-    提取实时技术统计：控球率、射门、射正、角球、扑救、犯规、红牌数、首发状态。
+    全量读取 ESPN boxscore 所有比赛统计指标，以及首发/替补名单。
     """
-    stats = {
+    stats: Dict[str, Any] = {
         "poss_h": None, "poss_a": None,
         "shots_h": None, "shots_a": None,
         "sot_h": None, "sot_a": None,
         "corners_h": None, "corners_a": None,
         "saves_h": None, "saves_a": None,
         "fouls_h": None, "fouls_a": None,
+        "yellow_h": 0, "yellow_a": 0,
         "red_h": 0, "red_a": 0,
+        "offsides_h": None, "offsides_a": None,
+        "pass_pct_h": None, "pass_pct_a": None,
         "lineup_confirmed": False,
+        "home_bench": [],
+        "away_bench": [],
     }
 
     box_teams = ((summary_data.get("boxscore") or {}).get("teams")) or []
@@ -281,25 +306,135 @@ def extract_boxscore_stats(summary_data: Dict[str, Any], home_team_id: str) -> D
                 stats[f"saves_{suffix}"] = val_num
             elif "foulscommitted" or "fouls" in name:
                 stats[f"fouls_{suffix}"] = val_num
+            elif "yellowcards" or "yellow cards" in name:
+                stats[f"yellow_{suffix}"] = int(val_num)
             elif "redcards" or "red cards" in name:
                 stats[f"red_{suffix}"] = int(val_num)
+            elif "offsides" in name:
+                stats[f"offsides_{suffix}"] = int(val_num)
+            elif "passpct" or "pass accuracy" in name:
+                stats[f"pass_pct_{suffix}"] = val_num
 
+    # 解析首发确认状态与替补席名单（供 AI 评估板凳深度）
     rosters = summary_data.get("rosters") or []
     starter_count = 0
     for r in rosters:
+        r_tid = str((r.get("team") or {}).get("id") or "")
+        is_home = (r_tid == str(home_team_id)) if (r_tid and home_team_id) else (r.get("homeAway") == "home")
+        bench_list: List[str] = []
         for player in r.get("roster") or []:
+            ath = player.get("athlete") or {}
+            p_name = ath.get("displayName") or ath.get("shortName") or ""
+            pos = ((player.get("position") or {}).get("abbreviation")) or ""
             if player.get("starter"):
                 starter_count += 1
+            elif p_name:
+                bench_list.append(f"{p_name}({pos})" if pos else p_name)
+        if is_home:
+            stats["home_bench"] = bench_list[:12]
+        else:
+            stats["away_bench"] = bench_list[:12]
+
     if starter_count >= 20:
         stats["lineup_confirmed"] = True
 
     return stats
 
 
+async def evaluate_substitutions_with_ai(
+    client: httpx.AsyncClient,
+    league_cn: str,
+    home_team: str,
+    away_team: str,
+    clock_label: str,
+    home_score: int,
+    away_score: int,
+    new_subs: List[Dict[str, Any]],
+    prev_sub_mod_h: float,
+    prev_sub_mod_a: float,
+) -> Tuple[float, float, str, List[Dict[str, Any]]]:
+    """
+    调用 Gemini 实时评估本阶段新增换人与伤退球员的能力星级对比，输出累计战力修正倍率与点评。
+    """
+    # 无新换人时直接继承上一节点的累计换人战力系数
+    if not new_subs:
+        return prev_sub_mod_h, prev_sub_mod_a, "", []
+
+    # 兜底启发式规则（无 API Key 或网络异常时使用）
+    def fallback_calc() -> Tuple[float, float, str, List[Dict[str, Any]]]:
+        dh, da = 0.0, 0.0
+        notes = []
+        for s in new_subs:
+            is_inj = bool(s.get("is_injury"))
+            step = -0.025 if is_inj else 0.015
+            if s.get("side_key") == "HOME":
+                dh += step
+            elif s.get("side_key") == "AWAY":
+                da += step
+            notes.append(s.get("text_cn", ""))
+        new_h = round(clamp(prev_sub_mod_h + dh, 0.80, 1.25), 3)
+        new_a = round(clamp(prev_sub_mod_a + da, 0.80, 1.25), 3)
+        return new_h, new_a, "规则引擎评估：" + "；".join(notes), []
+
+    if not GEMINI_API_KEY:
+        return fallback_calc()
+
+    sub_lines = "\n".join(f"- {s['text_cn']} (是否受伤={s.get('is_injury', False)})" for s in new_subs)
+    prompt = f"""你是职业足球量化分析师。请评估以下刚刚发生的换人/伤退事件对两队剩余比赛进攻与整体战力的真实影响：
+- 赛事：{league_cn} | 对阵：{home_team}（主） vs {away_team}（客）
+- 当前时间：{clock_label} | 当前比分：{home_score}-{away_score}
+- 当前累计替补修正系数：主队 {prev_sub_mod_h:.3f}，客队 {prev_sub_mod_a:.3f}
+- 本次新增换人/伤退：
+{sub_lines}
+
+请结合球员真实知名度、能力星级（1~5星）、场上位置变化（如前锋换后卫加强进攻，或核心主力因伤被迫下场换上经验不足的小将/凑数替补），给出单次增量 delta_h 和 delta_a（范围均在 -0.10 到 +0.10 之间；比如5星世界级球星替补登场可给 +0.04~+0.07，核心伤退换上普通替补给 -0.04~-0.07，普通对位体能轮换给 +0.01~+0.02）。
+
+严格返回合法 JSON，不要输出多余文字：
+{{
+  "delta_h": 0.0,
+  "delta_a": 0.0,
+  "summary_cn": "一句精炼中文点评，点明谁是高星战力/谁凑数/谁伤退及对局势影响（不超过65字）",
+  "comparisons": [
+    {{"side": "主队或客队", "in_player": "上场球员", "in_stars": 4.5, "out_player": "下场球员", "out_stars": 3.5, "is_injury": false, "tag": "战力升级/主力伤退/常规轮换"}}
+  ]
+}}"""
+
+    try:
+        resp = await client.post(
+            f"{GEMINI_URL}?key={GEMINI_API_KEY}",
+            timeout=10.0,
+            json={
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {
+                    "temperature": 0.2,
+                    "responseMimeType": "application/json",
+                },
+            },
+        )
+        if resp.status_code != 200:
+            return fallback_calc()
+
+        data = resp.json()
+        raw_text = (
+            data.get("candidates", [{}])[0]
+            .get("content", {})
+            .get("parts", [{}])[0]
+            .get("text", "{}")
+        )
+        parsed = json.loads(raw_text)
+        delta_h = clamp(float(parsed.get("delta_h", 0.0)), -0.12, 0.12)
+        delta_a = clamp(float(parsed.get("delta_a", 0.0)), -0.12, 0.12)
+        summary_cn = str(parsed.get("summary_cn") or "").strip()
+        comparisons = parsed.get("comparisons") if isinstance(parsed.get("comparisons"), list) else []
+
+        new_h = round(clamp(prev_sub_mod_h + delta_h, 0.80, 1.25), 3)
+        new_a = round(clamp(prev_sub_mod_a + delta_a, 0.80, 1.25), 3)
+        return new_h, new_a, summary_cn, comparisons
+    except Exception:
+        return fallback_calc()
+
+
 def estimate_base_lambdas(comp: Dict[str, Any], home_comp: Dict[str, Any], away_comp: Dict[str, Any]) -> Tuple[float, float]:
-    """
-    结合主客场优势与可用战绩/赔率线索推算赛前基准预期进球 λ_h 与 λ_a。
-    """
     lam_h = 1.48
     lam_a = 1.18
 
@@ -322,77 +457,103 @@ def estimate_base_lambdas(comp: Dict[str, Any], home_comp: Dict[str, Any], away_
     wr_h = record_win_rate(home_comp)
     wr_a = record_win_rate(away_comp)
     if wr_h is not None and wr_a is not None:
-        diff = max(-0.45, min(0.45, wr_h - wr_a))
+        diff = clamp(wr_h - wr_a, -0.45, 0.45)
         lam_h *= (1.0 + 0.35 * diff)
         lam_a *= (1.0 - 0.30 * diff)
 
-    return round(max(0.45, min(3.4, lam_h)), 3), round(max(0.35, min(3.1, lam_a)), 3)
+    return round(clamp(lam_h, 0.45, 3.4), 3), round(clamp(lam_a, 0.35, 3.1), 3)
 
 
-def compute_live_bayesian_lambdas(
+def compute_full_live_bayesian_lambdas(
     base_lam_h: float,
     base_lam_a: float,
     minute: int,
     hs: int,
     as_: int,
     stats: Dict[str, Any],
-    new_events: List[Dict[str, str]],
+    cum_sub_mod_h: float,
+    cum_sub_mod_a: float,
 ) -> Tuple[float, float, Dict[str, Any]]:
     """
-    根据剩余时间、比分差、红牌、射正/角球/扑救、换人活力动态更新剩余预期进球。
+    全量数据融合贝叶斯模型：
+    综合剩余时间、射正+总射门、控球+角球+越位、门将扑救+犯规/黄牌、红牌人数差、末段反扑及累计AI替补战力倍率。
     """
     eff_min = max(0, min(90, minute))
     rem_frac = max(0.02, (90.0 - eff_min) / 90.0) if minute < 90 else 0.025
 
-    # 1. 射正与射门压制倍率
-    sot_h = stats.get("sot_h") or 0
-    sot_a = stats.get("sot_a") or 0
+    # 1. 射正 + 射门压制倍率（射正权重高，射门总量低权重辅助防止多重共线性）
+    sot_h = float(stats.get("sot_h") or 0)
+    sot_a = float(stats.get("sot_a") or 0)
+    shots_h = float(stats.get("shots_h") or 0)
+    shots_a = float(stats.get("shots_a") or 0)
     sot_diff = sot_h - sot_a
-    sot_mod_h = max(0.82, min(1.22, 1.0 + 0.025 * sot_diff))
-    sot_mod_a = max(0.82, min(1.22, 1.0 - 0.025 * sot_diff))
+    non_sot_diff = (shots_h - sot_h) - (shots_a - sot_a)
 
-    # 2. 角球与防压倍率
-    cor_h = stats.get("corners_h") or 0
-    cor_a = stats.get("corners_a") or 0
-    atk_mod_h = max(0.88, min(1.16, 1.0 + 0.012 * (cor_h - cor_a)))
-    atk_mod_a = max(0.88, min(1.16, 1.0 - 0.012 * (cor_h - cor_a)))
+    sot_mod_h = clamp(1.0 + 0.024 * sot_diff + 0.005 * non_sot_diff, 0.80, 1.25)
+    sot_mod_a = clamp(1.0 - 0.024 * sot_diff - 0.005 * non_sot_diff, 0.80, 1.25)
 
-    sv_h = stats.get("saves_h") or 0
-    sv_a = stats.get("saves_a") or 0
-    def_mod_h = max(0.90, min(1.12, 1.0 + 0.015 * sv_h))
-    def_mod_a = max(0.90, min(1.12, 1.0 + 0.015 * sv_a))
+    # 2. 控球率 + 角球 + 越位（场面上风与纵深推进频率）
+    poss_h = float(stats.get("poss_h") if stats.get("poss_h") is not None else 50.0)
+    poss_a = float(stats.get("poss_a") if stats.get("poss_a") is not None else 50.0)
+    poss_diff = (poss_h - poss_a) / 100.0  # -1.0 ~ +1.0
 
-    # 3. 换人活力微调（下半场换人带来体能补充）
-    sub_h = sum(1 for e in new_events if e["type"] == "sub" and "主队" in e["side"])
-    sub_a = sum(1 for e in new_events if e["type"] == "sub" and "客队" in e["side"])
-    bench_mod_h = round(min(1.08, 1.0 + 0.015 * sub_h), 3)
-    bench_mod_a = round(min(1.08, 1.0 + 0.015 * sub_a), 3)
+    cor_h = float(stats.get("corners_h") or 0)
+    cor_a = float(stats.get("corners_a") or 0)
+    off_h = float(stats.get("offsides_h") or 0)
+    off_a = float(stats.get("offsides_a") or 0)
 
-    # 4. 红牌与落后反扑动态强度
+    atk_mod_h = clamp(1.0 + 0.14 * poss_diff + 0.011 * (cor_h - cor_a) + 0.006 * (off_h - off_a), 0.84, 1.20)
+    atk_mod_a = clamp(1.0 - 0.14 * poss_diff - 0.011 * (cor_h - cor_a) - 0.006 * (off_h - off_a), 0.84, 1.20)
+
+    # 3. 门将扑救阻力（除数） & 犯规/黄牌防守顾忌（对手黄牌多则自身进攻空间微增）
+    sv_h = float(stats.get("saves_h") or 0)
+    sv_a = float(stats.get("saves_a") or 0)
+    def_mod_h = clamp(1.0 + 0.015 * sv_h, 0.90, 1.14)
+    def_mod_a = clamp(1.0 + 0.015 * sv_a, 0.90, 1.14)
+
+    yel_h = float(stats.get("yellow_h") or 0)
+    yel_a = float(stats.get("yellow_a") or 0)
+    fl_h = float(stats.get("fouls_h") or 0)
+    fl_a = float(stats.get("fouls_a") or 0)
+    disc_gain_h = clamp(1.0 + 0.008 * yel_a + 0.0015 * max(0.0, fl_a - fl_h), 0.95, 1.08)
+    disc_gain_a = clamp(1.0 + 0.008 * yel_h + 0.0015 * max(0.0, fl_h - fl_a), 0.95, 1.08)
+
+    # 4. 红牌人数差 + 60 分钟后落后抢攻/领先反击
     red_h = int(stats.get("red_h") or 0)
     red_a = int(stats.get("red_a") or 0)
     dyn_mod_h = (0.72 ** red_h) * (1.18 ** red_a)
     dyn_mod_a = (0.72 ** red_a) * (1.18 ** red_h)
 
-    if hs < as_ and eff_min >= 60:
-        dyn_mod_h *= 1.10
-    elif as_ < hs and eff_min >= 60:
-        dyn_mod_a *= 1.10
+    if eff_min >= 60:
+        if hs < as_:
+            dyn_mod_h *= 1.10
+            dyn_mod_a *= 1.04  # 对手大举压上带来反击空间
+        elif as_ < hs:
+            dyn_mod_a *= 1.10
+            dyn_mod_h *= 1.04
 
-    lam_h_rem = round(max(0.01, base_lam_h * rem_frac * sot_mod_h * atk_mod_h * bench_mod_h * dyn_mod_h / def_mod_a), 3)
-    lam_a_rem = round(max(0.01, base_lam_a * rem_frac * sot_mod_a * atk_mod_a * bench_mod_a * dyn_mod_a / def_mod_h), 3)
+    lam_h_rem = round(
+        max(0.01, base_lam_h * rem_frac * sot_mod_h * atk_mod_h * disc_gain_h * cum_sub_mod_h * dyn_mod_h / def_mod_a),
+        3,
+    )
+    lam_a_rem = round(
+        max(0.01, base_lam_a * rem_frac * sot_mod_a * atk_mod_a * disc_gain_a * cum_sub_mod_a * dyn_mod_a / def_mod_h),
+        3,
+    )
 
     meta_extra = {
         "dyn_mod_h": round(dyn_mod_h, 3),
         "dyn_mod_a": round(dyn_mod_a, 3),
-        "bench_mod_h": bench_mod_h,
-        "bench_mod_a": bench_mod_a,
+        "bench_mod_h": round(cum_sub_mod_h, 3),
+        "bench_mod_a": round(cum_sub_mod_a, 3),
         "sot_mod_h": round(sot_mod_h, 3),
         "sot_mod_a": round(sot_mod_a, 3),
         "atk_mod_h": round(atk_mod_h, 3),
         "atk_mod_a": round(atk_mod_a, 3),
         "def_mod_h": round(def_mod_h, 3),
         "def_mod_a": round(def_mod_a, 3),
+        "disc_gain_h": round(disc_gain_h, 3),
+        "disc_gain_a": round(disc_gain_a, 3),
     }
     return lam_h_rem, lam_a_rem, meta_extra
 
@@ -422,7 +583,12 @@ async def fetch_existing_data(client: httpx.AsyncClient) -> Tuple[Dict[str, dict
 @app.get("/")
 @app.get("/health")
 async def health():
-    return {"status": "ok", "service": "DFIS Bayes Engine", "time": datetime.now(timezone.utc).isoformat()}
+    return {
+        "status": "ok",
+        "service": "DFIS Bayes Engine V2",
+        "ai_sub_enabled": bool(GEMINI_API_KEY),
+        "time": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 @app.get("/tick")
@@ -504,7 +670,6 @@ async def run_tick():
                 last_snap = match_snaps[-1] if match_snaps else None
                 prev_meta = ((last_snap.get("top_scores") or {}).get("_dfis_meta") or {}) if last_snap else {}
 
-                # 未入库则初始化写入 matches_history
                 if not prev_match:
                     base_h, base_a = estimate_base_lambdas(comp, home_comp, away_comp)
                     new_row = {
@@ -529,7 +694,6 @@ async def run_tick():
                 else:
                     base_h, base_a = estimate_base_lambdas(comp, home_comp, away_comp)
 
-                # 判断是否需要拉取 summary 并触发新快照
                 need_summary = False
                 trigger_reason = ""
 
@@ -545,7 +709,6 @@ async def run_tick():
                         except Exception:
                             hours_elapsed = 99.0
 
-                        # 赛前 90 分钟内检查首发；或超过 6 小时刷新
                         try:
                             ko_dt = datetime.fromisoformat(str(match_date).replace("Z", "+00:00"))
                             mins_to_ko = (ko_dt - now_utc).total_seconds() / 60.0
@@ -569,7 +732,6 @@ async def run_tick():
                 if not need_summary:
                     continue
 
-                # 拉取 ESPN summary 解析具体事件与技术统计
                 try:
                     sum_url = f"{ESPN_BASE}/{league_slug}/summary?event={raw_id}"
                     s_resp = await client.get(sum_url)
@@ -578,7 +740,7 @@ async def run_tick():
                     errors.append(f"{match_id} summary err: {exc}")
                     summary_data = {}
 
-                box_stats = extract_boxscore_stats(summary_data, home_team_id)
+                box_stats = extract_all_boxscore_stats(summary_data, home_team_id)
                 all_events = extract_concrete_events(summary_data, home_team_id, home_team, away_team)
                 prev_seen_uids = set(prev_meta.get("seen_event_uids") or [])
                 new_events = [e for e in all_events if e["uid"] not in prev_seen_uids]
@@ -586,12 +748,10 @@ async def run_tick():
 
                 minute_val, clock_label = parse_clock_info(status_obj, norm_status)
 
-                # 赛前首发触发二次检查
                 if norm_status == "SCHEDULED" and trigger_reason == "赛前情报/首发核查":
                     if box_stats["lineup_confirmed"] and not prev_meta.get("lineup_confirmed"):
                         trigger_reason = "官方首发公布修正"
                     elif last_snap:
-                        # 未出首发且未满 6 小时则跳过写库
                         last_ts_str = last_snap.get("created_at")
                         try:
                             last_dt = datetime.fromisoformat(str(last_ts_str).replace("Z", "+00:00"))
@@ -601,7 +761,6 @@ async def run_tick():
                             pass
                         trigger_reason = "赛前定时校准"
 
-                # 滚球触发条件判断
                 if norm_status in ("IN_PLAY", "PAUSED"):
                     prev_score_pair = (int(prev_match.get("home_score") or 0), int(prev_match.get("away_score") or 0))
                     curr_score_pair = (home_score, away_score)
@@ -613,12 +772,14 @@ async def run_tick():
                     late_game_tick = (minute_val >= 75 and minute_val != last_min)
 
                     if new_events:
-                        # 优先以具体事件类型命名节点阶段
                         types_present = {e["type"] for e in new_events}
+                        has_injury = any(e.get("is_injury") for e in new_events)
                         if "goal" in types_present:
                             trigger_reason = "进球事件更新"
                         elif "red_card" in types_present:
                             trigger_reason = "红牌事件更新"
+                        elif has_injury:
+                            trigger_reason = "伤退换人更新"
                         elif "sub" in types_present:
                             trigger_reason = "换人调整更新"
                         elif "yellow_card" in types_present:
@@ -638,7 +799,24 @@ async def run_tick():
                     else:
                         continue
 
-                # 计算预期进球与胜平负概率
+                # 继承上一快照的累计替补战力倍率，并在出现新换人/伤退时调用 AI 评估
+                prev_sub_h = float(prev_meta.get("bench_mod_h") or 1.0)
+                prev_sub_a = float(prev_meta.get("bench_mod_a") or 1.0)
+                new_subs = [e for e in new_events if e["type"] == "sub"]
+
+                cum_sub_h, cum_sub_a, ai_sub_comment, ai_sub_comparisons = await evaluate_substitutions_with_ai(
+                    client=client,
+                    league_cn=league_cn,
+                    home_team=home_team,
+                    away_team=away_team,
+                    clock_label=clock_label,
+                    home_score=home_score,
+                    away_score=away_score,
+                    new_subs=new_subs,
+                    prev_sub_mod_h=prev_sub_h,
+                    prev_sub_mod_a=prev_sub_a,
+                )
+
                 h_mod = float(prev_match.get("ai_home_mod") or 1.0)
                 a_mod = float(prev_match.get("ai_away_mod") or 1.0)
                 tot_mod = float(prev_match.get("total_goals_mod") or 1.0)
@@ -662,8 +840,15 @@ async def run_tick():
                     else:
                         event_desc = f"全场比赛结束，终场比分 {home_score} - {away_score}"
                 else:
-                    lam_h, lam_a, live_extra = compute_live_bayesian_lambdas(
-                        adj_base_h, adj_base_a, minute_val, home_score, away_score, box_stats, new_events
+                    lam_h, lam_a, live_extra = compute_full_live_bayesian_lambdas(
+                        base_lam_h=adj_base_h,
+                        base_lam_a=adj_base_a,
+                        minute=minute_val,
+                        hs=home_score,
+                        as_=away_score,
+                        stats=box_stats,
+                        cum_sub_mod_h=cum_sub_h,
+                        cum_sub_mod_a=cum_sub_a,
                     )
                     p_h, p_d, p_a, score_matrix = compute_outcome_and_matrix(
                         lam_h, lam_a, home_score, away_score, use_dc=False
@@ -671,11 +856,11 @@ async def run_tick():
                     if new_events:
                         event_desc = " ｜ ".join(e["text_cn"] for e in new_events)
                     else:
-                        event_desc = f"{clock_label} 阶段节点扫描（无新增进球/红黄牌/换人）"
+                        event_desc = f"{clock_label} 全量技术统计节点扫描（无新增进球/红黄牌/换人）"
 
                 rationale_desc = (
                     f"当前比分 {home_score}-{away_score}（{clock_label}），"
-                    f"预期进球 λ_主={lam_h:.2f} / λ_客={lam_a:.2f}，"
+                    f"综合控球/射门/射正/角球/扑救/牌数与替补战力后，剩余预期进球 λ_主={lam_h:.2f} / λ_客={lam_a:.2f}，"
                     f"胜平负概率为主 {p_h*100:.1f}% / 平 {p_d*100:.1f}% / 客 {p_a*100:.1f}%。"
                 )
 
@@ -697,9 +882,17 @@ async def run_tick():
                     "saves_a": box_stats["saves_a"],
                     "fouls_h": box_stats["fouls_h"],
                     "fouls_a": box_stats["fouls_a"],
+                    "yellow_h": box_stats["yellow_h"],
+                    "yellow_a": box_stats["yellow_a"],
+                    "red_h": box_stats["red_h"],
+                    "red_a": box_stats["red_a"],
+                    "offsides_h": box_stats["offsides_h"],
+                    "offsides_a": box_stats["offsides_a"],
                     "seen_event_uids": current_seen_uids,
                     "new_events": new_events,
                     "event_desc": event_desc,
+                    "ai_sub_comment": ai_sub_comment or prev_meta.get("ai_sub_comment", ""),
+                    "ai_sub_comparisons": ai_sub_comparisons,
                     "rationale_desc": rationale_desc,
                     "flags": ["ok"],
                 }
@@ -724,7 +917,6 @@ async def run_tick():
                     json=snap_row,
                 )
 
-                # 同步更新 matches_history 最新比分与状态
                 await client.patch(
                     f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_id}",
                     headers=supa_headers(),
@@ -741,6 +933,7 @@ async def run_tick():
                     "stage": trigger_reason,
                     "clock": clock_label,
                     "events": [e["text_cn"] for e in new_events],
+                    "ai_sub_comment": ai_sub_comment,
                 })
 
     return {
