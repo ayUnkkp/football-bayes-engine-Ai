@@ -16,8 +16,8 @@
 <body class="bg-slate-950 text-slate-100 min-h-screen">
   <script>
     // 请填入你的 Supabase 项目地址与 anon public key
-    const SUPABASE_URL = window.DFIS_SUPABASE_URL || "https://YOUR_PROJECT.supabase.co";
-    const SUPABASE_ANON_KEY = window.DFIS_SUPABASE_KEY || "YOUR_SUPABASE_ANON_KEY";
+    const SUPABASE_URL = window.DFIS_SUPABASE_URL || "https://gsucexlwxeuzlwnmlnbt.supabase.co";
+    const SUPABASE_ANON_KEY = window.DFIS_SUPABASE_KEY || "sb_publishable_iLco-p-9OOLAvhF-KEQiWw_hnvXd4sb";
   </script>
 
   <div class="max-w-7xl mx-auto px-4 py-5">
@@ -26,9 +26,9 @@
       <div>
         <h1 class="text-xl font-bold tracking-tight text-white flex items-center gap-2">
           <span>DFIS 量化预测看板</span>
-          <span class="text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">V1.2</span>
+          <span class="text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">V2.0 全量统计 + AI 替补战力</span>
         </h1>
-        <p class="text-xs text-slate-400 mt-0.5">对数线性泊松 + Dixon-Coles 修正 · 赛前矩阵 / 赛中具体事件追踪 / 赛后复盘</p>
+        <p class="text-xs text-slate-400 mt-0.5">对数线性泊松 + Dixon-Coles · 全量技术统计入模 / AI 替补与伤退星级对比</p>
       </div>
       <div class="flex items-center gap-2">
         <span id="lastSyncText" class="text-xs text-slate-400">尚未同步</span>
@@ -69,7 +69,7 @@
   <div id="calcModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/75 p-4">
     <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full max-h-[85vh] overflow-y-auto custom-scroll p-5 space-y-4">
       <div class="flex items-center justify-between border-b border-slate-800 pb-3">
-        <h3 class="text-base font-bold text-white">DFIS 计算过程与参数明细</h3>
+        <h3 class="text-base font-bold text-white">DFIS 全量参数与 AI 替补评估明细</h3>
         <button type="button" onclick="closeCalcModal()" class="text-slate-400 hover:text-white text-sm px-2 py-1">关闭 ✕</button>
       </div>
       <div id="calcModalBody" class="text-xs text-slate-300 space-y-3"></div>
@@ -198,7 +198,7 @@
         lbl.includes("中场") || lbl.includes("滚球") || lbl.includes("开球") ||
         lbl.includes("事件") || lbl.includes("节点") || lbl.includes("进球") ||
         lbl.includes("红牌") || lbl.includes("黄牌") || lbl.includes("换人") ||
-        lbl.includes("尾声") || lbl.includes("完赛")
+        lbl.includes("伤退") || lbl.includes("尾声") || lbl.includes("完赛")
       ) {
         return false;
       }
@@ -382,7 +382,6 @@
       const dPct = sum > 0 ? (dVal / sum) * 100 : 0;
       const aPct = sum > 0 ? (aVal / sum) * 100 : 0;
 
-      // 小于 0.05%（显示为 0.0%）时严格不渲染颜色条段
       const hasH = hPct >= 0.05;
       const hasD = dPct >= 0.05;
       const hasA = aPct >= 0.05;
@@ -621,6 +620,50 @@
       `;
     }
 
+    function buildLiveStatsAndSubPanelHTML(m, meta) {
+      const pair = (h, a, suffix = "") =>
+        (h !== undefined && h !== null && a !== undefined && a !== null)
+          ? `${h}${suffix} - ${a}${suffix}`
+          : "--";
+
+      const subH = meta.bench_mod_h !== undefined ? Number(meta.bench_mod_h).toFixed(3) : "1.000";
+      const subA = meta.bench_mod_a !== undefined ? Number(meta.bench_mod_a).toFixed(3) : "1.000";
+
+      const aiCommentBlock = meta.ai_sub_comment
+        ? `<div class="p-2.5 rounded-xl bg-indigo-950/35 border border-indigo-500/35 text-xs text-indigo-200 leading-relaxed">
+             <span class="font-semibold text-indigo-300">🤖 AI 替补与伤退战力评估：</span>${meta.ai_sub_comment}
+           </div>`
+        : "";
+
+      return `
+        <div class="p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+            <span class="font-semibold text-slate-300">实时全量技术统计入模全景</span>
+            <span>累计替补战力倍率：主 <strong class="text-sky-300">${subH}</strong> · 客 <strong class="text-amber-300">${subA}</strong></span>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
+            <div class="p-2 rounded-lg bg-slate-900/90 border border-slate-800/80">
+              <div class="text-[10px] text-slate-400">控球率</div>
+              <div class="font-semibold text-slate-100 mt-0.5">${pair(meta.poss_h, meta.poss_a, "%")}</div>
+            </div>
+            <div class="p-2 rounded-lg bg-slate-900/90 border border-slate-800/80">
+              <div class="text-[10px] text-slate-400">射门 / 射正</div>
+              <div class="font-semibold text-slate-100 mt-0.5">${pair(meta.shots_h, meta.shots_a)} / <span class="text-emerald-300">${pair(meta.sot_h, meta.sot_a)}</span></div>
+            </div>
+            <div class="p-2 rounded-lg bg-slate-900/90 border border-slate-800/80">
+              <div class="text-[10px] text-slate-400">角球 / 越位</div>
+              <div class="font-semibold text-slate-100 mt-0.5">${pair(meta.corners_h, meta.corners_a)} / ${pair(meta.offsides_h, meta.offsides_a)}</div>
+            </div>
+            <div class="p-2 rounded-lg bg-slate-900/90 border border-slate-800/80">
+              <div class="text-[10px] text-slate-400">扑救 / 黄红牌</div>
+              <div class="font-semibold text-slate-100 mt-0.5">${pair(meta.saves_h, meta.saves_a)} / <span class="text-amber-300">${pair(meta.yellow_h, meta.yellow_a)}</span> · <span class="text-rose-400">${pair(meta.red_h, meta.red_a)}</span></div>
+            </div>
+          </div>
+          ${aiCommentBlock}
+        </div>
+      `;
+    }
+
     function buildFinishedTopAndComparisonHTML(m, snaps, ev) {
       if (!ev.hasSnaps) {
         return `
@@ -733,21 +776,29 @@
     }
 
     function buildEventBadgesHTML(meta) {
+      let html = "";
       if (Array.isArray(meta.new_events) && meta.new_events.length > 0) {
         const badges = meta.new_events.map(evItem => {
           let badgeCls = "bg-slate-800/90 text-slate-200 border-slate-700";
           if (evItem.type === "goal") badgeCls = "bg-emerald-950/70 text-emerald-300 border-emerald-600/50 font-medium";
           else if (evItem.type === "red_card") badgeCls = "bg-rose-950/75 text-rose-300 border-rose-600/50 font-medium";
           else if (evItem.type === "yellow_card") badgeCls = "bg-amber-950/70 text-amber-300 border-amber-600/50";
-          else if (evItem.type === "sub") badgeCls = "bg-indigo-950/65 text-indigo-300 border-indigo-600/40";
+          else if (evItem.type === "sub") {
+            badgeCls = evItem.is_injury
+              ? "bg-rose-950/65 text-rose-200 border-rose-500/50 font-medium"
+              : "bg-indigo-950/65 text-indigo-300 border-indigo-600/40";
+          }
           return `<span class="inline-block px-2 py-0.5 rounded-md border text-[11px] ${badgeCls}">${evItem.text_cn}</span>`;
         }).join(" ");
-        return `<div class="flex flex-wrap gap-1.5 pt-0.5">${badges}</div>`;
+        html += `<div class="flex flex-wrap gap-1.5 pt-0.5">${badges}</div>`;
+      } else if (meta.event_desc) {
+        html += `<div class="text-xs text-amber-200/90">动态：${meta.event_desc}</div>`;
       }
-      if (meta.event_desc) {
-        return `<div class="text-xs text-amber-200/90">动态：${meta.event_desc}</div>`;
+
+      if (meta.ai_sub_comment && Array.isArray(meta.new_events) && meta.new_events.some(e => e.type === "sub")) {
+        html += `<div class="text-[11px] text-indigo-300 bg-indigo-950/35 border border-indigo-500/30 rounded-lg px-2.5 py-1">🤖 ${meta.ai_sub_comment}</div>`;
       }
-      return "";
+      return html;
     }
 
     function renderDetailPanel() {
@@ -796,6 +847,7 @@
               <div class="text-base font-bold text-amber-300 mt-0.5">${liveLamA}</div>
             </div>
           </div>
+          ${buildLiveStatsAndSubPanelHTML(m, latestMeta)}
         ` : "";
 
         let topMetricsHTML = "";
@@ -918,7 +970,7 @@
               <div>
                 <h3 class="text-sm font-bold text-white">${isFin ? "全流程概率走势折线与关键转折复盘" : "胜平负概率走势折线与时间点记录"}</h3>
                 <p class="text-xs text-slate-400 mt-0.5">
-                  鼠标悬停折线节点可查看具体进球/换人/得牌明细；蓝底为赛前阶段，琥珀底及虚线右侧为赛中阶段
+                  鼠标悬停折线节点可查看具体进球/伤退/换人及 AI 星级评价；蓝底为赛前阶段，琥珀底及虚线右侧为赛中阶段
                 </p>
               </div>
             </div>
@@ -1097,7 +1149,6 @@
               backgroundColor: "rgba(15, 23, 42, 0.96)",
               titleColor: "#f8fafc",
               bodyColor: "#e2e8f0",
-              footerColor: "#fde68a",
               borderColor: "rgba(100, 116, 139, 0.55)",
               borderWidth: 1,
               padding: 11,
@@ -1110,9 +1161,10 @@
                   const meta = getMeta(snap);
                   const lines = ["────────────────────"];
                   if (Array.isArray(meta.new_events) && meta.new_events.length > 0) {
-                    meta.new_events.forEach(evItem => {
-                      lines.push(evItem.text_cn);
-                    });
+                    meta.new_events.forEach(evItem => lines.push(evItem.text_cn));
+                    if (meta.ai_sub_comment && meta.new_events.some(e => e.type === "sub")) {
+                      lines.push(`🤖 ${meta.ai_sub_comment}`);
+                    }
                   } else if (meta.event_desc) {
                     lines.push(meta.event_desc);
                   }
@@ -1155,34 +1207,20 @@
         ? (Number(meta.lam_h) + Number(meta.lam_a)).toFixed(3)
         : (meta.lam_total ?? "--");
 
-      const possText = (meta.poss_h !== undefined && meta.poss_h !== null && meta.poss_a !== undefined && meta.poss_a !== null)
-        ? `${meta.poss_h}% - ${meta.poss_a}%`
-        : "--";
-      const shotsText = (meta.shots_h !== undefined && meta.shots_h !== null && meta.shots_a !== undefined && meta.shots_a !== null)
-        ? `${meta.shots_h} - ${meta.shots_a}`
-        : "--";
-      const sotText = (meta.sot_h !== undefined && meta.sot_h !== null && meta.sot_a !== undefined && meta.sot_a !== null)
-        ? `${meta.sot_h} - ${meta.sot_a}`
-        : "--";
-      const corText = (meta.corners_h !== undefined && meta.corners_h !== null && meta.corners_a !== undefined && meta.corners_a !== null)
-        ? `${meta.corners_h} - ${meta.corners_a}`
-        : "--";
-      const svText = (meta.saves_h !== undefined && meta.saves_h !== null && meta.saves_a !== undefined && meta.saves_a !== null)
-        ? `${meta.saves_h} - ${meta.saves_a}`
-        : "--";
-      const flText = (meta.fouls_h !== undefined && meta.fouls_h !== null && meta.fouls_a !== undefined && meta.fouls_a !== null)
-        ? `${meta.fouls_h} - ${meta.fouls_a}`
-        : "--";
+      const pair = (h, a, sfx = "") =>
+        (h !== undefined && h !== null && a !== undefined && a !== null) ? `${h}${sfx} - ${a}${sfx}` : "--";
 
       document.getElementById("calcModalBody").innerHTML = `
         <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5">
-          <div class="text-white font-semibold">${m?.home_team || ""} vs ${m?.away_team || ""}（${isFin ? "展示赛初基准参数" : "展示最新快照参数"}）</div>
+          <div class="text-white font-semibold">${m?.home_team || ""} vs ${m?.away_team || ""}（${isFin ? "展示赛初基准参数" : "展示最新快照全量参数"}）</div>
           <div>预期进球 λ：<strong class="text-sky-300">主 ${hVal}</strong> · <strong class="text-amber-300">客 ${aVal}</strong> · <strong class="text-emerald-300">合计 ${totVal}</strong> · 质检 ${(meta.flags || ["ok"]).join(", ")}</div>
           <div>赛前/首发修正：主队 ${m?.ai_home_mod ?? 1.0} · 客队 ${m?.ai_away_mod ?? 1.0} · 总节奏 ${m?.total_goals_mod ?? 1.0}</div>
-          ${meta.dyn_mod_h !== undefined ? `<div>滚球动态强度：主 ${meta.dyn_mod_h} · 客 ${meta.dyn_mod_a}</div>` : ""}
-          ${meta.bench_mod_h !== undefined ? `<div>体能/替补倍率：主 ${meta.bench_mod_h} · 客 ${meta.bench_mod_a}</div>` : ""}
-          ${meta.sot_mod_h !== undefined ? `<div>射正压制倍率：主 ${meta.sot_mod_h} · 客 ${meta.sot_mod_a}（控球 ${possText} · 射门 ${shotsText} · 射正 ${sotText}）</div>` : ""}
-          ${meta.atk_mod_h !== undefined ? `<div>角球/防压倍率：攻势主 ${meta.atk_mod_h}/客 ${meta.atk_mod_a} · 防压主 ${meta.def_mod_h}/客 ${meta.def_mod_a}（角球 ${corText} · 扑救 ${svText} · 犯规 ${flText}）</div>` : ""}
+          ${meta.dyn_mod_h !== undefined ? `<div>滚球动态强度（红牌/反扑）：主 ${meta.dyn_mod_h} · 客 ${meta.dyn_mod_a}</div>` : ""}
+          ${meta.bench_mod_h !== undefined ? `<div>累计 AI 替补/伤退倍率：主 ${meta.bench_mod_h} · 客 ${meta.bench_mod_a}</div>` : ""}
+          ${meta.sot_mod_h !== undefined ? `<div>射门/射正压制倍率：主 ${meta.sot_mod_h} · 客 ${meta.sot_mod_a}（控球 ${pair(meta.poss_h, meta.poss_a, "%")} · 射门 ${pair(meta.shots_h, meta.shots_a)} · 射正 ${pair(meta.sot_h, meta.sot_a)}）</div>` : ""}
+          ${meta.atk_mod_h !== undefined ? `<div>控球/角球/越位攻势：主 ${meta.atk_mod_h} · 客 ${meta.atk_mod_a}（角球 ${pair(meta.corners_h, meta.corners_a)} · 越位 ${pair(meta.offsides_h, meta.offsides_a)}）</div>` : ""}
+          ${meta.def_mod_h !== undefined ? `<div>扑救阻力与吃牌空间：扑救主 ${meta.def_mod_h}/客 ${meta.def_mod_a} · 吃牌增益主 ${meta.disc_gain_h ?? 1.0}/客 ${meta.disc_gain_a ?? 1.0}（扑救 ${pair(meta.saves_h, meta.saves_a)} · 黄牌 ${pair(meta.yellow_h, meta.yellow_a)} · 红牌 ${pair(meta.red_h, meta.red_a)}）</div>` : ""}
+          ${meta.ai_sub_comment ? `<div class="text-indigo-300 pt-1 border-t border-slate-800/80">🤖 AI 替补战力点评：${meta.ai_sub_comment}</div>` : ""}
           ${meta.rationale_desc ? `<div class="text-slate-400 pt-1 border-t border-slate-800/80">${meta.rationale_desc}</div>` : ""}
         </div>
         <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
