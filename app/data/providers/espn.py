@@ -40,3 +40,17 @@ class ESPNClient:
         if not isinstance(events, list):
             raise ESPNError(f"ESPN returned an invalid scoreboard for {league_slug}.")
         return [event for event in events if isinstance(event, dict)]
+
+    async def summary(self, league_slug: str, event_id: str | int) -> dict[str, Any]:
+        """Fetch one ESPN match detail payload for field-by-field enrichment."""
+        try:
+            response = await self._http.get(
+                f"/{league_slug}/summary", params={"event": str(event_id)}
+            )
+            response.raise_for_status()
+            payload = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise ESPNError(f"ESPN match summary failed for {league_slug}/{event_id}.") from exc
+        if not isinstance(payload, dict):
+            raise ESPNError(f"ESPN returned an invalid match summary for {league_slug}/{event_id}.")
+        return payload

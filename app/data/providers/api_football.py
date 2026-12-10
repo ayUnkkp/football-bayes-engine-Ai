@@ -158,6 +158,14 @@ class ApiFootballClient:
         """Fetch all currently live fixtures in one provider request."""
         return await self.fixtures(live="all")
 
+    async def fixture_statistics(self, fixture_id: str | int) -> ApiFootballResponse:
+        """Fetch statistics for a single already-matched fixture."""
+        return await self.get("fixtures/statistics", {"fixture": fixture_id})
+
+    async def fixture_players(self, fixture_id: str | int) -> ApiFootballResponse:
+        """Fetch ratings/lineups for a single already-matched fixture."""
+        return await self.get("fixtures/players", {"fixture": fixture_id})
+
 
 def _header_int(response: httpx.Response, name: str) -> int | None:
     value = response.headers.get(name)

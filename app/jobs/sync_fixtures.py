@@ -9,22 +9,18 @@ from datetime import datetime, timedelta, timezone
 
 from app.core.config import Settings, get_settings
 from app.data.ingestion.fixtures import FixtureIngestionService
-from app.data.normalization.fixtures import normalize_espn_event
+from app.data.ingestion.enrichment import (
+    find_espn_match,
+    get_espn_provider_match_id,
+    persist_espn_match_data,
+    persist_supplemental_data,
+)
+from app.data.normalization.fixtures import normalize_api_football_fixture, normalize_espn_event
 from app.data.providers.api_football import ApiFootballClient, ApiFootballError
 from app.data.providers.espn import ESPNClient, ESPNError
 from app.data.supabase_client import create_supabase_client
 
 logger = logging.getLogger("dfis.sync")
-API_FOOTBALL_COMPETITIONS = {
-    39: "Premier League",
-    140: "La Liga",
-    135: "Serie A",
-    78: "Bundesliga",
-    61: "Ligue 1",
-    2: "UEFA Champions League",
-}
-
-
 def _api_league_ids(settings: Settings) -> tuple[int, ...]:
     result: list[int] = []
     for raw in settings.api_football_leagues.split(","):
@@ -61,18 +57,28 @@ def _months(start: datetime, end: datetime) -> tuple[str, ...]:
     return tuple(values)
 
 
-async def _sync_api_football_schedule(
-    settings: Settings, ingestion: FixtureIngestionService, now: datetime
-) -> int:
+def _same_name(left: str, right: str) -> bool:
+    def normalize(value: str) -> str:
+        return "".join(character.casefold() for character in value if character.isalnum())
+
+    return normalize(left) == normalize(right)
+
+
+async def _enrich_espn_fixtures(settings: Settings, db: object, now: datetime) -> int:
+    """Use API-Football only to enrich a match already present in ESPN."""
     secret = settings.api_football_key
     if secret is None or not secret.get_secret_value().strip():
-        logger.warning("API_FOOTBALL_KEY is not configured; skipping API-Football schedule sync")
+        logger.warning("API_FOOTBALL_KEY is not configured; skipping ESPN match enrichment")
+        return 0
+    if settings.api_football_enrichment_fixture_limit == 0:
+        logger.info("API-Football match enrichment disabled by fixture limit")
         return 0
     season = now.year if now.month >= 7 else now.year - 1
     start = (now - timedelta(days=14)).date().isoformat()
     end = (now + timedelta(days=settings.sync_lookahead_days)).date().isoformat()
-    imported = 0
-    async with ApiFootballClient(settings) as api:
+    enriched = 0
+    examined: set[str] = set()
+    async with ApiFootballClient(settings) as api, ESPNClient(timeout_seconds=settings.espn_timeout_seconds) as espn:
         for league_id in _api_league_ids(settings):
             result = await api.fixtures(
                 league=league_id,
@@ -80,40 +86,67 @@ async def _sync_api_football_schedule(
                 **{"from": start, "to": end},
                 timezone="UTC",
             )
-            summary = ingestion.ingest_records(result.response)
-            imported += summary.imported
-            logger.info(
-                "API-Football schedule league=%s received=%s imported=%s skipped=%s",
-                league_id,
-                summary.received,
-                summary.imported,
-                summary.skipped,
-            )
-    return imported
-
-
-async def _sync_api_football_live(
-    settings: Settings, ingestion: FixtureIngestionService
-) -> int:
-    secret = settings.api_football_key
-    if secret is None or not secret.get_secret_value().strip():
-        logger.warning("API_FOOTBALL_KEY is not configured; skipping API-Football live sync")
-        return 0
-    selected = set(_api_league_ids(settings))
-    async with ApiFootballClient(settings) as api:
-        result = await api.live_fixtures()
-    records = [
-        item for item in result.response
-        if isinstance(item.get("league"), dict) and item["league"].get("id") in selected
-    ]
-    summary = ingestion.ingest_records(records)
-    logger.info(
-        "API-Football live received=%s imported=%s skipped=%s",
-        summary.received,
-        summary.imported,
-        summary.skipped,
-    )
-    return summary.imported
+            for record in result.response:
+                try:
+                    fixture = normalize_api_football_fixture(record)
+                except (KeyError, TypeError, ValueError):
+                    continue
+                match_id = find_espn_match(db, fixture)
+                if match_id is None or match_id in examined or fixture.status.value not in {"live", "finished"}:
+                    continue
+                examined.add(match_id)
+                espn_event_id = get_espn_provider_match_id(db, match_id)
+                espn_slug = next(
+                    (slug for slug, name in _espn_leagues(settings)
+                     if _same_name(name, fixture.competition_name)),
+                    None,
+                )
+                if espn_event_id is None or espn_slug is None:
+                    logger.info("Cannot resolve ESPN source for matched fixture=%s; skip enrichment", fixture.provider_match_id)
+                    continue
+                try:
+                    espn_summary = await espn.summary(espn_slug, espn_event_id)
+                except ESPNError:
+                    logger.exception("Cannot verify ESPN fields for matched fixture=%s; skip API detail calls", fixture.provider_match_id)
+                    continue
+                espn_data = persist_espn_match_data(
+                    db, match_id=match_id, event_id=espn_event_id, summary=espn_summary
+                )
+                missing = {"xg_home", "xg_away", "player_ratings"} - set(espn_data)
+                if not missing:
+                    logger.info("ESPN already supplies target fields for fixture=%s; API detail calls skipped", espn_event_id)
+                    if len(examined) >= settings.api_football_enrichment_fixture_limit:
+                        return enriched
+                    continue
+                try:
+                    stats_response = (
+                        await api.fixture_statistics(fixture.provider_match_id)
+                        if {"xg_home", "xg_away"} & missing else None
+                    )
+                    players_response = (
+                        await api.fixture_players(fixture.provider_match_id)
+                        if "player_ratings" in missing else None
+                    )
+                except ApiFootballError:
+                    logger.exception("API-Football detail unavailable for matched ESPN fixture=%s", fixture.provider_match_id)
+                    continue
+                if persist_supplemental_data(
+                    db,
+                    match_id=match_id,
+                    api_fixture_id=fixture.provider_match_id,
+                    stats=stats_response.response if stats_response else [],
+                    players=players_response.response if players_response else [],
+                    raw_home_team=fixture.home_team_name,
+                    raw_away_team=fixture.away_team_name,
+                    raw_competition_name=fixture.competition_name,
+                    missing_fields=missing,
+                ):
+                    enriched += 1
+                if len(examined) >= settings.api_football_enrichment_fixture_limit:
+                    logger.info("Reached API-Football enrichment fixture limit=%s", settings.api_football_enrichment_fixture_limit)
+                    return enriched
+    logger.info("ESPN-only fixture set matched API-Football=%s enriched=%s", len(examined), enriched)
+    return enriched
 
 
 def _competitions_with_matches_near_kickoff(db: object, now: datetime) -> set[str]:
@@ -200,50 +233,27 @@ async def run_sync(mode: str = "schedule", settings: Settings | None = None) -> 
     """Run one bounded synchronization batch."""
     configured = settings or get_settings()
     db = create_supabase_client(configured)
-    ingestion_by_provider = {
-        "api_football": FixtureIngestionService(db, provider_name="api_football"),
-        "espn": FixtureIngestionService(db, provider_name="espn"),
-    }
+    espn_ingestion = FixtureIngestionService(db, provider_name="espn")
     now = datetime.now(timezone.utc)
     imported = 0
 
     if mode in {"schedule", "all"}:
+        imported += await _sync_espn(
+            configured, espn_ingestion, now, live_only=False
+        )
         if configured.api_football_sync_enabled:
             try:
-                imported += await _sync_api_football_schedule(
-                    configured, ingestion_by_provider["api_football"], now
-                )
+                imported += await _enrich_espn_fixtures(configured, db, now)
             except ApiFootballError:
-                logger.exception("API-Football schedule sync failed")
-        imported += await _sync_espn(
-            configured, ingestion_by_provider["espn"], now, live_only=False
-        )
+                logger.exception("API-Football ESPN-match enrichment failed")
     if mode in {"live", "all"}:
         current_competitions = _competitions_with_matches_near_kickoff(db, now)
-        api_competition_names = ({
-            API_FOOTBALL_COMPETITIONS[league_id]
-            for league_id in _api_league_ids(configured)
-            if league_id in API_FOOTBALL_COMPETITIONS
-        } if configured.api_football_sync_enabled else set())
-        poll_period = configured.api_football_live_poll_minutes
-        should_poll_api = now.minute % poll_period < 15
-        if should_poll_api and current_competitions & api_competition_names:
-            try:
-                imported += await _sync_api_football_live(
-                    configured, ingestion_by_provider["api_football"]
-                )
-            except ApiFootballError:
-                logger.exception("API-Football live sync failed")
-        elif not (current_competitions & api_competition_names):
-            logger.info("No API-Football match in the live window; skipping provider request")
-        else:
-            logger.info("API-Football live poll interval not due; skipping provider request")
         # ESPN uses an undocumented public endpoint; poll it hourly, at minute 0,
         # to limit load while keeping ESPN-only competitions reasonably fresh.
         espn_competition_names = {name for _, name in _espn_leagues(configured)}
         if now.minute < 15 and current_competitions & espn_competition_names:
             imported += await _sync_espn(
-                configured, ingestion_by_provider["espn"], now, live_only=True
+                configured, espn_ingestion, now, live_only=True
             )
 
     logger.info("DFIS fixture sync finished mode=%s imported=%s", mode, imported)

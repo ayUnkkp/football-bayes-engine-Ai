@@ -1,8 +1,9 @@
 # DFIS data update schedule
 
-This policy uses API-Football as the initial structured-data provider and keeps
-scheduling provider-independent. The provider key is supplied only through a backend
-environment variable; it must never be committed or exposed to the frontend.
+ESPN is the authoritative fixture list. API-Football may only enrich those same
+fixtures after strict competition, home/away team, and kickoff matching. API-Football
+does not create canonical fixtures. Its key is supplied only through a backend
+environment variable and must never reach the frontend.
 
 ## Coordinated six-hour refresh batch
 
@@ -90,10 +91,15 @@ runs every 15 minutes, checks Supabase for kickoff windows first, polls API-Foot
 more often than every 30 minutes by default, and polls ESPN hourly. The public website
 rechecks the canonical fixture endpoint once per minute.
 
-The provider assignment is explicit to prevent duplicate feeds: API-Football covers
-Premier League, La Liga and Serie A; ESPN covers Bundesliga, Ligue 1 and UEFA Champions
-League. Change `DFIS_API_FOOTBALL_LEAGUES` and `DFIS_ESPN_SOCCER_LEAGUES` together if you
-move a competition between providers. ESPN's scoreboard is undocumented and can change.
+ESPN covers the configured canonical fixture universe (six major competitions by
+default). API-Football queries its configured leagues only to find corresponding ESPN
+fixtures, then requests per-match statistics and player data for a bounded number of
+matches (`DFIS_API_FOOTBALL_ENRICHMENT_FIXTURE_LIMIT`, default 8). Data availability
+depends on the API-Football subscription and match state. Currently supported optional
+fields include expected goals and player ratings. Missing or unavailable values remain
+null/absent; provider field provenance is recorded in `dfis_match_enrichments`. ESPN's
+scoreboard is undocumented and can change. Run migration `0006_match_enrichments.sql`
+before enabling the enrichment job.
 
 The live polling cadence is best-effort. It is not a one-minute event guarantee, and
 provider quota, service availability, or delayed source updates can delay displayed

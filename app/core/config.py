@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     api_football_live_poll_minutes: int = Field(
         default=30, ge=15, le=60, validation_alias="DFIS_API_FOOTBALL_LIVE_POLL_MINUTES"
     )
+    api_football_enrichment_fixture_limit: int = Field(
+        default=8, ge=0, le=50, validation_alias="DFIS_API_FOOTBALL_ENRICHMENT_FIXTURE_LIMIT"
+    )
     espn_soccer_leagues: str = Field(
         default=(
             "eng.1=Premier League,esp.1=La Liga,ita.1=Serie A,ger.1=Bundesliga,"
