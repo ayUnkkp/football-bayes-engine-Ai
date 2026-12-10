@@ -9,7 +9,7 @@ import httpx
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="DFIS Football Narrative Engine", version="3.1.1")
+app = FastAPI(title="DFIS Football Narrative Engine", version="3.1.2")
 
 app.add_middleware(
     CORSMiddleware,
@@ -23,6 +23,7 @@ SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_KEY") or os.getenv("SUPABASE_KEY", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 
+# 定时巡检的核心7大联赛
 LEAGUES = [
     ("eng.1", "英超"),
     ("esp.1", "西甲"),
@@ -32,7 +33,20 @@ LEAGUES = [
     ("uefa.champions", "欧冠"),
     ("uefa.europa", "欧联"),
 ]
-LEAGUE_CN_TO_SLUG = {cn: slug for slug, cn in LEAGUES}
+
+# 强制更新时额外支持的杯赛与欧协联
+EXTRA_LEAGUES = [
+    ("uefa.europa.conf", "欧协联"),
+    ("eng.fa", "足总杯"),
+    ("eng.league_cup", "英联杯"),
+    ("esp.copa_del_rey", "国王杯"),
+    ("ita.coppa_italia", "意大利杯"),
+    ("ger.dfb_pokal", "德国杯"),
+    ("fra.coupe_de_france", "法国杯"),
+]
+
+ALL_SEARCH_LEAGUES = LEAGUES + EXTRA_LEAGUES
+LEAGUE_CN_TO_SLUG = {cn: slug for slug, cn in ALL_SEARCH_LEAGUES}
 
 ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports/soccer"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
@@ -804,11 +818,11 @@ def compute_full_live_bayesian_lambdas(
 
 async def fetch_existing_data(client: httpx.AsyncClient) -> Tuple[Dict[str, dict], Dict[str, List[dict]]]:
     m_res = await client.get(
-        f"{SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=250",
+        f"{SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=300",
         headers=supa_headers(),
     )
     s_res = await client.get(
-        f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.asc&limit=2500",
+        f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.asc&limit=3000",
         headers=supa_headers(),
     )
     matches_map: Dict[str, dict] = {}
@@ -846,9 +860,12 @@ async def execute_single_match_update(
     is_manual_force: bool = False,
     override_mode: Optional[str] = None,
     prefetched_summary: Optional[Dict[str, Any]] = None,
+    target_db_match_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     raw_id = str(ev.get("id") or "")
-    match_id = f"espn_{raw_id}"
+    match_id = target_db_match_id or (raw_id if raw_id.startswith("espn_") else f"espn_{raw_id}")
+    clean_espn_id = raw_id.replace("espn_", "").strip()
+
     comps = ev.get("competitions") or []
     if not comps:
         return None
@@ -963,13 +980,15 @@ async def execute_single_match_update(
 
     if prefetched_summary is not None:
         summary_data = prefetched_summary
-    else:
+    elif clean_espn_id.isdigit() and league_slug != "db_fallback":
         try:
-            sum_url = f"{ESPN_BASE}/{league_slug}/summary?event={raw_id}"
+            sum_url = f"{ESPN_BASE}/{league_slug}/summary?event={clean_espn_id}"
             s_resp = await client.get(sum_url)
             summary_data = s_resp.json() if s_resp.status_code == 200 else {}
         except Exception:
             summary_data = {}
+    else:
+        summary_data = {}
 
     box_stats = extract_all_boxscore_stats(summary_data, home_team_id)
     all_events = extract_concrete_events(summary_data, home_team_id, home_team, away_team)
@@ -1227,12 +1246,66 @@ async def execute_single_match_update(
     }
 
 
+def _team_names_match(db_home: str, db_away: str, ev: Dict[str, Any]) -> bool:
+    comps = ev.get("competitions") or []
+    if not comps:
+        return False
+    competitors = comps[0].get("competitors") or []
+    if len(competitors) < 2:
+        return False
+    h_obj = next((c for c in competitors if c.get("homeAway") == "home"), competitors[0])
+    a_obj = next((c for c in competitors if c.get("homeAway") == "away"), competitors[1])
+    h_name = str((h_obj.get("team") or {}).get("displayName") or "").lower()
+    a_name = str((a_obj.get("team") or {}).get("displayName") or "").lower()
+    dh = (db_home or "").lower().strip()
+    da = (db_away or "").lower().strip()
+    if not dh or not da or not h_name or not a_name:
+        return False
+    return (dh in h_name or h_name in dh) and (da in a_name or a_name in da)
+
+
+def _build_synthetic_event_from_db(db_row: Dict[str, Any], now_utc: datetime) -> Dict[str, Any]:
+    raw_id = str(db_row.get("match_id") or "").replace("espn_", "").strip()
+    st = str(db_row.get("status") or "SCHEDULED").upper()
+    if st == "FINISHED":
+        state_str, detail_str = "post", "STATUS_FINAL"
+    elif st == "PAUSED":
+        state_str, detail_str = "in", "STATUS_HALFTIME"
+    elif st == "IN_PLAY":
+        state_str, detail_str = "in", "STATUS_IN_PROGRESS"
+    else:
+        state_str, detail_str = "pre", "STATUS_SCHEDULED"
+
+    return {
+        "id": raw_id,
+        "date": db_row.get("match_date") or now_utc.isoformat(),
+        "competitions": [
+            {
+                "date": db_row.get("match_date") or now_utc.isoformat(),
+                "status": {"type": {"state": state_str, "name": detail_str}},
+                "competitors": [
+                    {
+                        "homeAway": "home",
+                        "score": str(db_row.get("home_score") or 0),
+                        "team": {"id": "", "displayName": db_row.get("home_team") or "主队"},
+                    },
+                    {
+                        "homeAway": "away",
+                        "score": str(db_row.get("away_score") or 0),
+                        "team": {"id": "", "displayName": db_row.get("away_team") or "客队"},
+                    },
+                ],
+            }
+        ],
+    }
+
+
 @app.get("/")
 @app.get("/health")
 async def health():
     return {
         "status": "ok",
-        "service": "DFIS Narrative Engine V3.1",
+        "service": "DFIS Narrative Engine V3.1.2",
         "ai_enabled": bool(GEMINI_API_KEY),
         "time": datetime.now(timezone.utc).isoformat(),
     }
@@ -1245,114 +1318,137 @@ async def force_match_update(
     mode: Optional[str] = Query(default="AUTO", description="AUTO / PREMATCH_INTEL / LINEUP / HALFTIME / FULLTIME / LIVE_TICK"),
 ):
     """
-    强制触发单场比赛的概率重算与 AI 解说生成（不会重置自动调度器的 6 小时冷却计时）。
-    优先利用数据库已记录的联赛与开赛日期精准定位，并支持单场 summary 接口兜底。
+    强制触发单场比赛的概率重算与 AI 解说生成（不重置 6 小时冷却计时）。
+    支持：1) ESPN 单场接口直连；2) 队名+开赛日跨联赛匹配；3) 数据库记录直接兜底生成。
     """
     now_utc = datetime.now(timezone.utc)
     if not SUPABASE_URL or not SUPABASE_KEY:
         return {"status": "error", "error": "Missing SUPABASE_URL or SUPABASE_SERVICE_KEY"}
 
-    norm_match_id = match_id if match_id.startswith("espn_") else f"espn_{match_id.strip()}"
-    raw_target_id = norm_match_id.replace("espn_", "").strip()
+    clean_req_id = match_id.strip()
+    raw_target_id = clean_req_id.replace("espn_", "").strip()
 
     async with httpx.AsyncClient(timeout=30.0) as client:
-        existing_matches, existing_snaps = await fetch_existing_data(client)
-        prev_match = existing_matches.get(norm_match_id)
+        # 1. 直接按精确 match_id 查询数据库，不受 limit 截断限制
+        db_row: Optional[Dict[str, Any]] = None
+        for candidate_id in dict.fromkeys([clean_req_id, f"espn_{raw_target_id}", raw_target_id]):
+            q_res = await client.get(
+                f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{candidate_id}&limit=1",
+                headers=supa_headers(),
+            )
+            if q_res.status_code == 200 and q_res.json():
+                db_row = q_res.json()[0]
+                break
 
-        # 1. 按数据库记录的所属联赛优先排序，避免盲扫浪费时间
+        actual_db_match_id = db_row["match_id"] if db_row else (
+            clean_req_id if clean_req_id.startswith("espn_") else f"espn_{raw_target_id}"
+        )
+
+        snap_res = await client.get(
+            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?match_id=eq.{actual_db_match_id}&order=created_at.asc&limit=500",
+            headers=supa_headers(),
+        )
+        existing_matches = {actual_db_match_id: db_row} if db_row else {}
+        existing_snaps = {actual_db_match_id: snap_res.json()} if snap_res.status_code == 200 else {}
+
+        # 按数据库记录的所属联赛排最前
         ordered_leagues: List[Tuple[str, str]] = []
-        if prev_match and prev_match.get("league"):
-            pref_cn = str(prev_match["league"]).strip()
+        if db_row and db_row.get("league"):
+            pref_cn = str(db_row["league"]).strip()
             pref_slug = LEAGUE_CN_TO_SLUG.get(pref_cn)
             if pref_slug:
                 ordered_leagues.append((pref_slug, pref_cn))
-        for item in LEAGUES:
+        for item in ALL_SEARCH_LEAGUES:
             if item not in ordered_leagues:
                 ordered_leagues.append(item)
 
-        # 2. 构建多组日期窗口：优先查比赛日当天前后1天，其次查近7天~未来14天
-        date_ranges: List[str] = []
-        if prev_match and prev_match.get("match_date"):
-            try:
-                m_dt = datetime.fromisoformat(str(prev_match["match_date"]).replace("Z", "+00:00"))
-                exact_range = f"{(m_dt - timedelta(days=1)).strftime('%Y%m%d')}-{(m_dt + timedelta(days=1)).strftime('%Y%m%d')}"
-                date_ranges.append(exact_range)
-            except Exception:
-                pass
-
-        wide_range = f"{(now_utc - timedelta(days=7)).strftime('%Y%m%d')}-{(now_utc + timedelta(days=14)).strftime('%Y%m%d')}"
-        if wide_range not in date_ranges:
-            date_ranges.append(wide_range)
-
-        # 3. 检索 scoreboard
-        for d_range in date_ranges:
+        # 2. 第一层：优先直调 ESPN 单场 summary 接口（无需扫赛程日期表，远期赛程也能直接命中）
+        if raw_target_id.isdigit():
             for league_slug, league_cn in ordered_leagues:
                 try:
-                    sb_url = f"{ESPN_BASE}/{league_slug}/scoreboard?dates={d_range}"
-                    resp = await client.get(sb_url)
-                    if resp.status_code != 200:
+                    sum_url = f"{ESPN_BASE}/{league_slug}/summary?event={raw_target_id}"
+                    s_resp = await client.get(sum_url, timeout=8.0)
+                    if s_resp.status_code != 200:
                         continue
-                    sb_json = resp.json()
-                except Exception:
-                    continue
-
-                for ev in sb_json.get("events") or []:
-                    if str(ev.get("id") or "") == raw_target_id:
+                    sum_json = s_resp.json()
+                    header_comps = ((sum_json.get("header") or {}).get("competitions")) or []
+                    if header_comps:
+                        synthetic_ev = {
+                            "id": raw_target_id,
+                            "date": header_comps[0].get("date") or (db_row.get("match_date") if db_row else now_utc.isoformat()),
+                            "competitions": header_comps,
+                        }
                         result = await execute_single_match_update(
                             client=client,
                             now_utc=now_utc,
                             league_slug=league_slug,
-                            league_cn=league_cn,
-                            ev=ev,
+                            league_cn=(db_row.get("league") if db_row and db_row.get("league") else league_cn),
+                            ev=synthetic_ev,
                             existing_matches=existing_matches,
                             existing_snaps=existing_snaps,
                             is_manual_force=True,
                             override_mode=mode,
+                            prefetched_summary=sum_json,
+                            target_db_match_id=actual_db_match_id,
                         )
-                        return {
-                            "status": "ok",
-                            "cooldown_untouched": True,
-                            "event": result,
-                        }
-
-        # 4. 兜底策略：直接调用单场 summary 接口从 header 还原比赛事件对象
-        for league_slug, league_cn in ordered_leagues:
-            try:
-                sum_url = f"{ESPN_BASE}/{league_slug}/summary?event={raw_target_id}"
-                s_resp = await client.get(sum_url)
-                if s_resp.status_code != 200:
+                        return {"status": "ok", "source": "espn_summary", "cooldown_untouched": True, "event": result}
+                except Exception:
                     continue
-                sum_json = s_resp.json()
-                header_comps = ((sum_json.get("header") or {}).get("competitions")) or []
-                if header_comps:
-                    synthetic_ev = {
-                        "id": raw_target_id,
-                        "date": header_comps[0].get("date") or (prev_match.get("match_date") if prev_match else now_utc.isoformat()),
-                        "competitions": header_comps,
-                    }
-                    result = await execute_single_match_update(
-                        client=client,
-                        now_utc=now_utc,
-                        league_slug=league_slug,
-                        league_cn=league_cn,
-                        ev=synthetic_ev,
-                        existing_matches=existing_matches,
-                        existing_snaps=existing_snaps,
-                        is_manual_force=True,
-                        override_mode=mode,
-                        prefetched_summary=sum_json,
-                    )
-                    return {
-                        "status": "ok",
-                        "cooldown_untouched": True,
-                        "event": result,
-                    }
+
+        # 3. 第二层：若 ID 非 ESPN 编号（如历史旧数据源 ID），按开赛日期 + 队名匹配 ESPN 赛程
+        if db_row and db_row.get("match_date"):
+            try:
+                m_dt = datetime.fromisoformat(str(db_row["match_date"]).replace("Z", "+00:00"))
+                exact_range = f"{(m_dt - timedelta(days=2)).strftime('%Y%m%d')}-{(m_dt + timedelta(days=2)).strftime('%Y%m%d')}"
+                for league_slug, league_cn in ordered_leagues:
+                    try:
+                        sb_url = f"{ESPN_BASE}/{league_slug}/scoreboard?dates={exact_range}"
+                        resp = await client.get(sb_url, timeout=8.0)
+                        if resp.status_code != 200:
+                            continue
+                        for ev in (resp.json().get("events") or []):
+                            if str(ev.get("id") or "") == raw_target_id or _team_names_match(
+                                db_row.get("home_team", ""), db_row.get("away_team", ""), ev
+                            ):
+                                result = await execute_single_match_update(
+                                    client=client,
+                                    now_utc=now_utc,
+                                    league_slug=league_slug,
+                                    league_cn=db_row.get("league") or league_cn,
+                                    ev=ev,
+                                    existing_matches=existing_matches,
+                                    existing_snaps=existing_snaps,
+                                    is_manual_force=True,
+                                    override_mode=mode,
+                                    target_db_match_id=actual_db_match_id,
+                                )
+                                return {"status": "ok", "source": "espn_scoreboard_match", "cooldown_untouched": True, "event": result}
+                    except Exception:
+                        continue
             except Exception:
-                continue
+                pass
+
+        # 4. 第三层：100% 兜底 —— 直接用数据库已有的比赛记录进行重算与 AI 解说生成
+        if db_row:
+            fallback_ev = _build_synthetic_event_from_db(db_row, now_utc)
+            result = await execute_single_match_update(
+                client=client,
+                now_utc=now_utc,
+                league_slug="db_fallback",
+                league_cn=db_row.get("league") or "焦点赛事",
+                ev=fallback_ev,
+                existing_matches=existing_matches,
+                existing_snaps=existing_snaps,
+                is_manual_force=True,
+                override_mode=mode,
+                prefetched_summary={},
+                target_db_match_id=actual_db_match_id,
+            )
+            return {"status": "ok", "source": "db_record_fallback", "cooldown_untouched": True, "event": result}
 
     return {
         "status": "not_found",
-        "error": f"未在 ESPN 赛程及单场接口中找到比赛 {norm_match_id}",
+        "error": f"数据库中也不存在比赛记录 {actual_db_match_id}",
     }
 
 
