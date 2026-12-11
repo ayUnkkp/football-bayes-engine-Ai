@@ -72,7 +72,7 @@ The migrations in this repository assume the canonical `public.competitions`, `p
    ```
 
    Resolve any such rows explicitly before continuing. Migration 0001 deliberately fails when unresolved rows exist.
-3. Apply migrations `0001_require_match_competition.sql` through `0007_match_training_data.sql` in numeric order, using the Supabase SQL editor or the project's migration workflow.
+3. Apply migrations `0001_require_match_competition.sql` through `0008_incremental_team_learning.sql` in numeric order, using the Supabase SQL editor or the project's migration workflow.
 
 Migration 0002 creates the DFIS-owned prediction and team-strength read models and permits public SELECT only. Migration 0003 adds backend-managed provider competition mappings. Migration 0005 adds provider team aliases and match provenance tables. Migration 0006 stores ESPN-first match details and API-Football-only missing fields. Migration 0007 creates the normalized team-by-match facts and incremental history cursors used as the model's training base. Writes remain backend-only through the service-role credential.
 

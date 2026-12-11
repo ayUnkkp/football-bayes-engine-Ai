@@ -12,6 +12,7 @@ from app.data.ingestion.fixtures import FixtureIngestionService
 from app.jobs.collect_match_history import run_history_collection
 from app.jobs.football_data_fallback import sync_football_data_competition
 from app.jobs.import_football_charts_history import run_historical_seed
+from app.jobs.learn_team_strength import learn_completed_matches
 from app.data.ingestion.enrichment import (
     find_espn_match,
     get_espn_provider_match_id,
@@ -334,6 +335,10 @@ async def run_sync(mode: str = "schedule", settings: Settings | None = None) -> 
             logger.info("Historical backfill added fixtures=%s detail_rows=%s", imported, details)
         except Exception:
             logger.exception("ESPN historical backfill failed")
+        try:
+            learn_completed_matches(configured, db=db)
+        except Exception:
+            logger.exception("Completed-match team learning failed")
     if mode in {"live", "all"}:
         current_competitions = _competitions_with_matches_near_kickoff(db, now)
         # ESPN uses an undocumented public endpoint; poll it hourly, at minute 0,

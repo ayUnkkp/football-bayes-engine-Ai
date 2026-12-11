@@ -1,7 +1,6 @@
 # DFIS development roadmap
 
-This roadmap reflects the `dfis-rebuild` codebase audited at commit
-`e74f01721676e80b446d1c9e5649db53f1890158`. It tracks implemented behavior
+This roadmap reflects the `dfis-rebuild` codebase and tracks implemented behavior
 separately from planned work; a schema or policy contract is not evidence that a
 scheduled production pipeline is running.
 
@@ -16,9 +15,10 @@ scheduled production pipeline is running.
 - [x] Validated one-time seed of three completed seasons of five-league final scores
   from Football Charts (CC BY 4.0), linked to canonical matches and team facts with
   source attribution; successful seed advances the domestic history cursors.
-- [x] Deterministic odds-independent Elo-style team update function, with separate
-  long-term rating and decaying form. The function is not yet wired to database
-  persistence or an exactly-once training job.
+- [x] Compact team learning profiles bootstrapped from valid historical facts,
+  followed by bounded, exactly-once online updates after each completed match.
+  Immutable per-team receipts track before/after averages and monotonically
+  increasing team versions; score-inconsistent matches are quarantined.
 - [x] Six-hour refresh policy, fixture scheduling, backend-only writes, public
   read-only endpoints, and branch-scoped CI/Pages workflows.
 - [x] Non-mutating retention gates that fail closed on missing match learning,
@@ -27,17 +27,12 @@ scheduled production pipeline is running.
 
 ## Next milestones
 
-### 1. Persist one versioned team-learning event per completed match
+### 1. Reconcile late score/stat corrections
 
-- Add an idempotency key on `(match_id, team_id)` and a monotonically increasing
-  per-team learning version.
-- Store before/after state, model version, applied-at time, and the evidence used.
-- Update both teams and their event receipts atomically; skip or quarantine matches
-  with incomplete or conflicting facts.
-- Reconcile late score/stat corrections without silently applying a match twice.
-
-The historical seed supplies score facts only. It does not update team strength
-states or create learning events; those remain the next implementation milestone.
+- Flag a learned match when its canonical score or provider facts change.
+- Rebuild only affected team profiles from compact learning receipts, preserving
+  the original event and recording a correction version.
+- Add anomaly thresholds and explicit release from quarantine.
 
 ### 2. Add verified archive storage and controlled compaction
 
@@ -86,7 +81,8 @@ states or create learning events; those remain the next implementation milestone
 
 ## Current implementation boundary
 
-The code in `app/data/lifecycle/retention.py` only returns a retention decision. It
+Migration `0008_incremental_team_learning.sql` must be applied before the online
+learning job can run in production. The code in `app/data/lifecycle/retention.py` only returns a retention decision. It
 does not create archives, update team profiles, or delete database rows. Migration
 and job work must follow in the milestones above before any production cleanup is
 enabled.

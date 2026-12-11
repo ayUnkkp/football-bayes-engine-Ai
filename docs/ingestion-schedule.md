@@ -101,7 +101,11 @@ with goals for/against, ESPN attack and defense statistics, xG/xGA where availab
 field-level provenance. Player statistics remain in `dfis_match_enrichments`. API-Football
 xG fills only empty xG fields. Both datasets are backend-only and form the historical
 training base for future Bayesian updates. Apply migrations `0006_match_enrichments.sql`
-and `0007_match_training_data.sql` before running the collection jobs.
+and `0008_incremental_team_learning.sql` before running the schedule job. The schedule
+job bootstraps compact averages from valid finished facts during migration, then
+applies a bounded online update to both teams after each finished match. A match is
+applied once; incomplete or score-inconsistent facts are quarantined. Per-team means,
+versions and receipts remain after raw facts are later archived.
 
 ESPN's scoreboard and summary endpoints are undocumented and can change. API-Football
 coverage and field availability vary by competition, season, match, and subscription;
