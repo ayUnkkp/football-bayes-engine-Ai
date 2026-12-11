@@ -2130,7 +2130,7 @@
           if (splitIdx !== 0) {
             const preStartX = chartArea.left;
             const preEndX = splitIdx > 0
-              ? (xAxis.getPixelForValue(splitIdx - 1) + xAxis.getPixelForValue(splitIdx)) / 2
+              ? (xAxis.getPixelForValue(chartXValues[splitIdx - 1]) + xAxis.getPixelForValue(chartXValues[splitIdx])) / 2
               : chartArea.right;
             ctx.fillStyle = isLight ? "rgba(2, 132, 199, 0.06)" : "rgba(56, 189, 248, 0.045)";
             ctx.fillRect(preStartX, top, Math.max(0, preEndX - preStartX), bottom - top);
@@ -2465,12 +2465,12 @@
       const resetBtn = document.getElementById("probChartReset");
       const expandBtn = document.getElementById("probChartExpand");
 
-      const latestIndex = Math.max(0, snaps.length - 1);
+      const latestIndex = Math.max(0, chartXValues[chartXValues.length - 1] || 0);
       let viewMin = 0;
       let viewMax = latestIndex;
       if (probChartViewState && snaps.length > 1) {
         const saved = probChartViewState;
-        const range = Math.min(latestIndex, Math.max(2, saved.range || (saved.max - saved.min)));
+        const range = Math.min(Math.max(2, latestIndex), Math.max(2, saved.range || (saved.max - saved.min)));
         if (saved.followLatest) {
           // 用户原本看着最新节点时，新快照到来后保持相同缩放比例并跟随最新数据。
           viewMax = latestIndex;
@@ -2499,12 +2499,12 @@
       probChartInstance.update("none");
       const zoomBy = (factor) => {
         const currentRange = Math.max(2, viewMax - viewMin);
-        const nextRange = Math.max(2, Math.min(snaps.length - 1, currentRange * factor));
+        const nextRange = Math.max(2, Math.min(latestIndex, currentRange * factor));
         const center = (viewMin + viewMax) / 2;
         viewMin = Math.max(0, center - nextRange / 2);
-        viewMax = Math.min(snaps.length - 1, center + nextRange / 2);
-        if (viewMin === 0) viewMax = Math.min(snaps.length - 1, nextRange);
-        if (viewMax === snaps.length - 1) viewMin = Math.max(0, viewMax - nextRange);
+        viewMax = Math.min(latestIndex, center + nextRange / 2);
+        if (viewMin === 0) viewMax = Math.min(latestIndex, nextRange);
+        if (viewMax >= latestIndex - 0.001) viewMin = Math.max(0, viewMax - nextRange);
         applyView();
       };
 
@@ -2512,7 +2512,7 @@
       zoomOutBtn?.addEventListener("click", () => zoomBy(1.4));
       resetBtn?.addEventListener("click", () => {
         viewMin = 0;
-        viewMax = Math.max(0, snaps.length - 1);
+        viewMax = latestIndex;
         applyView();
       });
       expandBtn?.addEventListener("click", () => {
