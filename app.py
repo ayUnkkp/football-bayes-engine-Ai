@@ -2992,7 +2992,19 @@ async def persist_match_feature_archive(
             return None
     shots_h, shots_a = number("shots_h"), number("shots_a")
     sot_h, sot_a = number("sot_h"), number("sot_a")
+    prematch_expected = _get_prematch_expected_goals(match_row, snaps)
+    prematch_snap = next((
+        s for s in snaps
+        if int(s.get("minute") or 0) == 0
+        and any(k in str(s.get("stage_label") or "") for k in ("赛前", "初盘", "首发", "6小时"))
+        and not get_snap_meta(s).get("is_manual_force")
+    ), None)
     feature_data = {
+        "prematch_lambda_h": prematch_expected[0] if prematch_expected else None,
+        "prematch_lambda_a": prematch_expected[1] if prematch_expected else None,
+        "prematch_prob_home": prematch_snap.get("prob_home") if prematch_snap else None,
+        "prematch_prob_draw": prematch_snap.get("prob_draw") if prematch_snap else None,
+        "prematch_prob_away": prematch_snap.get("prob_away") if prematch_snap else None,
         "shots_h": shots_h, "shots_a": shots_a,
         "sot_h": sot_h, "sot_a": sot_a,
         "shot_accuracy_h": round(sot_h / shots_h, 4) if sot_h is not None and shots_h and shots_h > 0 else None,
@@ -4226,14 +4238,19 @@ async def learn_bootstrap():
     async with httpx.AsyncClient(timeout=90.0) as client:
         existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client)
 
-        unlearned_finished = sorted(
-            [
-                m for m in existing_matches.values()
-                if m.get("status") == "FINISHED" and not m.get("is_learned")
-            ],
+        finished_matches = sorted(
+            [m for m in existing_matches.values() if m.get("status") == "FINISHED"],
             key=lambda x: str(x.get("match_date") or ""),
         )
+        archive_logs: List[Dict[str, Any]] = []
+        for finished in finished_matches:
+            archive_result = await persist_match_feature_archive(
+                client, finished, existing_snaps.get(finished["match_id"]) or []
+            )
+            if archive_result:
+                archive_logs.append(archive_result)
 
+        unlearned_finished = [m for m in finished_matches if not m.get("is_learned")]
         learned_logs: List[Dict[str, Any]] = []
         for m_row in unlearned_finished:
             snaps = existing_snaps.get(m_row["match_id"]) or []
@@ -4244,6 +4261,8 @@ async def learn_bootstrap():
     return {
         "status": "ok",
         "newly_learned_count": len(learned_logs),
+        "archived_finished_matches": sum(1 for x in archive_logs if x.get("archived")),
+        "archive_errors": [x for x in archive_logs if not x.get("archived")],
         "total_teams_in_ratings": len(ratings_map),
         "details": learned_logs,
     }
