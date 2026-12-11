@@ -1647,7 +1647,7 @@
               </div>
             </div>
 
-            <div class="h-52 sm:h-64 w-full bg-slate-950/50 rounded-xl p-2 sm:p-3 border border-slate-800/80 overflow-hidden">
+            <div class="h-60 sm:h-72 w-full bg-slate-950/50 rounded-xl p-2 sm:p-3 border border-slate-800/80 overflow-hidden">
               <canvas id="probTrendChart"></canvas>
             </div>
 
@@ -1746,6 +1746,63 @@
       };
 
       // X 轴使用紧凑短标签，防止超长斜向文字把左侧 Y 轴顶偏
+      const eventAxisMarkerPlugin = {
+        id: "dfisEventAxisMarkers",
+        afterDraw(chart) {
+          const { ctx, chartArea, scales } = chart;
+          if (!chartArea || !scales?.x) return;
+
+          const iconForEvent = (evItem) => {
+            if (evItem.type === "goal") return { icon: "⚽", color: "#059669" };
+            if (evItem.type === "red_card") return { icon: "🟥", color: "#e11d48" };
+            if (evItem.type === "yellow_card") return { icon: "🟨", color: "#d97706" };
+            if (evItem.type === "sub") return evItem.is_injury
+              ? { icon: "🩹", color: "#e11d48" }
+              : { icon: "🔄", color: "#6366f1" };
+            return null;
+          };
+
+          ctx.save();
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.font = '12px "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
+
+          snaps.forEach((snap, idx) => {
+            const meta = getMeta(snap);
+            if (!Array.isArray(meta.new_events) || meta.new_events.length === 0) return;
+            const markers = meta.new_events.map(iconForEvent).filter(Boolean);
+            if (markers.length === 0) return;
+
+            const x = scales.x.getPixelForValue(idx);
+            const y = chartArea.bottom + 34;
+            const visibleMarkers = markers.slice(0, 4);
+            const spacing = 17;
+            const startX = x - ((visibleMarkers.length - 1) * spacing) / 2;
+
+            visibleMarkers.forEach((marker, markerIdx) => {
+              const markerX = startX + markerIdx * spacing;
+              ctx.beginPath();
+              ctx.fillStyle = isLight ? "rgba(255,255,255,0.96)" : "rgba(15,23,42,0.96)";
+              ctx.strokeStyle = marker.color;
+              ctx.lineWidth = 1.2;
+              ctx.arc(markerX, y, 8.5, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.stroke();
+              ctx.fillText(marker.icon, markerX, y + 0.3);
+            });
+
+            if (markers.length > visibleMarkers.length) {
+              ctx.font = '9px sans-serif';
+              ctx.fillStyle = tickColor;
+              ctx.fillText(`+${markers.length - visibleMarkers.length}`, startX + visibleMarkers.length * spacing + 1, y);
+              ctx.font = '12px "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
+            }
+          });
+
+          ctx.restore();
+        },
+      };
+
       const labels = snaps.map((s, idx) => {
         const meta = getMeta(s);
         const isPre = isPrematchSnapshot(s);
@@ -1789,7 +1846,7 @@
 
       probChartInstance = new Chart(ctx2d, {
         type: "line",
-        plugins: [phaseBackgroundPlugin],
+        plugins: [phaseBackgroundPlugin, eventAxisMarkerPlugin],
         data: {
           labels,
           datasets: [
@@ -1800,7 +1857,7 @@
               backgroundColor: gradHome,
               fill: true,
               borderWidth: 2.2,
-              tension: 0.38,
+              tension: 0.48,
               cubicInterpolationMode: "monotone",
               pointRadius: pointRadii,
               pointHoverRadius: 6,
@@ -1812,7 +1869,7 @@
               backgroundColor: "rgba(148, 163, 184, 0.06)",
               fill: false,
               borderWidth: 1.9,
-              tension: 0.38,
+              tension: 0.48,
               cubicInterpolationMode: "monotone",
               pointRadius: pointRadii,
               pointHoverRadius: 5.5,
@@ -1824,7 +1881,7 @@
               backgroundColor: gradAway,
               fill: true,
               borderWidth: 2.2,
-              tension: 0.38,
+              tension: 0.48,
               cubicInterpolationMode: "monotone",
               pointRadius: pointRadii,
               pointHoverRadius: 6,
@@ -1835,7 +1892,7 @@
           responsive: true,
           maintainAspectRatio: false,
           layout: {
-            padding: { left: 0, right: isMobile ? 4 : 8, top: 2, bottom: 0 },
+            padding: { left: 0, right: isMobile ? 4 : 8, top: 2, bottom: 30 },
           },
           interaction: { mode: "index", intersect: false },
           animation: { duration: 450, easing: "easeOutQuart" },
