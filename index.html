@@ -1449,6 +1449,36 @@
       return { title: "🎙️ 实时战况与胜算升降解读", boxCls: "bg-sky-950/30 border-sky-500/30", titleCls: "text-sky-300" };
     }
 
+    const matchClockStates = {};
+
+    function getClockTargetSeconds(match, now = Date.now()) {
+      const observedAt = new Date(match.clock_observed_at || 0).getTime();
+      const officialSeconds = Number(match.clock_seconds);
+      if (!Number.isFinite(officialSeconds) || !Number.isFinite(observedAt) || observedAt <= 0) return null;
+      const lagSeconds = 60;
+      return Math.max(0, officialSeconds + lagSeconds + Math.max(0, (now - observedAt) / 1000));
+    }
+
+    function getLiveClockSeconds(match, now = Date.now()) {
+      const key = match.match_id;
+      const target = getClockTargetSeconds(match, now);
+      let state = matchClockStates[key];
+      if (!state) {
+        const fallbackMinute = Number(match.clock_minute || 0);
+        const initial = target ?? fallbackMinute * 60;
+        state = matchClockStates[key] = { seconds: initial, lastAt: now, target: initial };
+      }
+      const elapsed = Math.max(0, (now - state.lastAt) / 1000);
+      state.lastAt = now;
+      if (target !== null) state.target = Math.max(state.target, target);
+
+      const error = state.target - state.seconds;
+      // 正常速度为 1 秒/秒；校准时最多 ±8%，确保显示连续且不倒退。
+      const correctionRate = Math.max(-0.08, Math.min(0.08, error * 0.025));
+      state.seconds = Math.max(state.seconds, state.seconds + elapsed * (1 + correctionRate));
+      return Math.floor(state.seconds);
+    }
+
     function getMatchClockText(match, now = Date.now()) {
       const status = String(match.status || "SCHEDULED").toUpperCase();
       const kickoff = new Date(match.match_date || 0);
@@ -1457,20 +1487,15 @@
       if (status === "PAUSED") return "中场休息";
 
       if (status === "IN_PLAY") {
-        const snaps = snapshotsByMatch[match.match_id] || [];
-        const latest = snaps[snaps.length - 1] || {};
-        const meta = getMeta(latest);
-        const clockLabel = String(meta.clock_label || "");
-        const matchMinute = clockLabel.match(/(\d{1,3})(?:\+(\d+))?['′]/);
-        const baseMinute = matchMinute
-          ? Number(matchMinute[1]) + Number(matchMinute[2] || 0)
-          : Math.max(0, Number(latest.minute || 0));
-        const snapshotTime = Math.max(new Date(latest.created_at || kickoff).getTime(), kickoff.getTime());
-        const secondsSinceSnapshot = Number.isFinite(snapshotTime)
-          ? Math.max(0, Math.floor((now - snapshotTime) / 1000))
-          : 0;
-        const totalSeconds = Math.max(0, baseMinute * 60 + secondsSinceSnapshot);
-        return `${String(Math.floor(totalSeconds / 60)).padStart(2, "0")}:${String(totalSeconds % 60).padStart(2, "0")}`;
+        const totalSeconds = getLiveClockSeconds(match, now);
+        const minute = Math.floor(totalSeconds / 60);
+        const second = totalSeconds % 60;
+        const label = String(match.clock_label || "");
+        const added = label.match(/(45|90)(?:\\+(\\d+))?['′]/);
+        const base = added ? Number(added[1]) : null;
+        const extra = added ? Number(added[2] || 0) : 0;
+        if (added && minute >= base + extra) return `${base}+${Math.max(extra, minute - base)}'`;
+        return `${String(minute).padStart(2, "0")}:${String(second).padStart(2, "0")}`;
       }
 
       const diff = Math.max(0, kickoff.getTime() - now);
