@@ -1770,7 +1770,16 @@
           snaps.forEach((snap, idx) => {
             const meta = getMeta(snap);
             if (!Array.isArray(meta.new_events) || meta.new_events.length === 0) return;
-            const markers = meta.new_events.map(iconForEvent).filter(Boolean);
+            const markers = Array.isArray(meta.new_events)
+              ? meta.new_events.map(iconForEvent).filter(Boolean)
+              : [];
+
+            if (meta.narrative_mode === "HALFTIME") markers.push({ icon: "⏸️", color: "#d97706" });
+            else if (meta.narrative_mode === "FULLTIME") markers.push({ icon: "🏁", color: "#059669" });
+            else if (meta.narrative_mode === "LINEUP") markers.push({ icon: "📋", color: "#6366f1" });
+            else if (meta.narrative_mode === "PREMATCH_INTEL") markers.push({ icon: "📡", color: "#0891b2" });
+
+            if (ev && ev.maxSwingIdx === idx) markers.push({ icon: "⭐", color: "#d97706" });
             if (markers.length === 0) return;
 
             const x = scales.x.getPixelForValue(idx);
