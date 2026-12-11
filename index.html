@@ -1480,6 +1480,18 @@
       return Math.floor(state.seconds);
     }
 
+    function getPreMatchDateLabel(match, now = Date.now()) {
+      const kickoff = new Date(match.match_date || 0);
+      if (Number.isNaN(kickoff.getTime())) return "";
+      const today = new Date(now);
+      const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+      const kickoffStart = new Date(kickoff.getFullYear(), kickoff.getMonth(), kickoff.getDate());
+      const days = Math.round((kickoffStart - todayStart) / 86400000);
+      if (days <= 0) return "距离开赛";
+      if (days === 1) return "明天";
+      const dateText = kickoff.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+      return `${dateText} · ${days}天后`;
+    }
     function getMatchClockText(match, now = Date.now()) {
       const status = String(match.status || "SCHEDULED").toUpperCase();
       const kickoff = new Date(match.match_date || 0);
@@ -1509,11 +1521,8 @@
       const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
       const kickoffStart = new Date(kickoff.getFullYear(), kickoff.getMonth(), kickoff.getDate());
       const days = Math.round((kickoffStart - todayStart) / 86400000);
-      const timeText = `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
-      if (days === 0) return `今天 · ${timeText}`;
-      if (days === 1) return `明天 · ${timeText}`;
-      const dateText = kickoff.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
-      return `${dateText} · ${days}天后 · ${timeText}`;
+      if (days !== 0) return "";
+      return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
     }
 
     function updateMatchClockDisplay() {
@@ -1747,7 +1756,7 @@
                 <div class="grid grid-cols-3 items-center text-center mt-6 sm:mt-8">
                   <div class="text-[clamp(1.15rem,4vw,2.5rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.home_team}</div>
                   <div class="min-w-0">
-                    <div class="text-xs sm:text-sm font-semibold text-emerald-300 mb-1">距离开赛</div>
+                    <div class="text-xs sm:text-sm font-semibold text-emerald-300 mb-1">${getPreMatchDateLabel(m)}</div>
                     <div id="matchClockDisplay" class="w-full text-center text-[clamp(0.9rem,3.2vw,1.5rem)] font-mono font-semibold text-emerald-300 tabular-nums leading-tight">${getMatchClockText(m)}</div>
                   </div>
                   <div class="text-[clamp(1.15rem,4vw,2.5rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.away_team}</div>
