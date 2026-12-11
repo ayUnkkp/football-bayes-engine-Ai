@@ -199,6 +199,104 @@ def normalize_espn_event(
         away_score=away_score,
     )
 
+
+def normalize_football_data_match(
+    payload: Mapping[str, Any],
+    *,
+    competition_code: str,
+    competition_name: str,
+) -> NormalizedFixture:
+    """Map a football-data.org v4 match to the canonical fixture shape."""
+    match_id = payload.get("id")
+    kickoff_raw = payload.get("utcDate")
+    status_code = str(payload.get("status") or "").upper()
+    competition = payload.get("competition")
+    season_data = payload.get("season")
+    home = payload.get("homeTeam")
+    away = payload.get("awayTeam")
+    score = payload.get("score")
+    area = competition.get("area") if isinstance(competition, Mapping) else None
+    full_time = score.get("fullTime") if isinstance(score, Mapping) else None
+
+    if match_id is None or not str(match_id).strip():
+        raise ValueError("football-data.org match id is required")
+    if not isinstance(kickoff_raw, str):
+        raise ValueError("football-data.org utcDate is required")
+    if not isinstance(competition, Mapping) or not competition.get("id"):
+        raise ValueError("football-data.org competition id is required")
+    if not isinstance(season_data, Mapping):
+        raise ValueError("football-data.org season is required")
+    if not isinstance(home, Mapping) or not isinstance(home.get("name"), str):
+        raise ValueError("football-data.org home team name is required")
+    if not isinstance(away, Mapping) or not isinstance(away.get("name"), str):
+        raise ValueError("football-data.org away team name is required")
+    try:
+        kickoff_at = datetime.fromisoformat(kickoff_raw.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("football-data.org utcDate must be ISO-8601") from exc
+    if kickoff_at.tzinfo is None or kickoff_at.utcoffset() is None:
+        raise ValueError("football-data.org utcDate must include a timezone")
+
+    status_map = {
+        "SCHEDULED": MatchStatus.SCHEDULED,
+        "TIMED": MatchStatus.SCHEDULED,
+        "IN_PLAY": MatchStatus.LIVE,
+        "PAUSED": MatchStatus.LIVE,
+        "FINISHED": MatchStatus.FINISHED,
+        "AWARDED": MatchStatus.FINISHED,
+        "POSTPONED": MatchStatus.POSTPONED,
+        "SUSPENDED": MatchStatus.POSTPONED,
+        "CANCELLED": MatchStatus.CANCELLED,
+    }
+    try:
+        normalized_status = status_map[status_code]
+    except KeyError as exc:
+        raise ValueError(f"Unsupported football-data.org match status: {status_code}") from exc
+
+    home_score = _optional_nonnegative_int(
+        full_time.get("home") if isinstance(full_time, Mapping) else None,
+        "score.fullTime.home",
+    )
+    away_score = _optional_nonnegative_int(
+        full_time.get("away") if isinstance(full_time, Mapping) else None,
+        "score.fullTime.away",
+    )
+    if (home_score is None) != (away_score is None):
+        raise ValueError("football-data.org full-time scores must both be set or null")
+    if normalized_status == MatchStatus.FINISHED and home_score is None:
+        raise ValueError("finished football-data.org match must include final scores")
+
+    start_date = season_data.get("startDate")
+    season = str(start_date)[:4] if isinstance(start_date, str) else None
+    if season is None or not season.isdigit():
+        raise ValueError("football-data.org season.startDate is required")
+    provider_competition_id = competition.get("id")
+    if isinstance(provider_competition_id, bool) or not str(provider_competition_id).isdigit():
+        raise ValueError("football-data.org competition id must be numeric")
+
+    return NormalizedFixture(
+        provider_match_id=str(match_id),
+        league_id=int(provider_competition_id),
+        competition_name=competition_name,
+        competition_country=(
+            str(area.get("name")).strip()
+            if isinstance(area, Mapping) and area.get("name")
+            else None
+        ),
+        season=season,
+        competition_type=(
+            CompetitionType.CUP if competition_code == "CL" else CompetitionType.LEAGUE
+        ),
+        kickoff_at=kickoff_at.astimezone(timezone.utc),
+        status=normalized_status,
+        home_team_name=home["name"].strip(),
+        away_team_name=away["name"].strip(),
+        home_team_country=None,
+        away_team_country=None,
+        home_score=home_score,
+        away_score=away_score,
+    )
+
 def _required_mapping(value: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     result = value.get(key)
     if not isinstance(result, Mapping):

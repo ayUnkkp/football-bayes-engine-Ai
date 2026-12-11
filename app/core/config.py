@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     api_football_key: SecretStr | None = Field(
         default=None, validation_alias="API_FOOTBALL_KEY"
     )
+    football_data_key: SecretStr | None = Field(
+        default=None, validation_alias="FOOTBALL_DATA_KEY"
+    )
     cron_trigger_secret: SecretStr | None = Field(
         default=None, validation_alias="DFIS_CRON_TRIGGER_SECRET"
     )
@@ -65,6 +68,9 @@ class Settings(BaseSettings):
     )
     sync_lookahead_days: int = Field(default=150, gt=0, le=366, validation_alias="DFIS_SYNC_LOOKAHEAD_DAYS")
     espn_timeout_seconds: float = Field(default=20.0, gt=0, validation_alias="DFIS_ESPN_TIMEOUT_SECONDS")
+    football_data_timeout_seconds: float = Field(
+        default=20.0, gt=0, validation_alias="DFIS_FOOTBALL_DATA_TIMEOUT_SECONDS"
+    )
     supabase_url: str | None = Field(default=None, validation_alias="SUPABASE_URL")
     supabase_service_role_key: SecretStr | None = Field(
         default=None, validation_alias="SUPABASE_SERVICE_ROLE_KEY"

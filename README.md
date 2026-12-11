@@ -168,13 +168,13 @@ Backtests must be chronological (walk-forward), use only information available b
 
 DFIS is designed as a public read-only website: visitors do not register, log in, or provide an API key. The browser reads DFIS-owned data from the central backend. It never calls API-Football directly.
 
-The API-Football key is a **backend-only secret**. For local development, a developer may place it in an untracked `.env` file. In production, configure `API_FOOTBALL_KEY` in the backend host's secret environment variables. Never put it in GitHub Pages build variables, frontend JavaScript, public responses, or committed files.
+Provider keys are **backend-only secrets**. For local development, place them in an untracked `.env` file; in production, configure `FOOTBALL_DATA_KEY` in the backend host's secret environment variables for the free ESPN schedule fallback. `API_FOOTBALL_KEY` is optional and used only when API-Football enrichment/fallback is enabled. Never put provider keys in GitHub Pages build variables, frontend JavaScript, public responses, or committed files.
 
 The new static frontend in `frontend/` is published at `/dfis-rebuild/` so the existing main-branch site can remain at the Pages root. FastAPI must be deployed separately as the central backend. See [frontend deployment](docs/deploy-frontend.md) for Pages setup, [backend deployment](docs/deploy-backend.md), and [the public backend design](docs/public-backend-access.md) for the secret boundary, shared quota behavior, and CORS configuration.
 
 ### Local backend configuration
 
-Copy `.env.example` to `.env` in the project root and set `API_FOOTBALL_KEY` in that local backend-only file. This is for development by the project maintainer, not a setup step for visitors. The `.env` file is excluded by `.gitignore`; the tracked `.env.example` contains an empty slot only.
+Copy `.env.example` to `.env` in the project root and set `FOOTBALL_DATA_KEY` in that local backend-only file. This is for development by the project maintainer, not a setup step for visitors. The `.env` file is excluded by `.gitignore`; the tracked `.env.example` contains empty slots only.
 
 ## Shared API request budget
 
