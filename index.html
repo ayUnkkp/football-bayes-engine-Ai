@@ -915,6 +915,44 @@
       `;
     }
 
+    function getKickoffCountdownHTML(match, now = new Date()) {
+      const status = String(match.status || "SCHEDULED").toUpperCase();
+      if (status === "IN_PLAY" || status === "PAUSED" || status === "FINISHED") return "";
+
+      const kickoff = new Date(match.match_date || 0);
+      if (Number.isNaN(kickoff.getTime())) return "";
+
+      const todayKey = getLocalDayKey(now);
+      const kickoffDayKey = getLocalDayKey(kickoff);
+      const diffMs = kickoff.getTime() - now.getTime();
+      const dayMs = 24 * 60 * 60 * 1000;
+
+      if (kickoffDayKey === todayKey) {
+        if (diffMs <= 0) {
+          return `<span class="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/30 font-semibold">即将开赛</span>`;
+        }
+        const totalMinutes = Math.floor(diffMs / 60000);
+        const hours = Math.floor(totalMinutes / 60);
+        const minutes = totalMinutes % 60;
+        const countdown = hours > 0
+          ? `${hours}小时${String(minutes).padStart(2, "0")}分`
+          : `${minutes}分钟`;
+        return `<span class="px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold">倒计时 ${countdown}</span>`;
+      }
+
+      const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const kickoffDay = new Date(kickoff.getFullYear(), kickoff.getMonth(), kickoff.getDate());
+      const daysAway = Math.round((kickoffDay.getTime() - today.getTime()) / dayMs);
+
+      if (daysAway === 1) {
+        return `<span class="px-1.5 py-0.5 rounded-md bg-sky-500/15 text-sky-300 border border-sky-500/30 font-semibold">明天</span>`;
+      }
+      if (daysAway > 1) {
+        return `<span class="px-1.5 py-0.5 rounded-md bg-slate-700/60 text-slate-300 border border-slate-600/50">${daysAway}天后</span>`;
+      }
+      return "";
+    }
+
     function renderMatchCardHTML(m) {
       const snaps = snapshotsByMatch[m.match_id] || [];
       const latest = snaps[snaps.length - 1] || {};
@@ -966,6 +1004,7 @@
               <span class="font-medium text-slate-300 shrink-0">${m.league || ""}</span>
               <span class="text-slate-600">·</span>
               <span class="font-mono text-slate-400 shrink-0">${kickoffLabel}</span>
+              ${getKickoffCountdownHTML(m)}
             </div>
             <div class="flex items-center gap-1.5 shrink-0">
               ${statusBadge(m.status)}
