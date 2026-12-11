@@ -1199,8 +1199,8 @@ def compute_incremental_proxy_xg(
         "proxy_xg_h": proxy_xg_h,
         "proxy_xg_a": proxy_xg_a,
         "proxy_xg_total": round(proxy_xg_h + proxy_xg_a, 3),
-        "d_sot_h": round(d_sot_h, 3),
-        "d_sot_a": round(d_sot_a, 3),
+        "d_finishing_sot_h": round(max(0.0, d_sot_h - pen_goals_h), 3),
+        "d_finishing_sot_a": round(max(0.0, d_sot_a - pen_goals_a), 3),
         "d_non_pen_goals_h": non_pen_goals_h,
         "d_non_pen_goals_a": non_pen_goals_a,
         "creation_reliability_h": _creation_reliability("h"),
@@ -1948,8 +1948,8 @@ def update_bayesian_creation_state(
     minute: int,
     d_proxy_xg_h: float,
     d_proxy_xg_a: float,
-    d_sot_h: float = 0.0,
-    d_sot_a: float = 0.0,
+    d_finishing_sot_h: float = 0.0,
+    d_finishing_sot_a: float = 0.0,
     d_non_pen_goals_h: int = 0,
     d_non_pen_goals_a: int = 0,
     creation_reliability_h: float = 0.65,
@@ -1970,8 +1970,8 @@ def update_bayesian_creation_state(
 
     result: Dict[str, Any] = {}
     for side, delta_xg, delta_sot, delta_goals, reliability in (
-        ("h", d_proxy_xg_h, d_sot_h, d_non_pen_goals_h, creation_reliability_h),
-        ("a", d_proxy_xg_a, d_sot_a, d_non_pen_goals_a, creation_reliability_a),
+        ("h", d_proxy_xg_h, d_finishing_sot_h, d_non_pen_goals_h, creation_reliability_h),
+        ("a", d_proxy_xg_a, d_finishing_sot_a, d_non_pen_goals_a, creation_reliability_a),
     ):
         old_creation = prev_meta.get(f"bayes_creation_state_{side}") or {}
         alpha = max(0.01, float(old_creation.get("alpha", prior_alpha)))
@@ -2037,6 +2037,7 @@ def update_bayesian_creation_state(
     result["bayes_creation_model"] = "gamma_poisson_proxy_xg_plus_beta_binomial_finishing_v2"
     result["bayes_creation_delta_xg_h"] = round(max(0.0, float(d_proxy_xg_h or 0.0)), 4)
     result["bayes_creation_delta_xg_a"] = round(max(0.0, float(d_proxy_xg_a or 0.0)), 4)
+    result["bayes_creation_elapsed_min"] = round(max(0.0, float(minute) - legacy_minute), 2)
     return result
 
 def _hazard_rate_at_minute(
@@ -3980,8 +3981,8 @@ async def execute_single_match_update(
         minute=minute_val,
         d_proxy_xg_h=pxg_payload["d_proxy_xg_h"],
         d_proxy_xg_a=pxg_payload["d_proxy_xg_a"],
-        d_sot_h=pxg_payload["d_sot_h"],
-        d_sot_a=pxg_payload["d_sot_a"],
+        d_finishing_sot_h=pxg_payload["d_finishing_sot_h"],
+        d_finishing_sot_a=pxg_payload["d_finishing_sot_a"],
         d_non_pen_goals_h=pxg_payload["d_non_pen_goals_h"],
         d_non_pen_goals_a=pxg_payload["d_non_pen_goals_a"],
         creation_reliability_h=pxg_payload["creation_reliability_h"],
