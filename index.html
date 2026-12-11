@@ -2473,6 +2473,7 @@
       // 首次创建或轮询重绘后，立即恢复视窗；不改变用户上次选择的缩放级别。
       probChartInstance.options.scales.x.min = viewMin;
       probChartInstance.options.scales.x.max = viewMax;
+      probChartInstance.update("none");
       const zoomBy = (factor) => {
         const currentRange = Math.max(2, viewMax - viewMin);
         const nextRange = Math.max(2, Math.min(snaps.length - 1, currentRange * factor));
