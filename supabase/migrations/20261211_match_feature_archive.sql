@@ -57,3 +57,7 @@ SELECT
   AVG(corners::numeric) AS avg_corners
 FROM team_rows
 GROUP BY team_name;
+
+-- The backend uses the Supabase service role through PostgREST.
+GRANT ALL ON TABLE public.match_feature_archive TO service_role;
+GRANT SELECT ON TABLE public.team_feature_profiles TO service_role;
