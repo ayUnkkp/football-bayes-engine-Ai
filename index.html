@@ -1287,35 +1287,40 @@
           ? `${h}${suffix} - ${a}${suffix}`
           : "--";
 
+      const stats = [
+        ["控球率", pair(meta.poss_h, meta.poss_a, "%")],
+        ["射门", pair(meta.shots_h, meta.shots_a)],
+        ["射正", pair(meta.sot_h, meta.sot_a)],
+        ["角球", pair(meta.corners_h, meta.corners_a)],
+        ["犯规", pair(meta.fouls_h, meta.fouls_a)],
+        ["越位", pair(meta.offsides_h, meta.offsides_a)],
+        ["扑救", pair(meta.saves_h, meta.saves_a)],
+        ["黄牌", pair(meta.yellow_h, meta.yellow_a)],
+        ["红牌", pair(meta.red_h, meta.red_a)]
+      ];
+
       const aiCommentBlock = meta.ai_sub_comment
-        ? `<div class="p-2.5 rounded-xl bg-indigo-950/35 border border-indigo-500/35 text-xs text-indigo-200 leading-relaxed">
+        ? `<div class="mt-2 p-2.5 rounded-xl bg-indigo-950/35 border border-indigo-500/35 text-xs text-indigo-200 leading-relaxed">
              <span class="font-semibold text-indigo-300">🔄 换人战术意图点评：</span>${meta.ai_sub_comment}
            </div>`
         : "";
 
       return `
-        <div class="p-3 sm:p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-3">
-          <div class="text-[11px] font-semibold text-slate-300">实时场面技术统计</div>
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
-            <div class="p-2 rounded-lg bg-slate-900/90 border border-slate-800/80">
-              <div class="text-[10px] text-slate-400">控球率</div>
-              <div class="font-semibold text-slate-100 mt-0.5">${pair(meta.poss_h, meta.poss_a, "%")}</div>
-            </div>
-            <div class="p-2 rounded-lg bg-slate-900/90 border border-slate-800/80">
-              <div class="text-[10px] text-slate-400">射门 / 射正</div>
-              <div class="font-semibold text-slate-100 mt-0.5">${pair(meta.shots_h, meta.shots_a)} / <span class="text-emerald-300">${pair(meta.sot_h, meta.sot_a)}</span></div>
-            </div>
-            <div class="p-2 rounded-lg bg-slate-900/90 border border-slate-800/80">
-              <div class="text-[10px] text-slate-400">角球 / 越位</div>
-              <div class="font-semibold text-slate-100 mt-0.5">${pair(meta.corners_h, meta.corners_a)} / ${pair(meta.offsides_h, meta.offsides_a)}</div>
-            </div>
-            <div class="p-2 rounded-lg bg-slate-900/90 border border-slate-800/80">
-              <div class="text-[10px] text-slate-400">扑救 / 黄红牌</div>
-              <div class="font-semibold text-slate-100 mt-0.5">${pair(meta.saves_h, meta.saves_a)} / <span class="text-amber-300">${pair(meta.yellow_h, meta.yellow_a)}</span> · <span class="text-rose-400">${pair(meta.red_h, meta.red_a)}</span></div>
-            </div>
+        <section class="mt-3 p-3 sm:p-3.5 rounded-xl bg-slate-900/80 border border-slate-800">
+          <div class="flex items-center justify-between gap-2 mb-2.5">
+            <div class="text-xs font-bold text-slate-100">📊 双方实时比赛数据</div>
+            <div class="text-[10px] text-slate-500">主队 - 客队</div>
+          </div>
+          <div class="flex gap-2 overflow-x-auto pb-1">
+            ${stats.map(([label, value]) => `
+              <div class="shrink-0 min-w-[76px] px-2.5 py-2 rounded-lg bg-slate-950/80 border border-slate-800 text-center">
+                <div class="text-[10px] text-slate-400 mb-1">${label}</div>
+                <div class="text-xs font-bold text-slate-100 tabular-nums whitespace-nowrap">${value}</div>
+              </div>
+            `).join("")}
           </div>
           ${aiCommentBlock}
-        </div>
+        </section>
       `;
     }
 
@@ -1775,6 +1780,8 @@
 
             ${topMetricsHTML}
           </div>
+
+          ${inPlayStatsHTML}
 
           ${featureArticleHTML}
 
