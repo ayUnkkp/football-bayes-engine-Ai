@@ -669,6 +669,18 @@ async def fetch_team_recent_form(
     except Exception:
         cutoff_dt = datetime.now(timezone.utc)
 
+    def _parse_score_val(sc_obj: Any) -> Optional[int]:
+        if isinstance(sc_obj, dict):
+            raw = sc_obj.get("displayValue") if sc_obj.get("displayValue") is not None else sc_obj.get("value")
+        else:
+            raw = sc_obj
+        if raw is None or str(raw).strip() == "":
+            return None
+        try:
+            return int(float(str(raw).strip()))
+        except ValueError:
+            return None
+
     try:
         url = f"{ESPN_BASE}/{league_slug}/teams/{team_id}/schedule"
         resp = await client.get(url, timeout=6.0, headers=ESPN_HEADERS)
@@ -701,18 +713,41 @@ async def fetch_team_recent_form(
             if not my_c or not opp_c:
                 continue
 
-            try:
-                gf = int(float((my_c.get("score") or {}).get("value") if isinstance(my_c.get("score"), dict) else (my_c.get("score") or 0)))
-                ga = int(float((opp_c.get("score") or {}).get("value") if isinstance(opp_c.get("score"), dict) else (opp_c.get("score") or 0)))
-            except Exception:
+            gf = _parse_score_val(my_c.get("score"))
+            ga = _parse_score_val(opp_c.get("score"))
+            if gf is None or ga is None:
                 continue
 
             opp_name = str((opp_c.get("team") or {}).get("displayName") or "对手")
-            ha_tag = "主场" if my_c.get("homeAway") == "home" else "客场"
-            res_tag = "胜" if gf > ga else ("平" if gf == ga else "负")
+            is_home = (my_c.get("homeAway") == "home")
             league_tag = str(((ev.get("league") or {}).get("abbreviation")) or "")
             date_short = ev_dt.strftime("%m-%d")
-            line = f"[{date_short} {league_tag}] {team_name}({ha_tag}) {gf}-{ga} {opp_name}（{res_tag}）"
+
+            # 统一使用标准“主队 比分 客队”格式，并用明确动词锁死胜负，防止 AI 读反
+            if is_home:
+                scoreline = f"{team_name} {gf}-{ga} {opp_name}"
+                if gf > ga:
+                    verdict = f"{team_name}主场 {gf}-{ga} 击败 {opp_name}"
+                    res_tag = "胜"
+                elif gf < ga:
+                    verdict = f"{team_name}主场 {gf}-{ga} 负于 {opp_name}（输球）"
+                    res_tag = "负"
+                else:
+                    verdict = f"{team_name}主场 {gf}-{ga} 战平 {opp_name}"
+                    res_tag = "平"
+            else:
+                scoreline = f"{opp_name} {ga}-{gf} {team_name}"
+                if gf > ga:
+                    verdict = f"{team_name}客场 {gf}-{ga} 击败 {opp_name}"
+                    res_tag = "胜"
+                elif gf < ga:
+                    verdict = f"{team_name}客场 {gf}-{ga} 负于 {opp_name}（输球）"
+                    res_tag = "负"
+                else:
+                    verdict = f"{team_name}客场 {gf}-{ga} 战平 {opp_name}"
+                    res_tag = "平"
+
+            line = f"[{date_short} {league_tag}] 官方赛果：{scoreline} -> 结论：{verdict}"
             completed.append((ev_dt, line, gf, ga, res_tag))
 
         if not completed:
