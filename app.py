@@ -3236,7 +3236,7 @@ async def execute_single_match_update(
     # 独立保存轻量比赛时钟锚点：每次 /tick 都更新，不创建概率快照。
     display_clock = str(status_obj.get("displayClock") or "").strip()
     clock_seconds = max(0, minute_val * 60)
-    mmss = re.match(r"^(\\d{1,3}):(\\d{2})$", display_clock)
+    mmss = re.match(r"^(\d{1,3}):(\d{2})$", display_clock)
     if mmss:
         period = int(status_obj.get("period") or 1)
         clock_seconds = int(mmss.group(1)) * 60 + int(mmss.group(2))
