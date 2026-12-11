@@ -1870,6 +1870,53 @@ def _state_for_score_difference(
     return replace(base_state, score_state=score_state, tags=tags)
 
 
+def update_bayesian_creation_state(
+    prev_meta: Dict[str, Any],
+    minute: int,
+    d_proxy_xg_h: float,
+    d_proxy_xg_a: float,
+) -> Dict[str, Any]:
+    """
+    Conservative weighted Gamma-Poisson update for each side's chance-creation
+    intensity. Proxy-xG is a fractional, noisy event mark, so its contribution
+    is reliability-weighted rather than treated as official xG or an exact count.
+    Goals are deliberately excluded: score changes are handled by the score model.
+    """
+    prior_alpha = 2.0
+    prior_beta = 2.0  # prior mean = 1.0 proxy-xG per 90 minutes
+    evidence_reliability = 0.65
+    prev_minute = float(prev_meta.get("bayes_creation_minute", 0.0) or 0.0)
+    elapsed_min = max(0.0, float(minute) - prev_minute)
+    exposure_90 = elapsed_min / 90.0
+
+    result: Dict[str, Any] = {}
+    for side, delta_xg in (("h", d_proxy_xg_h), ("a", d_proxy_xg_a)):
+        old = prev_meta.get(f"bayes_creation_state_{side}") or {}
+        alpha = max(0.01, float(old.get("alpha", prior_alpha)))
+        beta = max(0.01, float(old.get("beta", prior_beta)))
+        # Fractional xG is a weighted likelihood contribution, not a literal goal count.
+        alpha += evidence_reliability * max(0.0, float(delta_xg or 0.0))
+        beta += evidence_reliability * exposure_90
+        posterior_rate = alpha / beta
+        raw_ratio = posterior_rate / (prior_alpha / prior_beta)
+        # Conservative guardrail: small samples cannot create extreme live multipliers.
+        multiplier = clamp(raw_ratio, 0.80, 1.25)
+        result[f"bayes_creation_state_{side}"] = {
+            "alpha": round(alpha, 6),
+            "beta": round(beta, 6),
+            "posterior_rate_per_90": round(posterior_rate, 4),
+            "prior_rate_per_90": 1.0,
+            "evidence_reliability": evidence_reliability,
+        }
+        result[f"bayes_creation_multiplier_{side}"] = round(multiplier, 4)
+    result["bayes_creation_minute"] = max(prev_minute, float(minute))
+    result["bayes_creation_model"] = "weighted_gamma_poisson_proxy_xg_v1"
+    result["bayes_creation_delta_xg_h"] = round(max(0.0, float(d_proxy_xg_h or 0.0)), 4)
+    result["bayes_creation_delta_xg_a"] = round(max(0.0, float(d_proxy_xg_a or 0.0)), 4)
+    result["bayes_creation_elapsed_min"] = round(elapsed_min, 2)
+    return result
+
+
 def _hazard_rate_at_minute(
     base_lam_self: float,
     base_lam_opp: float,
@@ -1879,6 +1926,7 @@ def _hazard_rate_at_minute(
     state_opp: MatchStateVector,
     pxg_self: float,
     pxg_opp: float,
+    bayes_creation_mod_self: float = 1.0,
     lineup_self: Optional[LineupStrengthReport] = None,
     lineup_opp: Optional[LineupStrengthReport] = None,
     substitution_mod_self: float = 1.0,
@@ -1894,11 +1942,11 @@ def _hazard_rate_at_minute(
         0.35,
     )
 
-    played_frac = clamp(max(cur_min, 10.0) / 90.0, 0.12, 1.0)
-    exp_pxg = max(0.08, float(base_lam_self) * played_frac)
-    pxg_rel = clamp((float(pxg_self) - exp_pxg) / exp_pxg, -0.8, 1.2)
+    # Bayesian posterior replaces the old cumulative proxy-xG heuristic here;
+    # do not count the same shot evidence twice.
+    creation_log_ratio = math.log(clamp(float(bayes_creation_mod_self), 0.80, 1.25))
     fragile_opp_bonus = 0.14 if (state_opp.score_state in ("LEADING_1", "LEADING_2PLUS") and state_opp.spd > 0.55) else 0.0
-    p_feat = clamp(0.18 * pxg_rel + fragile_opp_bonus, -0.25, 0.32)
+    p_feat = clamp(0.18 * creation_log_ratio + fragile_opp_bonus, -0.25, 0.32)
 
     s_feat = 0.0
     if state_self.score_state == "TRAILING_1":
@@ -1952,6 +2000,8 @@ def compute_dynamic_hazard_lambdas(
     proxy_xg_a: float = 0.0,
     substitution_mod_h: float = 1.0,
     substitution_mod_a: float = 1.0,
+    bayes_creation_mod_h: float = 1.0,
+    bayes_creation_mod_a: float = 1.0,
 ) -> Tuple[float, float, Dict[str, Any]]:
     # parse_clock_info 已把 90+N 转成绝对分钟；不再把所有补时统一钳制到 90。
     cur_m = float(clamp(minute, 0, 110))
@@ -1999,6 +2049,7 @@ def compute_dynamic_hazard_lambdas(
                 state_opp=dyn_state_a,
                 pxg_self=proxy_xg_h,
                 pxg_opp=proxy_xg_a,
+                bayes_creation_mod_self=bayes_creation_mod_h,
                 lineup_self=lineup_h,
                 lineup_opp=lineup_a,
                 substitution_mod_self=substitution_mod_h,
@@ -2012,6 +2063,7 @@ def compute_dynamic_hazard_lambdas(
                 state_opp=dyn_state_h,
                 pxg_self=proxy_xg_a,
                 pxg_opp=proxy_xg_h,
+                bayes_creation_mod_self=bayes_creation_mod_a,
                 lineup_self=lineup_a,
                 lineup_opp=lineup_h,
                 substitution_mod_self=substitution_mod_a,
@@ -2070,6 +2122,8 @@ def compute_dynamic_hazard_lambdas(
         "lineup_conf_a": lineup_a.confidence,
         "substitution_mod_h": round(float(substitution_mod_h), 3),
         "substitution_mod_a": round(float(substitution_mod_a), 3),
+        "bayes_creation_multiplier_h": round(float(bayes_creation_mod_h), 4),
+        "bayes_creation_multiplier_a": round(float(bayes_creation_mod_a), 4),
         "state_vector_h": asdict(state_h),
         "state_vector_a": asdict(state_a),
         "state_tags_h": state_h.tags,
@@ -3719,6 +3773,14 @@ async def execute_single_match_update(
         new_events=new_events,
         prev_meta=prev_meta,
     )
+    bayes_creation_payload = update_bayesian_creation_state(
+        prev_meta=prev_meta,
+        minute=minute_val,
+        d_proxy_xg_h=pxg_payload["d_proxy_xg_h"],
+        d_proxy_xg_a=pxg_payload["d_proxy_xg_a"],
+    )
+    bayes_creation_mod_h = bayes_creation_payload["bayes_creation_multiplier_h"]
+    bayes_creation_mod_a = bayes_creation_payload["bayes_creation_multiplier_a"]
 
     if is_manual_force:
         clean_mode = (override_mode or "AUTO").strip().upper()
@@ -3979,6 +4041,8 @@ async def execute_single_match_update(
                 proxy_xg_a=pxg_payload["proxy_xg_a"],
                 substitution_mod_h=cum_sub_h,
                 substitution_mod_a=cum_sub_a,
+                bayes_creation_mod_h=bayes_creation_mod_h,
+                bayes_creation_mod_a=bayes_creation_mod_a,
             )
             extra["bench_mod_h"] = round(cum_sub_h, 3)
             extra["bench_mod_a"] = round(cum_sub_a, 3)
@@ -4146,6 +4210,7 @@ async def execute_single_match_update(
         "flags": ["manual_force" if is_manual_force else "ok"],
     }
     meta_payload.update(pxg_payload)
+    meta_payload.update(bayes_creation_payload)
     meta_payload.update(live_extra)
     meta_payload.update(xg_ou_payload)
 
