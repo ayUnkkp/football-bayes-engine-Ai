@@ -1946,7 +1946,7 @@ def _hazard_rate_at_minute(
     # do not count the same shot evidence twice.
     creation_log_ratio = math.log(clamp(float(bayes_creation_mod_self), 0.80, 1.25))
     fragile_opp_bonus = 0.14 if (state_opp.score_state in ("LEADING_1", "LEADING_2PLUS") and state_opp.spd > 0.55) else 0.0
-    p_feat = clamp(0.18 * creation_log_ratio + fragile_opp_bonus, -0.25, 0.32)
+    p_feat = clamp(0.65 * creation_log_ratio + fragile_opp_bonus, -0.25, 0.32)
 
     s_feat = 0.0
     if state_self.score_state == "TRAILING_1":
