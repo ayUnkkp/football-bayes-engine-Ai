@@ -1,606 +1,1746 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DFIS 足球叙事与概率监控台</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>DFIS 足球战况与胜算看板</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <style>
-    :root[data-theme="dark"] {
-      --bg-app: #0b101b;
-      --bg-surface: #121a2a;
-      --bg-surface-2: #19243b;
-      --bg-hover: #21304d;
-      --text-main: #e8eef8;
-      --text-muted: #93a4c2;
-      --border: rgba(148, 163, 184, 0.16);
-      --accent: #38bdf8;
-      --accent-soft: rgba(56, 189, 248, 0.14);
-      --live-bg: rgba(34, 197, 94, 0.16);
-      --live-fg: #4ade80;
-      --sched-bg: rgba(56, 189, 248, 0.15);
-      --sched-fg: #7dd3fc;
-      --fin-bg: rgba(148, 163, 184, 0.14);
-      --fin-fg: #cbd5e1;
-      --heat-base: 56, 189, 248;
-      --shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+    .custom-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+    .custom-scroll::-webkit-scrollbar-track { background: rgba(15, 23, 42, 0.45); border-radius: 9999px; }
+    .custom-scroll::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.55); border-radius: 9999px; }
+    .custom-scroll::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.85); }
+
+    /* 明亮模式全局覆盖（保持原有深色 Tailwind 类名默认生效） */
+    html.theme-light body { background-color: #f8fafc; color: #0f172a; }
+    html.theme-light .custom-scroll::-webkit-scrollbar-track { background: rgba(226, 232, 240, 0.7); }
+    html.theme-light .custom-scroll::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.75); }
+    html.theme-light #topHeader { border-color: #e2e8f0; }
+    html.theme-light #topHeader h1 { color: #0f172a; }
+    html.theme-light #topHeader p,
+    html.theme-light #lastSyncText { color: #475569; }
+    html.theme-light #matchListSection h2 { color: #1e293b; }
+
+    html.theme-light .bg-slate-950 { background-color: #f8fafc !important; }
+    html.theme-light .bg-slate-950\/95 { background-color: rgba(248, 250, 252, 0.96) !important; }
+    html.theme-light .bg-slate-950\/80,
+    html.theme-light .bg-slate-950\/75,
+    html.theme-light .bg-slate-950\/70,
+    html.theme-light .bg-slate-950\/65,
+    html.theme-light .bg-slate-950\/60,
+    html.theme-light .bg-slate-950\/50 { background-color: #f1f5f9 !important; }
+
+    html.theme-light .bg-slate-900,
+    html.theme-light .bg-slate-900\/90,
+    html.theme-light .bg-slate-900\/85,
+    html.theme-light .bg-slate-900\/80,
+    html.theme-light .bg-slate-900\/75,
+    html.theme-light .bg-slate-900\/70,
+    html.theme-light .bg-slate-900\/60 { background-color: #ffffff !important; }
+
+    html.theme-light .bg-slate-800,
+    html.theme-light .bg-slate-800\/95,
+    html.theme-light .bg-slate-800\/90,
+    html.theme-light .bg-slate-800\/85 { background-color: #e2e8f0 !important; }
+    html.theme-light .hover\:bg-slate-800:hover,
+    html.theme-light .hover\:bg-slate-700:hover { background-color: #cbd5e1 !important; }
+
+    html.theme-light .from-slate-900 {
+      --tw-gradient-from: #ffffff var(--tw-gradient-from-position) !important;
+      --tw-gradient-to: rgba(255, 255, 255, 0) var(--tw-gradient-to-position) !important;
+      --tw-gradient-stops: var(--tw-gradient-from), var(--tw-gradient-to) !important;
     }
 
-    :root[data-theme="light"] {
-      --bg-app: #f4f7fb;
-      --bg-surface: #ffffff;
-      --bg-surface-2: #eef2f8;
-      --bg-hover: #e2e8f2;
-      --text-main: #0f172a;
-      --text-muted: #556581;
-      --border: rgba(15, 23, 42, 0.12);
-      --accent: #0284c7;
-      --accent-soft: rgba(2, 132, 199, 0.10);
-      --live-bg: rgba(22, 163, 74, 0.12);
-      --live-fg: #15803d;
-      --sched-bg: rgba(2, 132, 199, 0.11);
-      --sched-fg: #0369a1;
-      --fin-bg: rgba(100, 116, 139, 0.12);
-      --fin-fg: #475569;
-      --heat-base: 2, 132, 199;
-      --shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
-    }
+    html.theme-light .border-slate-800,
+    html.theme-light .border-slate-800\/90,
+    html.theme-light .border-slate-800\/80,
+    html.theme-light .border-slate-800\/70,
+    html.theme-light .border-slate-700,
+    html.theme-light .border-slate-700\/80 { border-color: #e2e8f0 !important; }
 
-    * { box-sizing: border-box; }
-
-    body {
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
-      background: var(--bg-app);
-      color: var(--text-main);
-      transition: background-color 0.2s ease, color 0.2s ease;
-    }
-
-    .topbar {
-      position: sticky;
-      top: 0;
-      z-index: 20;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 14px 20px;
-      background: var(--bg-surface);
-      border-bottom: 1px solid var(--border);
-      box-shadow: var(--shadow);
-    }
-
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      font-weight: 700;
-      font-size: 16px;
-    }
-
-    .toolbar {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 10px;
-    }
-
-    .filter-tabs {
-      display: inline-flex;
-      background: var(--bg-surface-2);
-      padding: 3px;
-      border-radius: 10px;
-      border: 1px solid var(--border);
-    }
-
-    .tab-btn, .action-btn, .theme-btn {
-      border: none;
-      background: transparent;
-      color: var(--text-muted);
-      padding: 7px 12px;
-      border-radius: 8px;
-      font-size: 13px;
-      cursor: pointer;
-      transition: all 0.15s ease;
-    }
-
-    .tab-btn.active {
-      background: var(--accent);
-      color: #ffffff;
-      font-weight: 600;
-    }
-
-    .action-btn, .theme-btn {
-      background: var(--bg-surface-2);
-      color: var(--text-main);
-      border: 1px solid var(--border);
-      font-weight: 500;
-    }
-
-    .action-btn:hover, .theme-btn:hover, .tab-btn:hover:not(.active) {
-      background: var(--bg-hover);
-      color: var(--text-main);
-    }
-
-    .container {
-      max-width: 1380px;
-      margin: 0 auto;
-      padding: 20px;
-      display: grid;
-      grid-template-columns: 380px 1fr;
-      gap: 20px;
-    }
-
-    @media (max-width: 980px) {
-      .container { grid-template-columns: 1fr; }
-    }
-
-    .section-title {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin: 0 0 12px;
-      font-size: 14px;
-      color: var(--text-muted);
-      font-weight: 600;
-    }
-
-    .match-list {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    .match-card {
-      background: var(--bg-surface);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 14px;
-      cursor: pointer;
-      transition: transform 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
-    }
-
-    .match-card:hover {
-      background: var(--bg-hover);
-      transform: translateY(-1px);
-    }
-
-    .match-card.active {
-      border-color: var(--accent);
-      box-shadow: 0 0 0 1px var(--accent);
-    }
-
-    .match-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 12px;
-      color: var(--text-muted);
-      margin-bottom: 8px;
-      gap: 8px;
-    }
-
-    .badge {
-      padding: 2px 8px;
-      border-radius: 999px;
-      font-size: 11px;
-      font-weight: 600;
-    }
-
-    .badge-live { background: var(--live-bg); color: var(--live-fg); }
-    .badge-sched { background: var(--sched-bg); color: var(--sched-fg); }
-    .badge-fin { background: var(--fin-bg); color: var(--fin-fg); }
-
-    .teams-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 15px;
-      font-weight: 600;
-      margin: 4px 0 8px;
-    }
-
-    .score-pill {
-      padding: 2px 10px;
-      border-radius: 8px;
-      background: var(--bg-surface-2);
-      font-variant-numeric: tabular-nums;
-    }
-
-    .probs-strip {
-      display: flex;
-      justify-content: space-between;
-      font-size: 12px;
-      color: var(--text-muted);
-      font-variant-numeric: tabular-nums;
-    }
-
-    .detail-panel {
-      background: var(--bg-surface);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 20px;
-      box-shadow: var(--shadow);
-      min-height: 520px;
-    }
-
-    .matrix-wrap {
-      overflow-x: auto;
-      margin-top: 12px;
-    }
-
-    .matrix-grid {
-      display: grid;
-      grid-template-columns: 44px repeat(8, minmax(48px, 1fr));
-      gap: 4px;
-      min-width: 440px;
-    }
-
-    .m-head, .m-cell {
-      height: 38px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      border-radius: 6px;
-      font-size: 12px;
-      font-variant-numeric: tabular-nums;
-      border: 1px solid var(--border);
-    }
-
-    .m-head {
-      background: var(--bg-surface-2);
-      color: var(--text-muted);
-      font-weight: 600;
-    }
-
-    .tail-row {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 10px;
-      margin-top: 10px;
-    }
-
-    .tail-card {
-      background: var(--bg-surface-2);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 10px 12px;
-      font-size: 12px;
-    }
-
-    .narrative-box {
-      margin-top: 16px;
-      padding: 14px;
-      border-radius: 10px;
-      background: var(--bg-surface-2);
-      border: 1px solid var(--border);
-      white-space: pre-wrap;
-      line-height: 1.65;
-      font-size: 14px;
-    }
-
-    .empty-tip {
-      color: var(--text-muted);
-      font-size: 13px;
-      padding: 24px 12px;
-      text-align: center;
-    }
+    html.theme-light .text-white { color: #0f172a !important; }
+    html.theme-light .text-slate-100,
+    html.theme-light .text-slate-200 { color: #1e293b !important; }
+    html.theme-light .text-slate-200\/95 { color: rgba(30, 41, 59, 0.95) !important; }
+    html.theme-light .text-slate-300 { color: #334155 !important; }
+    html.theme-light .text-slate-400 { color: #64748b !important; }
+    html.theme-light .text-slate-500,
+    html.theme-light .text-slate-600 { color: #94a3b8 !important; }
   </style>
 </head>
-<body>
-  <header class="topbar">
-    <div class="brand">
-      <span>DFIS 赛事监控与概率台</span>
-    </div>
-    <div class="toolbar">
-      <div class="filter-tabs" id="statusTabs">
-        <button class="tab-btn active" data-filter="ALL">全部</button>
-        <button class="tab-btn" data-filter="ACTIVE">今日/进行中</button>
-        <button class="tab-btn" data-filter="SCHEDULED">未开赛</button>
-        <button class="tab-btn" data-filter="FINISHED">已完赛</button>
-      </div>
-      <button class="action-btn" id="refreshBtn">刷新赛程</button>
-      <button class="theme-btn" id="themeToggleBtn" type="button">☀️ 明亮模式</button>
-    </div>
-  </header>
+<body class="bg-slate-950 text-slate-100 min-h-screen">
+  <script>
+    // 请填入你的 Supabase 项目地址与 anon public key
+    const SUPABASE_URL = window.DFIS_SUPABASE_URL || "https://gsucexlwxeuzlwnmlnbt.supabase.co";
+    const SUPABASE_ANON_KEY = window.DFIS_SUPABASE_KEY || "sb_publishable_iLco-p-9OOLAvhF-KEQiWw_hnvXd4sb";
+    // 请填入你的 Render 后端地址（例如 https://dfis-football.onrender.com）
+    const DEFAULT_BACKEND_URL = window.DFIS_BACKEND_URL || "https://football-bayes-engine-ai.onrender.com";
+  </script>
 
-  <main class="container">
-    <aside>
-      <div class="section-title">
-        <span>赛程列表（今日与进行中置顶）</span>
-        <span id="matchCount">0 场</span>
+  <div class="max-w-7xl mx-auto px-3 sm:px-4 py-4 sm:py-5">
+    <!-- 顶部栏 -->
+    <header id="topHeader" class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-800">
+      <div>
+        <h1 class="text-lg sm:text-xl font-bold tracking-tight text-white flex flex-wrap items-center gap-2">
+          <span>DFIS 足球战况与胜算看板</span>
+          <span class="text-[11px] sm:text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">V3.2 战绩总览 + AI 战术解说</span>
+        </h1>
+        <p class="text-xs text-slate-400 mt-0.5">首发阵容深度拆解 · 实时战况人话解读 · 中场与赛后长篇战报</p>
       </div>
-      <div class="match-list" id="matchList"></div>
-    </aside>
+      <div class="flex flex-wrap items-center gap-2">
+        <span id="lastSyncText" class="text-xs text-slate-400">尚未同步</span>
+        <button type="button" id="themeToggleBtn" onclick="toggleTheme()" title="切换明亮/黑暗模式"
+                class="px-2.5 py-1.5 text-xs font-medium rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 transition touch-manipulation">
+          ☀️ 明亮模式
+        </button>
+        <button type="button" onclick="configureBackendUrl()" title="配置后端接口地址"
+                class="px-2.5 py-1.5 text-xs font-medium rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 transition touch-manipulation">
+          后端地址
+        </button>
+        <button type="button" onclick="loadAllData(true)"
+                class="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition touch-manipulation">
+          刷新数据
+        </button>
+      </div>
+    </header>
 
-    <section class="detail-panel" id="detailPanel">
-      <div class="empty-tip">请选择左侧一场比赛查看详情、8×8 波胆矩阵与叙事分析</div>
+    <!-- 历史战绩统计总览面板 -->
+    <section id="historyStatsPanel" class="mt-4">
+      <div class="p-3.5 rounded-2xl bg-slate-900/60 border border-slate-800 text-xs text-slate-400">
+        正在汇总历史完赛战绩与命中率统计...
+      </div>
     </section>
-  </main>
+
+    <!-- 主体两栏 -->
+    <main class="grid grid-cols-1 lg:grid-cols-12 gap-5 mt-4 sm:mt-5 items-start">
+      <!-- 左侧赛事列表 -->
+      <section id="matchListSection" class="lg:col-span-4 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="text-sm font-semibold text-slate-300">赛事列表</h2>
+          <div class="flex gap-1 text-xs" id="filterBar">
+            <button type="button" data-filter="ALL" class="filter-btn px-2 py-1 rounded bg-sky-600 text-white touch-manipulation">全部</button>
+            <button type="button" data-filter="IN_PLAY" class="filter-btn px-2 py-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700 touch-manipulation">滚球</button>
+            <button type="button" data-filter="SCHEDULED" class="filter-btn px-2 py-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700 touch-manipulation">未赛</button>
+            <button type="button" data-filter="FINISHED" class="filter-btn px-2 py-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700 touch-manipulation">完赛</button>
+          </div>
+        </div>
+        <div id="matchList" class="space-y-2.5 pb-6 lg:pb-0">
+          <div class="text-xs text-slate-400 p-4 rounded-xl bg-slate-900/70 border border-slate-800">正在加载比赛...</div>
+        </div>
+      </section>
+
+      <!-- 右侧比赛详情（手机端为全屏覆盖窗口 z-40，桌面端为 sticky 吸顶固定右侧栏） -->
+      <section id="detailPanel" class="hidden lg:block lg:col-span-8 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto custom-scroll lg:pr-1 space-y-4">
+        <div class="p-8 rounded-2xl bg-slate-900/70 border border-slate-800 text-center text-slate-400 text-sm">
+          从左侧选择一场比赛查看首发拆解、实时战况解读与赛后长文复盘
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- “查看计算过程”弹窗 -->
+  <div id="calcModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/80 p-3 sm:p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full max-h-[86vh] overflow-y-auto custom-scroll p-4 sm:p-5 space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="text-sm sm:text-base font-bold text-white">底层数据与比分分布明细</h3>
+        <button type="button" onclick="closeCalcModal()" class="text-slate-300 hover:text-white text-xs sm:text-sm px-2.5 py-1 rounded-lg bg-slate-800 touch-manipulation">关闭 ✕</button>
+      </div>
+      <div id="calcModalBody" class="text-xs text-slate-300 space-y-3"></div>
+    </div>
+  </div>
 
   <script>
-    // 如需从 Supabase REST 直接读取，可替换为你的 SUPABASE_URL 与 anon/service key
-    const SUPABASE_URL = "";
-    const SUPABASE_KEY = "";
+    let allMatches = [];
+    let snapshotsByMatch = {};
+    let selectedMatchId = null;
+    let currentFilter = "ALL";
+    let showArchivedHistory = false;
+    let mobileDetailOpen = false;
+    let probChartInstance = null;
+    let isForceUpdating = false;
+    let selectedForceMode = "AUTO";
+    let currentTheme = localStorage.getItem("dfis_theme_mode") || "dark";
 
-    const state = {
-      matches: [],
-      snapshotsByMatch: {},
-      selectedMatchId: null,
-      filter: "ALL",
-      theme: localStorage.getItem("dfis_theme") || "dark",
-    };
-
-    function applyTheme(theme) {
-      const next = theme === "light" ? "light" : "dark";
-      state.theme = next;
-      document.documentElement.setAttribute("data-theme", next);
-      localStorage.setItem("dfis_theme", next);
+    function applyTheme(mode) {
+      currentTheme = mode === "light" ? "light" : "dark";
+      localStorage.setItem("dfis_theme_mode", currentTheme);
+      document.documentElement.classList.toggle("theme-light", currentTheme === "light");
       const btn = document.getElementById("themeToggleBtn");
       if (btn) {
-        btn.textContent = next === "dark" ? "☀️ 明亮模式" : "🌙 黑暗模式";
+        btn.textContent = currentTheme === "light" ? "🌙 黑暗模式" : "☀️ 明亮模式";
+      }
+      if (allMatches.length > 0 && selectedMatchId) {
+        renderDetailPanel();
       }
     }
 
-    function parseDateSafe(isoStr) {
-      const t = Date.parse(isoStr || "");
-      return Number.isNaN(t) ? 0 : t;
+    function toggleTheme() {
+      applyTheme(currentTheme === "light" ? "dark" : "light");
     }
 
-    function isSameLocalDay(isoStr, refDate = new Date()) {
-      const t = Date.parse(isoStr || "");
-      if (Number.isNaN(t)) return false;
-      const d = new Date(t);
-      return (
-        d.getFullYear() === refDate.getFullYear() &&
-        d.getMonth() === refDate.getMonth() &&
-        d.getDate() === refDate.getDate()
-      );
+    applyTheme(currentTheme);
+
+    const LEAGUE_PRIORITY = {
+      "欧冠": 1,
+      "欧联": 2,
+      "英超": 3,
+      "西甲": 4,
+      "意甲": 5,
+      "德甲": 6,
+      "法甲": 7,
+      "欧协联": 8,
+    };
+
+    function getLocalDayKey(dateObj) {
+      return `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, "0")}-${String(dateObj.getDate()).padStart(2, "0")}`;
     }
 
-    function getStatusPriority(m) {
+    function getMatchScheduleBucket(m, now = new Date()) {
       const st = String(m.status || "SCHEDULED").toUpperCase();
-      const mTime = parseDateSafe(m.match_date);
-      const now = Date.now();
-      const todayMatch = isSameLocalDay(m.match_date, new Date());
+      const d = new Date(m.match_date || 0);
+      const valid = !Number.isNaN(d.getTime());
+      const todayKey = getLocalDayKey(now);
+      const matchDayKey = valid ? getLocalDayKey(d) : "";
+      const isToday = valid && matchDayKey === todayKey;
+      const isFutureDay = valid && matchDayKey > todayKey;
 
-      // 1. 进行中或中场休息最高优先级
+      // 1. 滚球/中场最前
       if (st === "IN_PLAY" || st === "PAUSED") return 0;
-
-      // 2. 今天尚未完赛的比赛排在已完赛之前
-      if (st !== "FINISHED" && todayMatch) return 1;
-
-      // 3. 未来未开赛场次按开赛时间升序排在已完赛之前
-      if (st !== "FINISHED" && mTime >= now - 3 * 3600 * 1000) return 2;
-
-      // 4. 其余未完赛场次
-      if (st !== "FINISHED") return 3;
-
-      // 5. 已完赛场次统一沉底（昨天晚上完赛的不会挤占今天比赛的位置）
-      return 4;
+      // 2. 今天的比赛（未赛优先于今天已完赛）
+      if (isToday && st !== "FINISHED") return 1;
+      if (isToday && st === "FINISHED") return 2;
+      // 3. 未来日期的未赛场次
+      if (isFutureDay && st !== "FINISHED") return 3;
+      // 4. 其他未完赛场次
+      if (st !== "FINISHED") return 4;
+      // 5. 昨天及更早的已完赛场次沉底，避免压住今天的比赛
+      return 5;
     }
 
-    function sortMatchesSmart(list) {
-      return [...list].sort((a, b) => {
-        const pa = getStatusPriority(a);
-        const pb = getStatusPriority(b);
-        if (pa !== pb) return pa - pb;
+    function sortMatchesByTimeAndLeague(matches) {
+      const now = new Date();
+      return [...(matches || [])].sort((a, b) => {
+        const ba = getMatchScheduleBucket(a, now);
+        const bb = getMatchScheduleBucket(b, now);
+        if (ba !== bb) return ba - bb;
 
-        const ta = parseDateSafe(a.match_date);
-        const tb = parseDateSafe(b.match_date);
+        const da = new Date(a.match_date || 0);
+        const db = new Date(b.match_date || 0);
+        const validA = !Number.isNaN(da.getTime());
+        const validB = !Number.isNaN(db.getTime());
+        if (!validA && !validB) return 0;
+        if (!validA) return 1;
+        if (!validB) return -1;
 
-        // 进行中或未开赛按时间升序；已完赛按最近完赛时间倒序
-        if (pa <= 3) return ta - tb;
-        return tb - ta;
+        const dayA = getLocalDayKey(da);
+        const dayB = getLocalDayKey(db);
+        if (dayA !== dayB) {
+          // 历史已完赛按日期倒序（最近完赛在前），其余按日期升序
+          return ba === 5 ? dayB.localeCompare(dayA) : dayA.localeCompare(dayB);
+        }
+
+        const pA = LEAGUE_PRIORITY[a.league] ?? 99;
+        const pB = LEAGUE_PRIORITY[b.league] ?? 99;
+        if (pA !== pB) return pA - pB;
+
+        return ba === 5 ? (db.getTime() - da.getTime()) : (da.getTime() - db.getTime());
       });
     }
 
-    function getFilteredSortedMatches() {
-      const sorted = sortMatchesSmart(state.matches);
-      if (state.filter === "ACTIVE") {
-        return sorted.filter((m) => {
-          const p = getStatusPriority(m);
-          return p === 0 || p === 1 || p === 2;
-        });
-      }
-      if (state.filter === "SCHEDULED") {
-        return sorted.filter((m) => String(m.status || "").toUpperCase() === "SCHEDULED");
-      }
-      if (state.filter === "FINISHED") {
-        return sorted.filter((m) => String(m.status || "").toUpperCase() === "FINISHED");
-      }
-      return sorted;
-    }
-
-    function formatMatchTime(isoStr) {
-      const t = Date.parse(isoStr || "");
-      if (Number.isNaN(t)) return "";
-      const d = new Date(t);
+    function fmtMatchDateTime(isoStr) {
+      if (!isoStr) return "--:--";
+      const d = new Date(isoStr);
+      if (Number.isNaN(d.getTime())) return "--:--";
       const mm = String(d.getMonth() + 1).padStart(2, "0");
       const dd = String(d.getDate()).padStart(2, "0");
       const hh = String(d.getHours()).padStart(2, "0");
       const min = String(d.getMinutes()).padStart(2, "0");
-      const tag = isSameLocalDay(isoStr, new Date()) ? "今天 " : "";
-      return `${tag}${mm}-${dd} ${hh}:${min}`;
+      const todayPrefix = getLocalDayKey(d) === getLocalDayKey(new Date()) ? "今天 " : "";
+      return `${todayPrefix}${mm}-${dd} ${hh}:${min}`;
     }
 
-    function renderBadge(status) {
-      const st = String(status || "SCHEDULED").toUpperCase();
-      if (st === "IN_PLAY" || st === "PAUSED") {
-        return `<span class="badge badge-live">${st === "PAUSED" ? "中场" : "进行中"}</span>`;
-      }
-      if (st === "FINISHED") {
-        return `<span class="badge badge-fin">已完赛</span>`;
-      }
-      return `<span class="badge badge-sched">未开赛</span>`;
+    function getBackendUrl() {
+      const saved = localStorage.getItem("dfis_backend_url") || "";
+      const candidate = (saved || DEFAULT_BACKEND_URL || "").trim().replace(/\/+$/, "");
+      if (!candidate || candidate.includes("YOUR_RENDER_APP")) return "";
+      return candidate;
     }
 
-    function renderMatchList() {
-      const listEl = document.getElementById("matchList");
-      const countEl = document.getElementById("matchCount");
-      const items = getFilteredSortedMatches();
-      countEl.textContent = `${items.length} 场`;
+    function configureBackendUrl() {
+      const current = getBackendUrl() || "https://";
+      const input = window.prompt("请输入你的 Render 后端服务地址（例如 https://xxx.onrender.com）：", current);
+      if (input !== null) {
+        const cleaned = input.trim().replace(/\/+$/, "");
+        if (cleaned.startsWith("http")) {
+          localStorage.setItem("dfis_backend_url", cleaned);
+          alert("已保存后端地址：" + cleaned);
+        } else if (cleaned === "") {
+          localStorage.removeItem("dfis_backend_url");
+        }
+      }
+    }
 
-      if (!items.length) {
-        listEl.innerHTML = `<div class="empty-tip">当前筛选下暂无比赛</div>`;
+    async function triggerForceUpdate(matchId) {
+      if (isForceUpdating) return;
+      let backend = getBackendUrl();
+      if (!backend) {
+        configureBackendUrl();
+        backend = getBackendUrl();
+        if (!backend) return;
+      }
+
+      isForceUpdating = true;
+      renderDetailPanel();
+
+      try {
+        const modeParam = encodeURIComponent(selectedForceMode || "AUTO");
+        const url = `${backend}/force-match/${encodeURIComponent(matchId)}?mode=${modeParam}`;
+        const resp = await fetch(url, { method: "POST" });
+        const data = await resp.json();
+
+        if (!resp.ok || data.status !== "ok") {
+          throw new Error(data.error || `请求失败 (HTTP ${resp.status})`);
+        }
+
+        await loadAllData(true);
+      } catch (err) {
+        console.error("强制更新失败:", err);
+        alert("强制更新失败：" + String(err?.message || err) + "\n\n如果 Render 刚休眠唤醒，请等待约 15 秒后再点一次。");
+      } finally {
+        isForceUpdating = false;
+        renderDetailPanel();
+      }
+    }
+
+    function onForceModeChange(val) {
+      selectedForceMode = val || "AUTO";
+    }
+
+    function headersSupa() {
+      return {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        "Content-Type": "application/json",
+      };
+    }
+
+    function syncResponsiveContainers() {
+      const panel = document.getElementById("detailPanel");
+      if (!panel) return;
+      const isMobile = window.innerWidth < 1024;
+      const bgCls = currentTheme === "light" ? "bg-slate-50" : "bg-slate-950";
+
+      if (isMobile) {
+        if (mobileDetailOpen && selectedMatchId) {
+          panel.className = `fixed inset-0 z-40 ${bgCls} overflow-y-auto overscroll-contain px-3 pb-8 pt-0 space-y-3.5`;
+          document.body.classList.add("overflow-hidden");
+        } else {
+          panel.className = "hidden";
+          document.body.classList.remove("overflow-hidden");
+        }
+      } else {
+        panel.className = "block lg:col-span-8 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto custom-scroll lg:pr-1 space-y-4";
+        document.body.classList.remove("overflow-hidden");
+      }
+    }
+
+    window.addEventListener("resize", () => {
+      syncResponsiveContainers();
+    });
+
+    async function loadAllData(manual = false) {
+      if (!SUPABASE_URL.startsWith("http") || SUPABASE_URL.includes("YOUR_PROJECT")) {
+        document.getElementById("matchList").innerHTML =
+          `<div class="text-xs text-amber-300 p-4 rounded-xl bg-amber-950/40 border border-amber-700/50">请先在 index.html 顶部填入正确的 SUPABASE_URL 与 SUPABASE_ANON_KEY。</div>`;
+        document.getElementById("historyStatsPanel").innerHTML = "";
         return;
       }
 
-      if (!state.selectedMatchId || !items.some((x) => x.match_id === state.selectedMatchId)) {
-        state.selectedMatchId = items[0].match_id;
+      try {
+        const [mRes, sRes] = await Promise.all([
+          fetch(`${SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=150`, { headers: headersSupa() }),
+          fetch(`${SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.asc&limit=2500`, { headers: headersSupa() }),
+        ]);
+
+        if (!mRes.ok || !sRes.ok) {
+          throw new Error(`HTTP ${mRes.status} / ${sRes.status}`);
+        }
+
+        const matchesData = await mRes.json();
+        const snapsData = await sRes.json();
+
+        allMatches = Array.isArray(matchesData) ? sortMatchesByTimeAndLeague(matchesData) : [];
+        snapshotsByMatch = {};
+        if (Array.isArray(snapsData)) {
+          for (const s of snapsData) {
+            if (!snapshotsByMatch[s.match_id]) snapshotsByMatch[s.match_id] = [];
+            snapshotsByMatch[s.match_id].push(s);
+          }
+        }
+
+        if (!selectedMatchId && allMatches.length > 0) {
+          const visibleMatches = allMatches.filter(m => !isOlderThanOneDay(m));
+          const pool = visibleMatches.length ? visibleMatches : allMatches;
+          const liveFirst = pool.find(m => m.status === "IN_PLAY" || m.status === "PAUSED") || pool[0];
+          selectedMatchId = liveFirst.match_id;
+        }
+
+        syncResponsiveContainers();
+        renderHistoryStatsPanel();
+        renderMatchList();
+        renderDetailPanel();
+        document.getElementById("lastSyncText").textContent =
+          `${manual ? "已同步" : "自动同步"} · ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
+      } catch (err) {
+        console.error("loadAllData 失败:", err);
+        document.getElementById("lastSyncText").textContent = "同步失败";
+      }
+    }
+
+    document.querySelectorAll(".filter-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        currentFilter = btn.dataset.filter;
+        document.querySelectorAll(".filter-btn").forEach(b => {
+          b.className = "filter-btn px-2 py-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700 touch-manipulation";
+        });
+        btn.className = "filter-btn px-2 py-1 rounded bg-sky-600 text-white touch-manipulation";
+        renderMatchList();
+      });
+    });
+
+    function statusBadge(status) {
+      if (status === "IN_PLAY") return `<span class="px-2 py-0.5 text-[11px] rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 animate-pulse">● 滚球中</span>`;
+      if (status === "PAUSED") return `<span class="px-2 py-0.5 text-[11px] rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40">中场休息</span>`;
+      if (status === "FINISHED") return `<span class="px-2 py-0.5 text-[11px] rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">已完赛 · 复盘</span>`;
+      return `<span class="px-2 py-0.5 text-[11px] rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30">未开赛</span>`;
+    }
+
+    function fmtPct(v) {
+      return `${(Number(v || 0) * 100).toFixed(1)}%`;
+    }
+
+    function fmtFinePct(v, compact = false) {
+      const pct = Number(v || 0) * 100;
+      if (pct <= 0 || pct < 0.05) {
+        return compact ? "<0.05%" : "小于 0.05%";
+      }
+      if (pct < 1.0) {
+        return compact ? `${pct.toFixed(2)}%` : `${pct.toFixed(3)}%`;
+      }
+      return `${pct.toFixed(compact ? 1 : 2)}%`;
+    }
+
+    function fmtSignedPct(diffRatio) {
+      const val = Number(diffRatio || 0) * 100;
+      const sign = val > 0 ? "+" : "";
+      return `${sign}${val.toFixed(1)}%`;
+    }
+
+    function fmtTimeShort(isoStr) {
+      if (!isoStr) return "--:--";
+      const d = new Date(isoStr);
+      if (Number.isNaN(d.getTime())) return isoStr;
+      return d.toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" });
+    }
+
+    function getMeta(snap) {
+      const tsObj = snap?.top_scores;
+      if (!tsObj || typeof tsObj !== "object") return {};
+      return tsObj._dfis_meta || {};
+    }
+
+    function isPrematchSnapshot(snap) {
+      const lbl = String(snap?.stage_label || "");
+      const meta = getMeta(snap);
+      const clk = String(meta?.clock_label || "");
+      const minVal = Number(snap?.minute || 0);
+      if (lbl.includes("赛前") || lbl.includes("首发")) return true;
+      if (
+        lbl.includes("中场") || lbl.includes("滚球") || lbl.includes("开球") ||
+        lbl.includes("战况") || lbl.includes("节点") || lbl.includes("进球") ||
+        lbl.includes("红牌") || lbl.includes("黄牌") || lbl.includes("换人") ||
+        lbl.includes("伤退") || lbl.includes("尾声") || lbl.includes("完赛")
+      ) {
+        return false;
+      }
+      if (clk.includes("中场") || clk.includes("完赛") || clk.includes("+") || minVal > 0) return false;
+      return true;
+    }
+
+    function poissonProbJS(k, lam) {
+      const l = Math.max(0.001, Number(lam || 0));
+      let fact = 1;
+      for (let i = 2; i <= k; i++) fact *= i;
+      return (Math.pow(l, k) * Math.exp(-l)) / fact;
+    }
+
+    function dcTauJS(x, y, lamH, lamA) {
+      const rho = -0.11;
+      if (x === 0 && y === 0) return Math.max(0.1, 1.0 - lamH * lamA * rho);
+      if (x === 0 && y === 1) return Math.max(0.1, 1.0 + lamH * rho);
+      if (x === 1 && y === 0) return Math.max(0.1, 1.0 + lamA * rho);
+      if (x === 1 && y === 1) return Math.max(0.1, 1.0 - rho);
+      return 1.0;
+    }
+
+    function buildFull6x6ScoreMap(m, snap) {
+      const rawScores = (snap && typeof snap.top_scores === "object" && snap.top_scores) ? snap.top_scores : {};
+      const meta = getMeta(snap);
+      const map = {};
+      let missingCount = 0;
+
+      for (let h = 0; h <= 5; h++) {
+        for (let a = 0; a <= 5; a++) {
+          const key = `${h}-${a}`;
+          if (typeof rawScores[key] === "number" && !Number.isNaN(rawScores[key])) {
+            map[key] = Number(rawScores[key]);
+          } else {
+            missingCount += 1;
+          }
+        }
       }
 
-      listEl.innerHTML = items
-        .map((m) => {
-          const snaps = state.snapshotsByMatch[m.match_id] || [];
-          const lastSnap = snaps[snaps.length - 1] || {};
-          const ph = ((lastSnap.prob_home ?? 0) * 100).toFixed(1);
-          const pd = ((lastSnap.prob_draw ?? 0) * 100).toFixed(1);
-          const pa = ((lastSnap.prob_away ?? 0) * 100).toFixed(1);
-          const activeClass = m.match_id === state.selectedMatchId ? "active" : "";
+      if (missingCount > 0) {
+        const lamH = Number(meta.lam_h ?? 1.35);
+        const lamA = Number(meta.lam_a ?? 1.20);
+        const useDC = isPrematchSnapshot(snap);
+        const raw = {};
+        let sumRaw = 0;
 
-          return `
-            <div class="match-card ${activeClass}" data-id="${m.match_id}">
-              <div class="match-top">
-                <span>${m.league || "赛事"} · ${formatMatchTime(m.match_date)}</span>
-                ${renderBadge(m.status)}
-              </div>
-              <div class="teams-row">
-                <span>${m.home_team || "主队"}</span>
-                <span class="score-pill">${m.home_score ?? 0} - ${m.away_score ?? 0}</span>
-                <span>${m.away_team || "客队"}</span>
-              </div>
-              <div class="probs-strip">
-                <span>主 ${ph}%</span>
-                <span>平 ${pd}%</span>
-                <span>客 ${pa}%</span>
-              </div>
+        for (let h = 0; h <= 5; h++) {
+          for (let a = 0; a <= 5; a++) {
+            const key = `${h}-${a}`;
+            if (map[key] !== undefined) {
+              raw[key] = map[key];
+            } else {
+              const tau = useDC ? dcTauJS(h, a, lamH, lamA) : 1.0;
+              raw[key] = poissonProbJS(h, lamH) * poissonProbJS(a, lamA) * tau;
+            }
+            sumRaw += raw[key];
+          }
+        }
+
+        const scale = sumRaw > 0 ? (1.0 / sumRaw) : 1.0;
+        for (const k of Object.keys(raw)) {
+          map[k] = Number((raw[k] * scale).toFixed(6));
+        }
+      }
+
+      return map;
+    }
+
+    function getScoreEntries(m, snap) {
+      const fullMap = buildFull6x6ScoreMap(m, snap);
+      return Object.entries(fullMap).sort((a, b) => b[1] - a[1]);
+    }
+
+    function evaluateFinishedMatch(m, snaps) {
+      const hs = Number(m.home_score ?? 0);
+      const as = Number(m.away_score ?? 0);
+      const actualOutcome = hs > as ? "HOME" : (hs === as ? "DRAW" : "AWAY");
+      const actualLabel = hs > as ? `${m.home_team} 胜` : (hs === as ? "平局" : `${m.away_team} 胜`);
+
+      const prematchAutoSnaps = snaps.filter(s => !getMeta(s).is_manual_force && isPrematchSnapshot(s));
+      const initialSnap = prematchAutoSnaps[0] || snaps.find(s => !getMeta(s).is_manual_force) || snaps[0] || null;
+      const finalSnap = snaps[snaps.length - 1] || null;
+
+      if (!initialSnap) {
+        return { hasSnaps: false, hs, as, actualOutcome, actualLabel };
+      }
+
+      const pH0 = Number(initialSnap.prob_home || 0);
+      const pD0 = Number(initialSnap.prob_draw || 0);
+      const pA0 = Number(initialSnap.prob_away || 0);
+
+      const max0 = Math.max(pH0, pD0, pA0);
+      const pred0 = pH0 === max0 ? "HOME" : (pD0 === max0 ? "DRAW" : "AWAY");
+      const pred0Label = pred0 === "HOME" ? `${m.home_team} 胜` : (pred0 === "DRAW" ? "平局" : `${m.away_team} 胜`);
+      const hitInitial = pred0 === actualOutcome;
+
+      const actualProb0 = actualOutcome === "HOME" ? pH0 : (actualOutcome === "DRAW" ? pD0 : pA0);
+
+      let surpriseTag = "常规预期";
+      let surpriseBadgeClass = "bg-sky-500/20 text-sky-300 border-sky-500/40";
+      if (actualProb0 >= 0.50) {
+        surpriseTag = "高胜算正路";
+        surpriseBadgeClass = "bg-emerald-500/20 text-emerald-300 border-emerald-500/40";
+      } else if (actualProb0 < 0.20) {
+        surpriseTag = "冷门爆出";
+        surpriseBadgeClass = "bg-rose-500/20 text-rose-300 border-rose-500/40";
+      } else if (actualProb0 < 0.32) {
+        surpriseTag = "偏冷赛果";
+        surpriseBadgeClass = "bg-amber-500/20 text-amber-300 border-amber-500/40";
+      }
+
+      const exactKey = `${hs}-${as}`;
+      const entries0 = getScoreEntries(m, initialSnap);
+      const exactIdx = entries0.findIndex(([k]) => k === exactKey);
+      const exactProb0 = exactIdx >= 0 ? entries0[exactIdx][1] : null;
+      const exactRank0 = exactIdx >= 0 ? exactIdx + 1 : null;
+
+      let maxSwingIdx = -1;
+      let maxSwingVal = 0;
+      const turningIndices = new Set();
+
+      for (let i = 1; i < snaps.length; i++) {
+        const prev = snaps[i - 1];
+        const curr = snaps[i];
+        const swing = Math.max(
+          Math.abs(Number(curr.prob_home || 0) - Number(prev.prob_home || 0)),
+          Math.abs(Number(curr.prob_draw || 0) - Number(prev.prob_draw || 0)),
+          Math.abs(Number(curr.prob_away || 0) - Number(prev.prob_away || 0))
+        );
+        if (swing >= 0.08) {
+          turningIndices.add(i);
+        }
+        if (swing > maxSwingVal) {
+          maxSwingVal = swing;
+          maxSwingIdx = i;
+        }
+      }
+      if (maxSwingIdx > 0 && maxSwingVal >= 0.05) {
+        turningIndices.add(maxSwingIdx);
+      }
+
+      return {
+        hasSnaps: true,
+        hs, as, actualOutcome, actualLabel,
+        initialSnap, finalSnap,
+        pH0, pD0, pA0,
+        pred0, pred0Label, hitInitial,
+        actualProb0, surpriseTag, surpriseBadgeClass,
+        exactKey, exactProb0, exactRank0,
+        maxSwingIdx, maxSwingVal, turningIndices,
+      };
+    }
+
+    function renderHistoryStatsPanel() {
+      const panel = document.getElementById("historyStatsPanel");
+      if (!panel) return;
+
+      const finishedMatches = (allMatches || [])
+        .filter(m => m.status === "FINISHED")
+        .sort((a, b) => new Date(b.match_date || 0).getTime() - new Date(a.match_date || 0).getTime());
+
+      const evaluatedList = [];
+      for (const m of finishedMatches) {
+        const snaps = snapshotsByMatch[m.match_id] || [];
+        const ev = evaluateFinishedMatch(m, snaps);
+        if (ev.hasSnaps) {
+          evaluatedList.push({ match: m, ev });
+        }
+      }
+
+      if (evaluatedList.length === 0) {
+        panel.innerHTML = `
+          <div class="p-3.5 rounded-2xl bg-slate-900/70 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="text-slate-300 font-medium">📊 历史战绩统计总览</div>
+            <div class="text-slate-400">当前共 ${finishedMatches.length} 场完赛，暂未积累到带赛前追踪记录的完赛场次</div>
+          </div>
+        `;
+        return;
+      }
+
+      const totalEval = evaluatedList.length;
+      const hitCount = evaluatedList.filter(item => item.ev.hitInitial).length;
+      const hitRatePct = (hitCount / totalEval) * 100;
+
+      const bigUpsetCount = evaluatedList.filter(item => item.ev.actualProb0 < 0.20).length;
+      const mildUpsetCount = evaluatedList.filter(item => item.ev.actualProb0 >= 0.20 && item.ev.actualProb0 < 0.32).length;
+      const chalkCount = evaluatedList.filter(item => item.ev.actualProb0 >= 0.50).length;
+
+      const top6ExactCount = evaluatedList.filter(item => item.ev.exactRank0 !== null && item.ev.exactRank0 <= 6).length;
+      const top6ExactPct = (top6ExactCount / totalEval) * 100;
+
+      let currentStreak = 0;
+      for (const item of evaluatedList) {
+        if (item.ev.hitInitial) currentStreak += 1;
+        else break;
+      }
+
+      let bestStreak = 0;
+      let runningStreak = 0;
+      for (let i = evaluatedList.length - 1; i >= 0; i--) {
+        if (evaluatedList[i].ev.hitInitial) {
+          runningStreak += 1;
+          if (runningStreak > bestStreak) bestStreak = runningStreak;
+        } else {
+          runningStreak = 0;
+        }
+      }
+
+      const recentSlice = evaluatedList.slice(0, 10);
+      const recentHitCount = recentSlice.filter(item => item.ev.hitInitial).length;
+      const recentHitPct = (recentHitCount / recentSlice.length) * 100;
+      const recentChronological = [...recentSlice].reverse();
+
+      const recentPillsHTML = recentChronological.map(({ match, ev }) => {
+        const isHit = ev.hitInitial;
+        const badgeCls = isHit
+          ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/45 hover:bg-emerald-500/30"
+          : "bg-rose-500/20 text-rose-300 border-rose-500/45 hover:bg-rose-500/30";
+        const tip = `${match.home_team} ${ev.hs}-${ev.as} ${match.away_team}（赛前看好：${ev.pred0Label} · ${isHit ? "命中" : ev.surpriseTag}）`;
+        return `
+          <button type="button"
+                  onclick="selectMatch('${match.match_id}', true)"
+                  title="${tip}"
+                  class="w-6 h-6 rounded-md border text-[11px] font-bold flex items-center justify-center transition active:scale-90 touch-manipulation ${badgeCls}">
+            ${isHit ? "✓" : "✕"}
+          </button>
+        `;
+      }).join("");
+
+      const hitRateColor = hitRatePct >= 55 ? "text-emerald-300" : (hitRatePct >= 45 ? "text-sky-300" : "text-amber-300");
+
+      panel.innerHTML = `
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+          <div class="p-3 sm:p-3.5 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-1">
+            <div class="flex items-center justify-between text-[11px] text-slate-400">
+              <span>赛前主方向命中率</span>
+              <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">共 ${totalEval} 场</span>
+            </div>
+            <div class="text-xl sm:text-2xl font-extrabold ${hitRateColor}">${hitRatePct.toFixed(1)}%</div>
+            <div class="text-[11px] text-slate-400">
+              看准方向 <strong class="text-slate-200">${hitCount}</strong> 场 · 失手 <strong class="text-slate-300">${totalEval - hitCount}</strong> 场
+            </div>
+          </div>
+
+          <div class="p-3 sm:p-3.5 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-1">
+            <div class="flex items-center justify-between text-[11px] text-slate-400">
+              <span>冷门场次统计</span>
+              <span class="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[10px]">胜算小于20%</span>
+            </div>
+            <div class="flex items-baseline gap-2">
+              <span class="text-xl sm:text-2xl font-extrabold text-rose-300">${bigUpsetCount} 场</span>
+              <span class="text-[11px] text-amber-300">另有 ${mildUpsetCount} 场偏冷</span>
+            </div>
+            <div class="text-[11px] text-slate-400">
+              高胜算正路兑现 <strong class="text-emerald-300">${chalkCount}</strong> 场
+            </div>
+          </div>
+
+          <div class="p-3 sm:p-3.5 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-1.5 col-span-2 lg:col-span-1">
+            <div class="flex items-center justify-between text-[11px] text-slate-400">
+              <span>近 ${recentSlice.length} 场战绩表现</span>
+              <span class="font-semibold text-sky-300">命中 ${recentHitCount}/${recentSlice.length} (${recentHitPct.toFixed(0)}%)</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-1 pt-0.5">
+              ${recentPillsHTML}
+            </div>
+            <div class="text-[10px] text-slate-500">从左到右按完赛顺序 · 点击方块查看复盘</div>
+          </div>
+
+          <div class="p-3 sm:p-3.5 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-1 col-span-2 lg:col-span-1">
+            <div class="flex items-center justify-between text-[11px] text-slate-400">
+              <span>热门波胆 & 连中纪录</span>
+              <span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px]">
+                ${currentStreak > 0 ? `当前 ${currentStreak} 连中` : `最高 ${bestStreak} 连中`}
+              </span>
+            </div>
+            <div class="flex items-baseline gap-2">
+              <span class="text-xl sm:text-2xl font-extrabold text-sky-300">${top6ExactPct.toFixed(1)}%</span>
+              <span class="text-[11px] text-slate-400">前6波胆直接命中</span>
+            </div>
+            <div class="text-[11px] text-slate-400">
+              精确命中比分 <strong class="text-slate-200">${top6ExactCount}</strong> 场 · 历史最长 <strong class="text-emerald-300">${bestStreak}</strong> 连中
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function isOlderThanOneDay(match) {
+      if (match?.status !== "FINISHED") return false;
+      const baseTime = match.match_date ? new Date(match.match_date).getTime() : NaN;
+      if (Number.isNaN(baseTime)) return false;
+      const oneDayMs = 24 * 60 * 60 * 1000;
+      return (Date.now() - baseTime) > oneDayMs;
+    }
+
+    function toggleArchivedHistory() {
+      showArchivedHistory = !showArchivedHistory;
+      renderMatchList();
+    }
+
+    function buildWinDrawLossBarHTML(homeTeam, awayTeam, pH, pD, pA) {
+      const hVal = Math.max(0, Number(pH || 0));
+      const dVal = Math.max(0, Number(pD || 0));
+      const aVal = Math.max(0, Number(pA || 0));
+      const sum = hVal + dVal + aVal;
+
+      const hPct = sum > 0 ? (hVal / sum) * 100 : 0;
+      const dPct = sum > 0 ? (dVal / sum) * 100 : 0;
+      const aPct = sum > 0 ? (aVal / sum) * 100 : 0;
+
+      const hasH = hPct >= 0.05;
+      const hasD = dPct >= 0.05;
+      const hasA = aPct >= 0.05;
+
+      const segH = hasH
+        ? `<div style="width:${hPct.toFixed(2)}%" class="h-full bg-sky-400 transition-all duration-300" title="${homeTeam} 胜 ${hPct.toFixed(1)}%"></div>`
+        : "";
+      const segD = hasD
+        ? `<div style="width:${dPct.toFixed(2)}%" class="h-full bg-slate-400 transition-all duration-300" title="平局 ${dPct.toFixed(1)}%"></div>`
+        : "";
+      const segA = hasA
+        ? `<div style="width:${aPct.toFixed(2)}%" class="h-full bg-amber-400 transition-all duration-300" title="${awayTeam} 胜 ${aPct.toFixed(1)}%"></div>`
+        : "";
+
+      return `
+        <div class="mt-2.5 pt-2 border-t border-slate-800/80 space-y-1.5">
+          <div class="flex items-center justify-between text-[11px]">
+            <span class="${hasH ? "text-sky-300 font-medium" : "text-slate-500"}">主 ${hPct.toFixed(1)}%</span>
+            <span class="${hasD ? "text-slate-300 font-medium" : "text-slate-500"}">平 ${dPct.toFixed(1)}%</span>
+            <span class="${hasA ? "text-amber-300 font-medium" : "text-slate-500"}">客 ${aPct.toFixed(1)}%</span>
+          </div>
+          <div class="w-full h-2 rounded-full bg-slate-950 border border-slate-800/90 overflow-hidden flex">
+            ${segH}${segD}${segA}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderMatchCardHTML(m) {
+      const snaps = snapshotsByMatch[m.match_id] || [];
+      const latest = snaps[snaps.length - 1] || {};
+      const active = m.match_id === selectedMatchId;
+      const isFin = m.status === "FINISHED";
+      const isActiveMatch = m.status === "IN_PLAY" || m.status === "PAUSED";
+      const kickoffLabel = fmtMatchDateTime(m.match_date);
+
+      const scoreText = (isActiveMatch || isFin)
+        ? `<span class="${isActiveMatch ? "text-rose-400 font-bold" : "text-white font-bold"}">${m.home_score ?? 0} - ${m.away_score ?? 0}</span>`
+        : `<span class="text-slate-500 text-xs">VS</span>`;
+
+      let extraFooterHTML = "";
+      if (isFin) {
+        const ev = evaluateFinishedMatch(m, snaps);
+        if (ev.hasSnaps) {
+          extraFooterHTML = `
+            <div class="mt-2 flex items-center justify-between text-[11px]">
+              <span class="text-slate-400">赛初实际赛果胜算：<strong class="text-slate-200">${fmtPct(ev.actualProb0)}</strong></span>
+              <span class="px-1.5 py-0.5 rounded text-[10px] border ${ev.surpriseBadgeClass}">${ev.surpriseTag}</span>
             </div>
           `;
-        })
-        .join("");
+        } else {
+          extraFooterHTML = `
+            <div class="mt-2 text-[11px] text-slate-400">
+              赛果：${ev.actualLabel}
+            </div>
+          `;
+        }
+      }
 
-      listEl.querySelectorAll(".match-card").forEach((el) => {
-        el.addEventListener("click", () => {
-          state.selectedMatchId = el.getAttribute("data-id");
-          renderMatchList();
-          renderDetailPanel();
-        });
+      const barHTML = buildWinDrawLossBarHTML(
+        m.home_team,
+        m.away_team,
+        latest.prob_home,
+        latest.prob_draw,
+        latest.prob_away
+      );
+
+      return `
+        <button type="button"
+             data-match-id="${m.match_id}"
+             onclick="selectMatch('${m.match_id}', true)"
+             class="w-full text-left block p-3 rounded-xl border cursor-pointer touch-manipulation select-none transition active:scale-[0.99] ${active
+               ? "bg-slate-800/95 border-sky-500/70 shadow-lg shadow-sky-950/30"
+               : "bg-slate-900/75 border-slate-800 hover:border-slate-700"}">
+          <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400 mb-1.5">
+            <div class="flex items-center gap-1.5 min-w-0">
+              <span class="font-medium text-slate-300 shrink-0">${m.league || ""}</span>
+              <span class="text-slate-600">·</span>
+              <span class="font-mono text-slate-400 shrink-0">${kickoffLabel}</span>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              ${statusBadge(m.status)}
+              <span class="lg:hidden text-[11px] text-sky-400 font-medium">查看 ›</span>
+            </div>
+          </div>
+          <div class="flex items-center justify-between gap-2 text-sm font-semibold text-white">
+            <span class="truncate">${m.home_team}</span>
+            <span class="shrink-0 px-2">${scoreText}</span>
+            <span class="truncate text-right">${m.away_team}</span>
+          </div>
+          ${extraFooterHTML}
+          ${barHTML}
+        </button>
+      `;
+    }
+
+    function renderMatchList() {
+      const box = document.getElementById("matchList");
+      const sortedMatches = sortMatchesByTimeAndLeague(allMatches || []);
+      const filtered = sortedMatches.filter(m => {
+        if (currentFilter === "ALL") return true;
+        if (currentFilter === "IN_PLAY") return m.status === "IN_PLAY" || m.status === "PAUSED";
+        return m.status === currentFilter;
       });
+
+      const activeOrRecent = filtered.filter(m => !isOlderThanOneDay(m));
+      const archivedOlder = filtered.filter(m => isOlderThanOneDay(m));
+
+      if (!activeOrRecent.length && !archivedOlder.length) {
+        box.innerHTML = `<div class="text-xs text-slate-400 p-4 rounded-xl bg-slate-900/70 border border-slate-800">当前筛选下暂无比赛</div>`;
+        return;
+      }
+
+      const activeListHTML = activeOrRecent.length
+        ? activeOrRecent.map(renderMatchCardHTML).join("")
+        : `<div class="text-xs text-slate-400 p-4 rounded-xl bg-slate-900/70 border border-slate-800">近 24 小时内暂无符合该筛选的比赛</div>`;
+
+      let archiveSectionHTML = "";
+      if (archivedOlder.length > 0) {
+        const archiveItemsHTML = showArchivedHistory
+          ? `<div class="space-y-2.5 mt-2.5">${archivedOlder.map(renderMatchCardHTML).join("")}</div>`
+          : "";
+
+        archiveSectionHTML = `
+          <div class="pt-2 border-t border-slate-800/80">
+            <button type="button" onclick="toggleArchivedHistory()"
+                    class="w-full px-3 py-2 rounded-xl bg-slate-900/85 hover:bg-slate-800/85 border border-slate-800 text-xs text-slate-300 flex items-center justify-between transition touch-manipulation">
+              <span>历史记录（结束超过 24 小时 · ${archivedOlder.length} 场）</span>
+              <span class="text-slate-400">${showArchivedHistory ? "收起 ▲" : "展开 ▼"}</span>
+            </button>
+            ${archiveItemsHTML}
+          </div>
+        `;
+      }
+
+      box.innerHTML = `${activeListHTML}${archiveSectionHTML}`;
+    }
+
+    function selectMatch(matchId, userTriggered = false) {
+      selectedMatchId = matchId;
+      if (userTriggered && window.innerWidth < 1024) {
+        mobileDetailOpen = true;
+      }
+      syncResponsiveContainers();
+      renderMatchList();
+      renderDetailPanel();
+
+      if (userTriggered) {
+        const panel = document.getElementById("detailPanel");
+        if (panel) {
+          panel.scrollTo({ top: 0, behavior: "smooth" });
+          if (window.innerWidth >= 1024) {
+            const rect = panel.getBoundingClientRect();
+            if (rect.top < 0) {
+              panel.scrollIntoView({ behavior: "smooth", block: "start" });
+            }
+          }
+        }
+      }
+    }
+
+    function closeMobileDetail() {
+      mobileDetailOpen = false;
+      syncResponsiveContainers();
+    }
+
+    function inspectMatrixCell(homeTeam, awayTeam, hGoals, aGoals, fullText) {
+      const readout = document.getElementById("matrixCellReadout");
+      if (!readout) return;
+      readout.innerHTML = `已选比分：<strong class="text-white">${homeTeam} ${hGoals} - ${aGoals} ${awayTeam}</strong> · 出现可能 <strong class="text-sky-300">${fullText}</strong>`;
+    }
+
+    function buildPrematchMatrixHTML(m, snap) {
+      const fullMap = buildFull6x6ScoreMap(m, snap);
+      const sortedScores = Object.entries(fullMap).sort((a, b) => b[1] - a[1]);
+
+      const top6HTML = sortedScores.slice(0, 6).map(([sc, prob], idx) => `
+        <div class="px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-slate-800 flex items-center justify-between text-xs">
+          <span class="font-mono font-semibold text-white">#${idx + 1} ${sc}</span>
+          <span class="text-sky-300 font-medium">${fmtFinePct(prob, false)}</span>
+        </div>
+      `).join("");
+
+      const goalsCols = [0, 1, 2, 3, 4, 5];
+      const safeHome = String(m.home_team || "主队").replace(/'/g, "\\'");
+      const safeAway = String(m.away_team || "客队").replace(/'/g, "\\'");
+
+      const matrixRowsHTML = goalsCols.map(hGoals => {
+        const cells = goalsCols.map(aGoals => {
+          const key = `${hGoals}-${aGoals}`;
+          const rawVal = fullMap[key];
+          const pctNum = typeof rawVal === "number" && !Number.isNaN(rawVal) ? rawVal * 100 : null;
+          const isHot = pctNum !== null && pctNum >= 6.0;
+          const isMid = pctNum !== null && pctNum >= 1.5 && pctNum < 6.0;
+          const cellBg = hGoals > aGoals
+            ? (isHot ? "bg-sky-500/20 border-sky-500/50 text-sky-200" : (isMid ? "bg-sky-950/50 border-sky-800/70 text-sky-300" : "bg-slate-950/75 border-slate-800/80 text-slate-300"))
+            : (hGoals === aGoals
+              ? (isHot ? "bg-slate-600/30 border-slate-400/50 text-white" : "bg-slate-900/80 border-slate-800/80 text-slate-300")
+              : (isHot ? "bg-amber-500/20 border-amber-500/50 text-amber-200" : (isMid ? "bg-amber-950/50 border-amber-800/70 text-amber-300" : "bg-slate-950/75 border-slate-800/80 text-slate-300")));
+
+          const fullDisp = pctNum !== null ? fmtFinePct(rawVal, false) : "小于 0.05%";
+          const compactDisp = pctNum !== null ? fmtFinePct(rawVal, true) : "<0.05%";
+
+          return `
+            <button type="button"
+                 onclick="inspectMatrixCell('${safeHome}', '${safeAway}', ${hGoals}, ${aGoals}, '${fullDisp}')"
+                 class="w-full py-1.5 px-0.5 sm:p-1.5 rounded-md sm:rounded-lg border text-center touch-manipulation active:scale-95 transition ${cellBg}"
+                 title="${m.home_team} ${hGoals} - ${aGoals} ${m.away_team}: ${fullDisp}">
+              <div class="text-[9px] sm:text-[10px] font-mono text-slate-400 leading-none">${key}</div>
+              <div class="text-[9px] sm:text-[11px] font-semibold mt-1 tracking-tighter sm:tracking-normal leading-none whitespace-nowrap">
+                <span class="sm:hidden">${compactDisp}</span>
+                <span class="hidden sm:inline">${fullDisp}</span>
+              </div>
+            </button>
+          `;
+        }).join("");
+
+        return `
+          <div class="grid grid-cols-[30px_repeat(6,minmax(0,1fr))] sm:grid-cols-7 gap-1 sm:gap-1.5 items-center">
+            <div class="text-[10px] sm:text-[11px] font-semibold text-sky-300 text-center leading-tight">
+              <span class="sm:hidden">主${hGoals}</span>
+              <span class="hidden sm:inline">主 ${hGoals}球</span>
+            </div>
+            ${cells}
+          </div>
+        `;
+      }).join("");
+
+      return `
+        <div class="p-3.5 sm:p-4 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-3.5 sm:space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-bold text-white">赛前热门比分与 6×6 比分全景图</h3>
+              <p class="text-xs text-slate-400 mt-0.5">全部 36 种常见比分一屏展示，点击任意格子查看精确百分比</p>
+            </div>
+            <span class="text-[11px] px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+              ${snap?.stage_label || "赛前前瞻"}
+            </span>
+          </div>
+
+          <div class="space-y-1.5">
+            <div class="text-xs font-semibold text-slate-300">最可能打出的前 6 个比分</div>
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              ${top6HTML}
+            </div>
+          </div>
+
+          <div class="space-y-1.5">
+            <div class="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-400">
+              <span>横排主队进球 · 竖列客队进球</span>
+              <span>蓝：主胜 · 灰：平局 · 琥珀：客胜</span>
+            </div>
+            <div class="space-y-1 sm:space-y-1.5">
+              <div class="grid grid-cols-[30px_repeat(6,minmax(0,1fr))] sm:grid-cols-7 gap-1 sm:gap-1.5 text-center text-[10px] sm:text-[11px] font-semibold text-amber-300">
+                <div class="text-slate-500">主\\客</div>
+                <div><span class="sm:hidden">客0</span><span class="hidden sm:inline">客 0球</span></div>
+                <div><span class="sm:hidden">客1</span><span class="hidden sm:inline">客 1球</span></div>
+                <div><span class="sm:hidden">客2</span><span class="hidden sm:inline">客 2球</span></div>
+                <div><span class="sm:hidden">客3</span><span class="hidden sm:inline">客 3球</span></div>
+                <div><span class="sm:hidden">客4</span><span class="hidden sm:inline">客 4球</span></div>
+                <div><span class="sm:hidden">客5</span><span class="hidden sm:inline">客 5球</span></div>
+              </div>
+              ${matrixRowsHTML}
+            </div>
+            <div id="matrixCellReadout" class="text-[11px] text-slate-400 bg-slate-950/60 border border-slate-800/80 rounded-lg px-2.5 py-1.5 text-center">
+              点击任意比分格子可查看完整精度百分比
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function buildLineupPreviewCardHTML(m, meta) {
+      const hStart = Array.isArray(meta.home_starters) ? meta.home_starters : [];
+      const aStart = Array.isArray(meta.away_starters) ? meta.away_starters : [];
+      const hBench = Array.isArray(meta.home_bench) ? meta.home_bench : [];
+      const aBench = Array.isArray(meta.away_bench) ? meta.away_bench : [];
+
+      if (!hStart.length && !aStart.length) return "";
+
+      return `
+        <div class="p-3.5 sm:p-4 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-bold text-white">官方首发 11 人与替补席后手</h3>
+            <span class="text-[11px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">名单已确认</span>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+            <div class="p-3 rounded-xl bg-slate-950/75 border border-slate-800 space-y-1.5">
+              <div class="font-bold text-sky-300">${m.home_team}（主）</div>
+              <div class="text-slate-200 leading-relaxed"><span class="text-slate-400">首发：</span>${hStart.join("、") || "暂未公布"}</div>
+              ${hBench.length ? `<div class="text-slate-400 leading-relaxed pt-1 border-t border-slate-800/70"><span class="text-slate-300">替补：</span>${hBench.join("、")}</div>` : ""}
+            </div>
+            <div class="p-3 rounded-xl bg-slate-950/75 border border-slate-800 space-y-1.5">
+              <div class="font-bold text-amber-300">${m.away_team}（客）</div>
+              <div class="text-slate-200 leading-relaxed"><span class="text-slate-400">首发：</span>${aStart.join("、") || "暂未公布"}</div>
+              ${aBench.length ? `<div class="text-slate-400 leading-relaxed pt-1 border-t border-slate-800/70"><span class="text-slate-300">替补：</span>${aBench.join("、")}</div>` : ""}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function buildLiveStatsAndSubPanelHTML(m, meta) {
+      const pair = (h, a, suffix = "") =>
+        (h !== undefined && h !== null && a !== undefined && a !== null)
+          ? `${h}${suffix} - ${a}${suffix}`
+          : "--";
+
+      const aiCommentBlock = meta.ai_sub_comment
+        ? `<div class="p-2.5 rounded-xl bg-indigo-950/35 border border-indigo-500/35 text-xs text-indigo-200 leading-relaxed">
+             <span class="font-semibold text-indigo-300">🔄 换人战术意图点评：</span>${meta.ai_sub_comment}
+           </div>`
+        : "";
+
+      return `
+        <div class="p-3 sm:p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-3">
+          <div class="text-[11px] font-semibold text-slate-300">实时场面技术统计</div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
+            <div class="p-2 rounded-lg bg-slate-900/90 border border-slate-800/80">
+              <div class="text-[10px] text-slate-400">控球率</div>
+              <div class="font-semibold text-slate-100 mt-0.5">${pair(meta.poss_h, meta.poss_a, "%")}</div>
+            </div>
+            <div class="p-2 rounded-lg bg-slate-900/90 border border-slate-800/80">
+              <div class="text-[10px] text-slate-400">射门 / 射正</div>
+              <div class="font-semibold text-slate-100 mt-0.5">${pair(meta.shots_h, meta.shots_a)} / <span class="text-emerald-300">${pair(meta.sot_h, meta.sot_a)}</span></div>
+            </div>
+            <div class="p-2 rounded-lg bg-slate-900/90 border border-slate-800/80">
+              <div class="text-[10px] text-slate-400">角球 / 越位</div>
+              <div class="font-semibold text-slate-100 mt-0.5">${pair(meta.corners_h, meta.corners_a)} / ${pair(meta.offsides_h, meta.offsides_a)}</div>
+            </div>
+            <div class="p-2 rounded-lg bg-slate-900/90 border border-slate-800/80">
+              <div class="text-[10px] text-slate-400">扑救 / 黄红牌</div>
+              <div class="font-semibold text-slate-100 mt-0.5">${pair(meta.saves_h, meta.saves_a)} / <span class="text-amber-300">${pair(meta.yellow_h, meta.yellow_a)}</span> · <span class="text-rose-400">${pair(meta.red_h, meta.red_a)}</span></div>
+            </div>
+          </div>
+          ${aiCommentBlock}
+        </div>
+      `;
+    }
+
+    function buildFinishedTopAndComparisonHTML(m, snaps, ev) {
+      if (!ev.hasSnaps) {
+        return `
+          <div class="p-4 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-300">
+            终场赛果：<strong class="text-white">${ev.actualLabel}（${ev.hs} - ${ev.as}）</strong>。
+          </div>
+        `;
+      }
+
+      const fin = ev.finalSnap;
+      const pHf = Number(fin.prob_home || 0);
+      const pDf = Number(fin.prob_draw || 0);
+      const pAf = Number(fin.prob_away || 0);
+
+      const maxTurnSnap = ev.maxSwingIdx > 0 ? snaps[ev.maxSwingIdx] : null;
+      const maxTurnMeta = maxTurnSnap ? getMeta(maxTurnSnap) : {};
+      const turnText = maxTurnSnap
+        ? `全场最大胜负转折出现在【${maxTurnSnap.stage_label || "节点"}】（单次胜算波动 ${(ev.maxSwingVal * 100).toFixed(1)}%${maxTurnMeta.event_desc ? " · " + maxTurnMeta.event_desc : ""}）。`
+        : "整场比赛局势演变相对平稳，没有出现单次剧烈反转。";
+
+      const exactScoreText = ev.exactProb0 !== null
+        ? `${ev.exactKey}（赛前第 ${ev.exactRank0} 热门比分，赛前判断 ${fmtFinePct(ev.exactProb0, false)}）`
+        : `${ev.exactKey}`;
+
+      return `
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
+          <div class="p-3 sm:p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-1">
+            <div class="flex items-center justify-between text-[11px] text-slate-400">
+              <span>赛前对本场赛果的判断</span>
+              <span class="px-1.5 py-0.5 rounded border text-[10px] ${ev.surpriseBadgeClass}">${ev.surpriseTag}</span>
+            </div>
+            <div class="text-xl sm:text-2xl font-extrabold text-white">${fmtPct(ev.actualProb0)}</div>
+            <div class="text-[11px] text-slate-400">实际打出：${ev.actualLabel}</div>
+          </div>
+
+          <div class="p-3 sm:p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-1">
+            <div class="flex items-center justify-between text-[11px] text-slate-400">
+              <span>赛前主方向是否看准</span>
+              <span class="px-1.5 py-0.5 rounded text-[10px] ${ev.hitInitial ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300"}">
+                ${ev.hitInitial ? "✓ 看准方向" : "✕ 赛果意外"}
+              </span>
+            </div>
+            <div class="text-sm sm:text-base font-bold text-slate-100 pt-0.5">赛前更看好：${ev.pred0Label}</div>
+            <div class="text-[11px] text-slate-400 truncate" title="${exactScoreText}">波胆：${exactScoreText}</div>
+          </div>
+
+          <div class="p-3 sm:p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-1">
+            <div class="text-[11px] text-slate-400">全场战况追踪记录</div>
+            <div class="text-sm sm:text-base font-bold text-sky-300 pt-0.5">共记录 ${snaps.length} 个关键节点</div>
+            <div class="text-[11px] text-slate-400">含 ${ev.turningIndices.size} 次显著局势扭转</div>
+          </div>
+        </div>
+
+        <div class="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950/25 border border-slate-800 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-emerald-300">赛前判断 vs 终场赛果对照</h3>
+            <span class="text-[11px] text-slate-400">${turnText}</span>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
+            <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800/90">
+              <div class="text-slate-400 mb-1">${m.home_team} 胜</div>
+              <div class="flex items-center justify-between">
+                <span class="text-slate-300">赛前 ${fmtPct(ev.pH0)} → 终场 <strong class="text-white">${fmtPct(pHf)}</strong></span>
+                <span class="font-mono text-[11px] ${pHf - ev.pH0 >= 0 ? "text-emerald-400" : "text-rose-400"}">${fmtSignedPct(pHf - ev.pH0)}</span>
+              </div>
+            </div>
+
+            <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800/90">
+              <div class="text-slate-400 mb-1">平局</div>
+              <div class="flex items-center justify-between">
+                <span class="text-slate-300">赛前 ${fmtPct(ev.pD0)} → 终场 <strong class="text-white">${fmtPct(pDf)}</strong></span>
+                <span class="font-mono text-[11px] ${pDf - ev.pD0 >= 0 ? "text-emerald-400" : "text-rose-400"}">${fmtSignedPct(pDf - ev.pD0)}</span>
+              </div>
+            </div>
+
+            <div class="p-3 rounded-xl bg-slate-950/70 border border-slate-800/90">
+              <div class="text-slate-400 mb-1">${m.away_team} 胜</div>
+              <div class="flex items-center justify-between">
+                <span class="text-slate-300">赛前 ${fmtPct(ev.pA0)} → 终场 <strong class="text-white">${fmtPct(pAf)}</strong></span>
+                <span class="font-mono text-[11px] ${pAf - ev.pA0 >= 0 ? "text-emerald-400" : "text-rose-400"}">${fmtSignedPct(pAf - ev.pA0)}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function buildEventBadgesHTML(meta) {
+      let html = "";
+      if (Array.isArray(meta.new_events) && meta.new_events.length > 0) {
+        const badges = meta.new_events.map(evItem => {
+          let badgeCls = "bg-slate-800/90 text-slate-200 border-slate-700";
+          if (evItem.type === "goal") badgeCls = "bg-emerald-950/70 text-emerald-300 border-emerald-600/50 font-medium";
+          else if (evItem.type === "red_card") badgeCls = "bg-rose-950/75 text-rose-300 border-rose-600/50 font-medium";
+          else if (evItem.type === "yellow_card") badgeCls = "bg-amber-950/70 text-amber-300 border-amber-600/50";
+          else if (evItem.type === "sub") {
+            badgeCls = evItem.is_injury
+              ? "bg-rose-950/65 text-rose-200 border-rose-500/50 font-medium"
+              : "bg-indigo-950/65 text-indigo-300 border-indigo-600/40";
+          }
+          return `<span class="inline-block px-2 py-0.5 rounded-md border text-[11px] ${badgeCls}">${evItem.text_cn}</span>`;
+        }).join(" ");
+        html += `<div class="flex flex-wrap gap-1.5 pt-0.5">${badges}</div>`;
+      } else if (meta.event_desc) {
+        html += `<div class="text-xs text-amber-200/90">${meta.event_desc}</div>`;
+      }
+
+      if (meta.ai_sub_comment && Array.isArray(meta.new_events) && meta.new_events.some(e => e.type === "sub")) {
+        html += `<div class="text-[11px] text-indigo-200 bg-indigo-950/35 border border-indigo-500/30 rounded-lg px-2.5 py-1.5 leading-relaxed">🔄 ${meta.ai_sub_comment}</div>`;
+      }
+      return html;
+    }
+
+    function getNodeEditorialHeader(meta) {
+      const mode = meta.narrative_mode || "";
+      if (mode === "FULLTIME") {
+        return { title: "🏆 赛后深度复盘大文章", boxCls: "bg-emerald-950/25 border-emerald-500/35", titleCls: "text-emerald-300" };
+      }
+      if (mode === "HALFTIME") {
+        return { title: "📰 中场长篇综述与下半场预测", boxCls: "bg-amber-950/25 border-amber-500/35", titleCls: "text-amber-300" };
+      }
+      if (mode === "LINEUP") {
+        return { title: "📋 官方首发与替补深度战术前瞻", boxCls: "bg-indigo-950/30 border-indigo-500/35", titleCls: "text-indigo-300" };
+      }
+      if (mode === "PREMATCH_INTEL") {
+        return { title: "📡 赛前伤停与发布会动态解读", boxCls: "bg-cyan-950/25 border-cyan-500/30", titleCls: "text-cyan-300" };
+      }
+      return { title: "🎙️ 实时战况与胜算升降解读", boxCls: "bg-sky-950/30 border-sky-500/30", titleCls: "text-sky-300" };
     }
 
     function renderDetailPanel() {
       const panel = document.getElementById("detailPanel");
-      const m = state.matches.find((x) => x.match_id === state.selectedMatchId);
-      if (!m) {
-        panel.innerHTML = `<div class="empty-tip">暂无选中比赛</div>`;
-        return;
-      }
+      if (!panel) return;
 
-      const snaps = state.snapshotsByMatch[m.match_id] || [];
-      const lastSnap = snaps[snaps.length - 1] || {};
-      const topScores = lastSnap.top_scores || {};
-      const meta = topScores._dfis_meta || {};
+      try {
+        const m = (allMatches || []).find(item => item.match_id === selectedMatchId);
+        if (!m) {
+          panel.innerHTML = `<div class="p-8 rounded-2xl bg-slate-900/70 border border-slate-800 text-center text-slate-400 text-sm">未找到比赛详情</div>`;
+          return;
+        }
 
-      let cellsHtml = `<div class="m-head">主\\客</div>`;
-      for (let a = 0; a < 8; a++) {
-        cellsHtml += `<div class="m-head">${a}</div>`;
-      }
+        const snaps = snapshotsByMatch[m.match_id] || [];
+        const latest = snaps[snaps.length - 1] || {};
+        const latestMeta = getMeta(latest);
+        const isFin = m.status === "FINISHED";
+        const isLive = m.status === "IN_PLAY";
+        const isPaused = m.status === "PAUSED";
+        const isActiveMatch = isLive || isPaused;
+        const isScheduled = !isFin && !isActiveMatch;
+        const ev = isFin ? evaluateFinishedMatch(m, snaps) : null;
 
-      for (let h = 0; h < 8; h++) {
-        cellsHtml += `<div class="m-head">${h}</div>`;
-        for (let a = 0; a < 8; a++) {
-          const val = Number(topScores[`${h}-${a}`] ?? 0);
-          const pct = (val * 100).toFixed(2);
-          const alpha = Math.min(0.68, Math.max(0.03, val * 4.2));
-          cellsHtml += `
-            <div class="m-cell" style="background: rgba(var(--heat-base), ${alpha.toFixed(3)});" title="${h}-${a}: ${pct}%">
-              ${pct}%
+        const scoreDisplay = (isActiveMatch || isFin)
+          ? `${m.home_score ?? 0} : ${m.away_score ?? 0}`
+          : "VS";
+
+        const inPlayStatsHTML = isActiveMatch ? buildLiveStatsAndSubPanelHTML(m, latestMeta) : "";
+        const lineupCardHTML = buildLineupPreviewCardHTML(m, latestMeta);
+
+        let topMetricsHTML = "";
+        if (isFin) {
+          topMetricsHTML = buildFinishedTopAndComparisonHTML(m, snaps, ev);
+        } else {
+          const pH = Number(latest.prob_home || 0);
+          const pD = Number(latest.prob_draw || 0);
+          const pA = Number(latest.prob_away || 0);
+          topMetricsHTML = `
+            <div class="grid grid-cols-3 gap-2 text-center">
+              <div class="p-2 sm:p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
+                <div class="text-[11px] text-slate-400">主胜概率</div>
+                <div class="text-sm sm:text-base font-bold text-sky-300 mt-0.5">${fmtPct(pH)}</div>
+              </div>
+              <div class="p-2 sm:p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
+                <div class="text-[11px] text-slate-400">平局概率</div>
+                <div class="text-sm sm:text-base font-bold text-slate-200 mt-0.5">${fmtPct(pD)}</div>
+              </div>
+              <div class="p-2 sm:p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
+                <div class="text-[11px] text-slate-400">客胜概率</div>
+                <div class="text-sm sm:text-base font-bold text-amber-300 mt-0.5">${fmtPct(pA)}</div>
+              </div>
             </div>
+            ${inPlayStatsHTML}
           `;
         }
-      }
 
-      const tailH8 = ((meta.tail_home_8plus ?? 0) * 100).toFixed(2);
-      const tailA8 = ((meta.tail_away_8plus ?? 0) * 100).toFixed(2);
-      const tailOv = ((meta.tail_other_overflow ?? 0) * 100).toFixed(2);
-      const narrativeText = meta.ai_analysis || m.ai_summary || "暂无最新解说分析";
+        let featureArticleTitle = "📰 战术专栏文章";
+        if (isFin || latestMeta.narrative_mode === "FULLTIME") featureArticleTitle = "🏆 赛后深度复盘大文章";
+        else if (isPaused || latestMeta.narrative_mode === "HALFTIME") featureArticleTitle = "📰 中场长篇综述与下半场预测";
+        else if (latestMeta.lineup_confirmed || latestMeta.narrative_mode === "LINEUP") featureArticleTitle = "📋 首发阵容与替补深度战术前瞻";
 
-      panel.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
-          <div>
-            <div style="font-size:12px;color:var(--text-muted);">${m.league || ""} · ${formatMatchTime(m.match_date)}</div>
-            <h2 style="margin:4px 0 0;font-size:20px;">${m.home_team} ${m.home_score ?? 0} - ${m.away_score ?? 0} ${m.away_team}</h2>
+        const featureArticleHTML = m.ai_summary ? `
+          <div class="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-sky-950/20 border border-slate-700/80 space-y-2.5">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+              <h3 class="text-sm font-bold text-sky-300">${featureArticleTitle}</h3>
+              <span class="text-[11px] text-slate-400">AI 战报专栏</span>
+            </div>
+            <div class="text-xs sm:text-[13px] text-slate-200 leading-7 whitespace-pre-line">${m.ai_summary}</div>
           </div>
-          ${renderBadge(m.status)}
-        </div>
+        ` : "";
 
-        <div class="matrix-wrap">
-          <div class="matrix-grid">${cellsHtml}</div>
-        </div>
+        const prematchMatrixSectionHTML = isScheduled
+          ? buildPrematchMatrixHTML(m, latest)
+          : "";
 
-        <div class="tail-row">
-          <div class="tail-card">主队 8+ 球尾部：<strong>${tailH8}%</strong></div>
-          <div class="tail-card">客队 8+ 球尾部：<strong>${tailA8}%</strong></div>
-          <div class="tail-card">8×8 矩阵外溢出：<strong>${tailOv}%</strong></div>
-        </div>
+        const timelineItemsHTML = snaps.length
+          ? snaps.map((s, idx) => {
+              const prev = idx > 0 ? snaps[idx - 1] : null;
+              const dH = prev ? (Number(s.prob_home || 0) - Number(prev.prob_home || 0)) : null;
+              const dD = prev ? (Number(s.prob_draw || 0) - Number(prev.prob_draw || 0)) : null;
+              const dA = prev ? (Number(s.prob_away || 0) - Number(prev.prob_away || 0)) : null;
 
-        <div class="narrative-box">${narrativeText}</div>
-      `;
+              const fmtDelta = (d) => {
+                if (d === null || Number.isNaN(d)) return `<span class="text-slate-500">基准</span>`;
+                const pct = d * 100;
+                const sign = pct > 0 ? "+" : "";
+                const cls = pct > 0.05 ? "text-emerald-400" : (pct < -0.05 ? "text-rose-400" : "text-slate-400");
+                return `<span class="${cls}">${sign}${pct.toFixed(1)}%</span>`;
+              };
+
+              const isMaxTurn = isFin && ev && ev.maxSwingIdx === idx;
+              const isTurn = isFin && ev && ev.turningIndices && ev.turningIndices.has(idx);
+
+              const cardBorder = isMaxTurn
+                ? "bg-amber-950/25 border-amber-500/70 shadow-md shadow-amber-950/20"
+                : (isTurn ? "bg-slate-900/95 border-sky-500/50" : "bg-slate-950/65 border-slate-800/90");
+
+              const turnBadge = isMaxTurn
+                ? `<span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40">★ 最大转折点</span>`
+                : (isTurn ? `<span class="px-2 py-0.5 rounded text-[10px] font-medium bg-sky-500/15 text-sky-300 border border-sky-500/30">关键转折</span>` : "");
+
+              const meta = getMeta(s);
+              const manualBadge = meta.is_manual_force
+                ? `<span class="px-1.5 py-0.5 rounded text-[10px] bg-purple-500/20 text-purple-300 border border-purple-500/40">手动测试·不占冷却</span>`
+                : "";
+              const clockTag = meta.clock_label
+                ? meta.clock_label
+                : (Number(s.minute || 0) > 0 ? `${s.minute}'` : "赛前");
+              const eventBadgesHTML = buildEventBadgesHTML(meta);
+              const edHdr = getNodeEditorialHeader(meta);
+
+              return `
+                <div class="p-3 sm:p-3.5 rounded-xl border space-y-2 ${cardBorder}">
+                  <div class="flex flex-wrap items-center justify-between gap-1.5 text-xs">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 font-medium">${s.stage_label || "战况节点"}</span>
+                      ${manualBadge}
+                      ${turnBadge}
+                      <span class="text-slate-400">${fmtTimeShort(s.created_at)} · ${clockTag}</span>
+                    </div>
+                    <div class="text-slate-300 font-medium text-[11px] sm:text-xs">
+                      主 ${fmtPct(s.prob_home)} (${fmtDelta(dH)}) ·
+                      平 ${fmtPct(s.prob_draw)} (${fmtDelta(dD)}) ·
+                      客 ${fmtPct(s.prob_away)} (${fmtDelta(dA)})
+                    </div>
+                  </div>
+                  ${eventBadgesHTML}
+                  ${meta.ai_analysis ? `
+                    <div class="text-xs sm:text-[13px] text-slate-100 ${edHdr.boxCls} border rounded-xl p-3 leading-relaxed space-y-1.5">
+                      <div class="text-[11px] font-semibold ${edHdr.titleCls} flex items-center justify-between">
+                        <span>${edHdr.title}</span>
+                        <span class="text-[10px] text-slate-400 font-normal">${clockTag}</span>
+                      </div>
+                      <div class="whitespace-pre-line text-slate-200/95 leading-6">${meta.ai_analysis}</div>
+                    </div>
+                  ` : ""}
+                </div>
+              `;
+            }).join("")
+          : `<div class="text-xs text-slate-400 py-4 text-center">暂无时间点快照记录</div>`;
+
+        const forceBtnLabel = isForceUpdating ? "正在生成解说..." : "⚡ 强制更新分析";
+        const forceBtnDisabled = isForceUpdating ? "disabled opacity-60 cursor-wait" : "hover:bg-amber-500/30 active:scale-95";
+
+        const modeOptions = [
+          { val: "AUTO", text: "自动匹配状态" },
+          { val: "PREMATCH_INTEL", text: "测·赛前6h情报" },
+          { val: "LINEUP", text: "测·首发替补前瞻" },
+          { val: "HALFTIME", text: "测·中场长文预测" },
+          { val: "FULLTIME", text: "测·赛后大文章" },
+          { val: "LIVE_TICK", text: "测·即时战况解读" },
+        ];
+        const modeSelectHTML = `
+          <select onchange="onForceModeChange(this.value)" ${isForceUpdating ? "disabled" : ""}
+                  class="px-2 py-1 text-[11px] rounded-lg bg-slate-950 border border-slate-700 text-slate-200 focus:outline-none focus:border-amber-500">
+            ${modeOptions.map(o => `<option value="${o.val}" ${selectedForceMode === o.val ? "selected" : ""}>${o.text}</option>`).join("")}
+          </select>
+        `;
+
+        const mobileTopBarBg = currentTheme === "light" ? "bg-slate-50/95" : "bg-slate-950/95";
+
+        panel.innerHTML = `
+          <div class="lg:hidden sticky top-0 z-20 -mx-3 px-3 py-2.5 ${mobileTopBarBg} backdrop-blur border-b border-slate-800 flex items-center justify-between gap-1.5 shadow-lg">
+            <button type="button" onclick="closeMobileDetail()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-sky-300 active:scale-95 transition touch-manipulation shrink-0">
+              ← 返回
+            </button>
+            <div class="text-xs font-semibold text-slate-200 truncate">
+              ${m.home_team} vs ${m.away_team}
+            </div>
+            <button type="button" onclick="triggerForceUpdate('${m.match_id}')" ${forceBtnDisabled}
+                    class="px-2.5 py-1.5 text-[11px] font-semibold rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/45 transition touch-manipulation shrink-0">
+              ${isForceUpdating ? "生成中..." : "⚡ 强制更新"}
+            </button>
+          </div>
+
+          <div class="p-4 sm:p-5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2 text-xs text-slate-400">
+                <span>${m.league || ""}</span>
+                <span>·</span>
+                <span>${m.match_date ? new Date(m.match_date).toLocaleString("zh-CN", { hour12: false }) : ""}</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                ${statusBadge(m.status)}
+                <div class="flex items-center gap-1.5 bg-slate-950/80 p-1 rounded-xl border border-slate-800">
+                  ${modeSelectHTML}
+                  <button type="button" onclick="triggerForceUpdate('${m.match_id}')" ${forceBtnDisabled}
+                          class="px-2.5 py-1 text-xs font-semibold rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/45 transition touch-manipulation">
+                    ${forceBtnLabel}
+                  </button>
+                </div>
+                <button type="button" onclick="openCalcModal('${m.match_id}')" class="px-2.5 py-1 text-xs rounded-lg bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 border border-sky-500/40 transition touch-manipulation">
+                  比分分布
+                </button>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-3 items-center text-center py-1.5 sm:py-2">
+              <div class="text-base sm:text-xl font-bold text-white truncate px-1 sm:px-2">${m.home_team}</div>
+              <div>
+                <div class="text-2xl sm:text-3xl font-extrabold tracking-wider ${isActiveMatch ? "text-rose-400" : "text-white"}">${scoreDisplay}</div>
+                ${isFin && ev ? `<div class="text-[11px] text-emerald-300 mt-1">终场赛果：${ev.actualLabel}</div>` : ""}
+              </div>
+              <div class="text-base sm:text-xl font-bold text-white truncate px-1 sm:px-2">${m.away_team}</div>
+            </div>
+
+            ${topMetricsHTML}
+          </div>
+
+          ${featureArticleHTML}
+
+          ${lineupCardHTML}
+
+          ${prematchMatrixSectionHTML}
+
+          <div class="p-4 sm:p-5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 class="text-sm font-bold text-white">${isFin ? "全流程胜算走势与关键节点解说" : "胜平负走势折线与实时战况解说"}</h3>
+                <p class="text-xs text-slate-400 mt-0.5">
+                  点击或悬停折线节点可查看简短原因；蓝底为赛前阶段，琥珀底及虚线右侧为赛中阶段
+                </p>
+              </div>
+            </div>
+
+            <div class="h-56 sm:h-64 w-full bg-slate-950/50 rounded-xl p-2.5 sm:p-3 border border-slate-800/80">
+              <canvas id="probTrendChart"></canvas>
+            </div>
+
+            <div class="space-y-2.5">
+              <div class="flex items-center justify-between text-xs text-slate-400">
+                <span>全程战况与解说时间轴（共 ${snaps.length} 条${isFin && ev && ev.turningIndices ? ` · 含 ${ev.turningIndices.size} 个关键转折` : ""}）</span>
+                <span>向下滑动阅读全部</span>
+              </div>
+              <div class="max-h-[620px] overflow-y-auto custom-scroll space-y-3 pr-1">
+                ${timelineItemsHTML}
+              </div>
+            </div>
+          </div>
+        `;
+
+        renderProbabilityChart(m, snaps, ev);
+      } catch (err) {
+        console.error("renderDetailPanel 渲染异常:", err);
+        panel.innerHTML = `
+          <div class="p-5 rounded-2xl bg-rose-950/30 border border-rose-700/50 text-xs text-rose-200 space-y-1">
+            <div class="font-semibold">详情面板渲染出错</div>
+            <div class="font-mono text-[11px] text-rose-300">${String(err?.message || err)}</div>
+          </div>
+        `;
+      }
     }
 
-    async function loadData() {
-      if (!SUPABASE_URL || !SUPABASE_KEY) {
-        renderMatchList();
-        renderDetailPanel();
-        return;
+    function renderProbabilityChart(m, snaps, ev) {
+      const canvas = document.getElementById("probTrendChart");
+      if (!canvas) return;
+      if (probChartInstance) {
+        probChartInstance.destroy();
+        probChartInstance = null;
       }
 
-      const headers = {
-        apikey: SUPABASE_KEY,
-        Authorization: `Bearer ${SUPABASE_KEY}`,
+      const isLight = currentTheme === "light";
+      const tickColor = isLight ? "#475569" : "#94a3b8";
+      const gridColor = isLight ? "rgba(148, 163, 184, 0.25)" : "rgba(51, 65, 85, 0.28)";
+      const legendColor = isLight ? "#1e293b" : "#cbd5e1";
+
+      const preFlags = snaps.map(s => isPrematchSnapshot(s));
+      let firstLiveIdx = preFlags.findIndex(isPre => !isPre);
+      if (firstLiveIdx === -1 && snaps.length > 0 && (m.status === "IN_PLAY" || m.status === "PAUSED" || m.status === "FINISHED")) {
+        firstLiveIdx = snaps.length > 1 ? 1 : 0;
+      }
+
+      const phaseBackgroundPlugin = {
+        id: "dfisPhaseBackground",
+        beforeDatasetsDraw(chart) {
+          const { ctx, chartArea, scales } = chart;
+          if (!chartArea || !scales?.x || snaps.length === 0) return;
+
+          ctx.save();
+          const top = chartArea.top;
+          const bottom = chartArea.bottom;
+          const xAxis = scales.x;
+          const splitIdx = firstLiveIdx > 0 ? firstLiveIdx : -1;
+
+          if (splitIdx !== 0) {
+            const preStartX = chartArea.left;
+            const preEndX = splitIdx > 0
+              ? (xAxis.getPixelForValue(splitIdx - 1) + xAxis.getPixelForValue(splitIdx)) / 2
+              : chartArea.right;
+            ctx.fillStyle = isLight ? "rgba(2, 132, 199, 0.06)" : "rgba(56, 189, 248, 0.045)";
+            ctx.fillRect(preStartX, top, Math.max(0, preEndX - preStartX), bottom - top);
+          }
+
+          if (splitIdx >= 0) {
+            const liveStartX = splitIdx > 0
+              ? (xAxis.getPixelForValue(splitIdx - 1) + xAxis.getPixelForValue(splitIdx)) / 2
+              : chartArea.left;
+            ctx.fillStyle = isLight ? "rgba(217, 119, 6, 0.06)" : "rgba(251, 191, 36, 0.045)";
+            ctx.fillRect(liveStartX, top, Math.max(0, chartArea.right - liveStartX), bottom - top);
+
+            if (splitIdx > 0) {
+              ctx.save();
+              ctx.setLineDash([5, 4]);
+              ctx.strokeStyle = isLight ? "rgba(217, 119, 6, 0.65)" : "rgba(251, 191, 36, 0.55)";
+              ctx.lineWidth = 1.2;
+              ctx.beginPath();
+              ctx.moveTo(liveStartX, top);
+              ctx.lineTo(liveStartX, bottom);
+              ctx.stroke();
+
+              ctx.setLineDash([]);
+              ctx.font = "10px sans-serif";
+              ctx.fillStyle = isLight ? "#b45309" : "#fcd34d";
+              ctx.fillText("← 赛前 | 赛中 →", Math.min(liveStartX + 6, chartArea.right - 78), top + 13);
+              ctx.restore();
+            }
+          }
+
+          ctx.restore();
+        },
       };
 
-      const [mRes, sRes] = await Promise.all([
-        fetch(`${SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=120`, { headers }),
-        fetch(`${SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.asc&limit=1000`, { headers }),
-      ]);
+      const labels = snaps.map((s, idx) => {
+        const meta = getMeta(s);
+        const t = fmtTimeShort(s.created_at);
+        const clkPart = meta.clock_label ? ` ${meta.clock_label}` : (Number(s.minute || 0) > 0 ? ` ${s.minute}'` : "");
+        const phaseTag = isPrematchSnapshot(s) ? "[赛前]" : "[赛中]";
+        const hasConcreteEvent = Array.isArray(meta.new_events) && meta.new_events.length > 0;
+        const star = (ev && ev.maxSwingIdx === idx) ? "★" : (hasConcreteEvent ? "●" : "");
+        return `${star}${phaseTag}${t}${clkPart} · ${s.stage_label || "节点"}`;
+      });
 
-      if (mRes.ok) {
-        state.matches = await mRes.json();
-      }
-      if (sRes.ok) {
-        const rows = await sRes.json();
-        const grouped = {};
-        for (const r of rows) {
-          if (!grouped[r.match_id]) grouped[r.match_id] = [];
-          grouped[r.match_id].push(r);
-        }
-        state.snapshotsByMatch = grouped;
-      }
+      const pointRadii = snaps.map((s, idx) => {
+        const meta = getMeta(s);
+        const hasConcreteEvent = Array.isArray(meta.new_events) && meta.new_events.length > 0;
+        if (ev && ev.maxSwingIdx === idx) return 6;
+        if ((ev && ev.turningIndices && ev.turningIndices.has(idx)) || hasConcreteEvent) return 4.5;
+        return 2.5;
+      });
 
-      renderMatchList();
-      renderDetailPanel();
+      const ctx2d = canvas.getContext("2d");
+      const gradHome = ctx2d.createLinearGradient(0, 0, 0, 240);
+      gradHome.addColorStop(0, "rgba(56, 189, 248, 0.16)");
+      gradHome.addColorStop(1, "rgba(56, 189, 248, 0.0)");
+
+      const gradAway = ctx2d.createLinearGradient(0, 0, 0, 240);
+      gradAway.addColorStop(0, "rgba(251, 191, 36, 0.14)");
+      gradAway.addColorStop(1, "rgba(251, 191, 36, 0.0)");
+
+      probChartInstance = new Chart(ctx2d, {
+        type: "line",
+        plugins: [phaseBackgroundPlugin],
+        data: {
+          labels,
+          datasets: [
+            {
+              label: `${m.home_team} 胜 (%)`,
+              data: snaps.map(s => Number(((s.prob_home || 0) * 100).toFixed(1))),
+              borderColor: isLight ? "#0284c7" : "#38bdf8",
+              backgroundColor: gradHome,
+              fill: true,
+              borderWidth: 2.4,
+              tension: 0.38,
+              cubicInterpolationMode: "monotone",
+              pointRadius: pointRadii,
+              pointHoverRadius: 6.5,
+            },
+            {
+              label: "平局 (%)",
+              data: snaps.map(s => Number(((s.prob_draw || 0) * 100).toFixed(1))),
+              borderColor: isLight ? "#64748b" : "#94a3b8",
+              backgroundColor: "rgba(148, 163, 184, 0.06)",
+              fill: false,
+              borderWidth: 2,
+              tension: 0.38,
+              cubicInterpolationMode: "monotone",
+              pointRadius: pointRadii,
+              pointHoverRadius: 6,
+            },
+            {
+              label: `${m.away_team} 胜 (%)`,
+              data: snaps.map(s => Number(((s.prob_away || 0) * 100).toFixed(1))),
+              borderColor: isLight ? "#d97706" : "#fbbf24",
+              backgroundColor: gradAway,
+              fill: true,
+              borderWidth: 2.4,
+              tension: 0.38,
+              cubicInterpolationMode: "monotone",
+              pointRadius: pointRadii,
+              pointHoverRadius: 6.5,
+            },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: "index", intersect: false },
+          animation: { duration: 450, easing: "easeOutQuart" },
+          plugins: {
+            legend: { labels: { color: legendColor, font: { size: 11 }, usePointStyle: true, boxWidth: 8 } },
+            tooltip: {
+              backgroundColor: "rgba(15, 23, 42, 0.96)",
+              titleColor: "#f8fafc",
+              bodyColor: "#e2e8f0",
+              borderColor: "rgba(100, 116, 139, 0.55)",
+              borderWidth: 1,
+              padding: 10,
+              callbacks: {
+                afterBody(items) {
+                  if (!items || !items.length) return [];
+                  const idx = items[0].dataIndex;
+                  const snap = snaps[idx];
+                  if (!snap) return [];
+                  const meta = getMeta(snap);
+                  const wrapLen = window.innerWidth < 640 ? 20 : 28;
+                  const wrapText = (prefix, txt) => {
+                    const chunks = String(txt).match(new RegExp(`.{1,${wrapLen}}`, "g")) || [txt];
+                    return chunks.map((seg, i) => (i === 0 ? `${prefix}${seg}` : `   ${seg}`));
+                  };
+
+                  const lines = ["──────────────────"];
+                  if (Array.isArray(meta.new_events) && meta.new_events.length > 0) {
+                    meta.new_events.forEach(evItem => {
+                      lines.push(...wrapText("", evItem.text_cn));
+                    });
+                  } else if (meta.event_desc) {
+                    lines.push(...wrapText("", meta.event_desc));
+                  }
+                  const tipSummary = meta.ai_short_summary || (meta.ai_analysis ? String(meta.ai_analysis).slice(0, 42) + "..." : "");
+                  if (tipSummary) {
+                    lines.push(...wrapText("🎙️ ", tipSummary));
+                  }
+                  return lines;
+                },
+              },
+            },
+          },
+          scales: {
+            x: {
+              ticks: { color: tickColor, maxRotation: 22, autoSkip: true, maxTicksLimit: 7, font: { size: 10 } },
+              grid: { color: gridColor },
+            },
+            y: {
+              min: 0,
+              max: 100,
+              ticks: { color: tickColor, callback: v => `${v}%`, font: { size: 11 } },
+              grid: { color: gridColor },
+            },
+          },
+        },
+      });
     }
 
-    document.getElementById("themeToggleBtn").addEventListener("click", () => {
-      applyTheme(state.theme === "dark" ? "light" : "dark");
-    });
+    function openCalcModal(matchId) {
+      const m = (allMatches || []).find(item => item.match_id === matchId);
+      const snaps = snapshotsByMatch[matchId] || [];
+      const isFin = m?.status === "FINISHED";
+      const targetSnap = isFin ? (snaps[0] || {}) : (snaps[snaps.length - 1] || {});
+      const meta = getMeta(targetSnap);
+      const modalScoreEntries = getScoreEntries(m, targetSnap).slice(0, 16);
+      const exactFinal = isFin ? `${m.home_score ?? 0}-${m.away_score ?? 0}` : "";
 
-    document.getElementById("refreshBtn").addEventListener("click", loadData);
+      const pair = (h, a, sfx = "") =>
+        (h !== undefined && h !== null && a !== undefined && a !== null) ? `${h}${sfx} - ${a}${sfx}` : "--";
 
-    document.querySelectorAll("#statusTabs .tab-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll("#statusTabs .tab-btn").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        state.filter = btn.getAttribute("data-filter") || "ALL";
-        renderMatchList();
-        renderDetailPanel();
-      });
-    });
+      document.getElementById("calcModalBody").innerHTML = `
+        <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5">
+          <div class="text-white font-semibold">${m?.home_team || ""} vs ${m?.away_team || ""}</div>
+          <div>场面数据：控球 ${pair(meta.poss_h, meta.poss_a, "%")} · 射门 ${pair(meta.shots_h, meta.shots_a)} · 射正 ${pair(meta.sot_h, meta.sot_a)} · 角球 ${pair(meta.corners_h, meta.corners_a)} · 扑救 ${pair(meta.saves_h, meta.saves_a)} · 黄牌 ${pair(meta.yellow_h, meta.yellow_a)} · 红牌 ${pair(meta.red_h, meta.red_a)}</div>
+          ${meta.ai_sub_comment ? `<div class="text-indigo-300 pt-1 border-t border-slate-800/80">🔄 换人点评：${meta.ai_sub_comment}</div>` : ""}
+        </div>
+        <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
+          <div class="text-white font-semibold">${isFin ? "赛前热门比分判断（高亮为实际终场比分）" : "当前热门比分判断（前 16）"}</div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            ${modalScoreEntries.map(([sc, prob]) => {
+              const hitExact = isFin && sc === exactFinal;
+              return `
+                <div class="px-2.5 py-1.5 rounded-lg border flex items-center justify-between ${hitExact ? "bg-emerald-950/60 border-emerald-500 text-emerald-200 font-bold" : "bg-slate-900 border-slate-800"}">
+                  <span class="font-mono">${sc}${hitExact ? " ✓" : ""}</span>
+                  <span class="${hitExact ? "text-emerald-300" : "text-sky-300"}">${fmtFinePct(prob, false)}</span>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        </div>
+      `;
+      const modal = document.getElementById("calcModal");
+      modal.classList.remove("hidden");
+      modal.classList.add("flex");
+    }
 
-    applyTheme(state.theme);
-    loadData();
+    function closeCalcModal() {
+      const modal = document.getElementById("calcModal");
+      modal.classList.add("hidden");
+      modal.classList.remove("flex");
+    }
+
+    loadAllData(false);
+    setInterval(() => loadAllData(false), 60000);
   </script>
 </body>
 </html>
