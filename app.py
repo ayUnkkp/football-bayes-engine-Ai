@@ -2143,7 +2143,10 @@ def compute_late_pressure_warning(
         )
         corner_signal = clamp(d_cor / max(1.0, elapsed * 0.20), 0.0, 1.0)
         # Require both independent families; no single corner burst can trigger it.
-        score = clamp(0.65 * shot_signal + 0.35 * corner_signal, 0.0, 1.0)
+        score = (
+            clamp(0.65 * shot_signal + 0.35 * corner_signal, 0.0, 1.0)
+            if shot_signal > 0.0 and corner_signal > 0.0 else 0.0
+        )
         signals[side] = round(score, 4)
 
     if len(signals) != 2:
