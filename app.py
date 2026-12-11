@@ -238,6 +238,7 @@ def compute_dispersion_r(
     openness_score: float = 0.50,
     uncertainty_score: float = 0.35,
     calibrated_phi: Optional[float] = None,
+    calibrated_weight: Optional[float] = None,
 ) -> float:
     self_xg = max(0.15, float(lam_self_rem))
     opp_xg = max(0.15, float(lam_opp_rem))
@@ -254,7 +255,9 @@ def compute_dispersion_r(
     # dispersion with the transparent heuristic. Sparse samples remain conservative.
     if calibrated_phi is not None:
         empirical_phi = clamp(float(calibrated_phi), 0.03, 0.95)
-        overdispersion_phi = 0.35 * heuristic_phi + 0.65 * empirical_phi
+        # Reliability grows smoothly with archived sample count and is capped.
+        empirical_weight = clamp(float(calibrated_weight or 0.0), 0.0, 0.65)
+        overdispersion_phi = (1.0 - empirical_weight) * heuristic_phi + empirical_weight * empirical_phi
     else:
         overdispersion_phi = heuristic_phi
     return round(clamp(1.0 / overdispersion_phi, 1.05, 25.0), 4)
@@ -446,9 +449,10 @@ def _build_normalized_joint_mass(
     is_live: bool = False,
     calibrated_phi_h: Optional[float] = None,
     calibrated_phi_a: Optional[float] = None,
+    calibrated_weight: Optional[float] = None,
 ) -> Tuple[float, float, float, float, List[Tuple[int, int, int, int, float]]]:
-    r_h = compute_dispersion_r(lam_h_rem, lam_a_rem, base_disp, openness_score, uncertainty_score, calibrated_phi_h)
-    r_a = compute_dispersion_r(lam_a_rem, lam_h_rem, base_disp, openness_score, uncertainty_score, calibrated_phi_a)
+    r_h = compute_dispersion_r(lam_h_rem, lam_a_rem, base_disp, openness_score, uncertainty_score, calibrated_phi_h, calibrated_weight)
+    r_a = compute_dispersion_r(lam_a_rem, lam_h_rem, base_disp, openness_score, uncertainty_score, calibrated_phi_a, calibrated_weight)
     gamma = _compute_env_coupling_gamma(
         lam_h_rem=lam_h_rem,
         lam_a_rem=lam_a_rem,
@@ -515,6 +519,7 @@ def compute_outcome_and_matrix(
     is_live: bool = False,
     calibrated_phi_h: Optional[float] = None,
     calibrated_phi_a: Optional[float] = None,
+    calibrated_weight: Optional[float] = None,
 ) -> Tuple[float, float, float, Dict[str, float], Dict[str, float]]:
     r_h, r_a, gamma, _, norm_entries = _build_normalized_joint_mass(
         lam_h_rem=lam_h_rem,
@@ -529,6 +534,7 @@ def compute_outcome_and_matrix(
         is_live=is_live,
         calibrated_phi_h=calibrated_phi_h,
         calibrated_phi_a=calibrated_phi_a,
+        calibrated_weight=calibrated_weight,
     )
 
     p_home = 0.0
@@ -3772,14 +3778,17 @@ async def execute_single_match_update(
             league_cal = calibration.get(league_slug) or {}
             if int(league_cal.get("sample_count") or 0) < 20:
                 league_cal = calibration.get("__GLOBAL__") or {}
-            phi_h = league_cal.get("phi_home") if int(league_cal.get("sample_count") or 0) >= 20 else None
-            phi_a = league_cal.get("phi_away") if int(league_cal.get("sample_count") or 0) >= 20 else None
+            calibration_n = int(league_cal.get("sample_count") or 0)
+            phi_h = league_cal.get("phi_home") if calibration_n >= 20 else None
+            phi_a = league_cal.get("phi_away") if calibration_n >= 20 else None
+            calibration_weight = min(0.65, calibration_n / (calibration_n + 40.0)) if calibration_n >= 20 else None
             ph, pd, pa, mat, tail = compute_outcome_and_matrix(
                 adj_h, adj_a, 0, 0,
                 use_dc=False, base_disp=base_disp,
                 openness_score=openness_score, uncertainty_score=uncertainty_score,
                 is_live=False,
                 calibrated_phi_h=phi_h, calibrated_phi_a=phi_a,
+                calibrated_weight=calibration_weight,
             )
             return adj_h, adj_a, adj_h, adj_a, ph, pd, pa, mat, tail
         elif norm_status == "FINISHED":
