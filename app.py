@@ -725,6 +725,7 @@ def select_realistic_score(
         "same_as_model_top": selected_h == global_top[0] and selected_a == global_top[1],
         "preferred_outcome": best_outcome,
         "preferred_outcome_probability": round(best_outcome_prob, 6),
+        "direction_is_clear": direction_is_clear,
         "direction_gap": round(direction_gap, 6),
         "direction_label": direction_label,
         "direction_confidence": confidence_label,
