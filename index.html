@@ -677,9 +677,11 @@
       const lineupSnaps = snaps.filter(s => {
         const meta = getMeta(s);
         const stage = String(s?.stage_label || "");
-        return meta.lineup_confirmed === true ||
+        const lineupFlag = meta.lineup_confirmed === true ||
+          String(meta.lineup_confirmed || "").toLowerCase() === "true" ||
           String(meta.narrative_mode || "").toUpperCase() === "LINEUP" ||
           stage.includes("首发");
+        return lineupFlag;
       });
       const initialSnap = lineupSnaps.find(s => {
         const probs = [s?.prob_home, s?.prob_draw, s?.prob_away].map(Number);
