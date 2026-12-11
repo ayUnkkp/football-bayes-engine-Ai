@@ -3851,7 +3851,13 @@ async def execute_single_match_update(
             status_changed = prev_match.get("status") != norm_status
 
             last_min = int(last_auto_snap.get("minute") or 0) if last_auto_snap else -1
-            bucket_changed = (minute_val // 15) != (last_min // 15)
+            # 按距上一次自动快照的比赛分钟计算周期更新，容忍数据源整分钟显示造成的边界误差。
+            # 例如上次快照在 15'，数据源当前报 29'（实际已接近 30'）也允许触发。
+            periodic_live_tick = (
+                last_min >= 0
+                and minute_val >= 15
+                and (minute_val - last_min) >= 14
+            )
             late_game_tick = (minute_val >= 75 and minute_val != last_min)
 
             if norm_status == "PAUSED" and (
@@ -3894,8 +3900,8 @@ async def execute_single_match_update(
             elif late_game_tick:
                 trigger_reason = f"尾声阶段战况 ({clock_label})"
                 narrative_mode = "LIVE_TICK"
-            elif bucket_changed:
-                trigger_reason = f"阶段战况观察 ({clock_label})"
+            elif periodic_live_tick:
+                trigger_reason = f"15分钟周期战况更新 ({clock_label})"
                 narrative_mode = "LIVE_TICK"
             else:
                 return None
