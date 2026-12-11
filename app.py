@@ -14,7 +14,7 @@ import httpx
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="DFIS Football Narrative Engine", version="3.2.7")
+app = FastAPI(title="DFIS Football Narrative Engine", version="3.2.8")
 
 app.add_middleware(
     CORSMiddleware,
@@ -678,7 +678,7 @@ async def fetch_team_recent_form(
     team_name: str,
     before_iso: str,
 ) -> Dict[str, Any]:
-    """直接从 ESPN scoreboard 扫描近14天（本国联赛+欧战）已完赛真实赛果，彻底规避 schedule 接口缺漏与主客比分读反"""
+    """轻量级拉取（本国联赛 + 欧冠/欧联）近5场完赛比分，规避403并通过 ESPN winner 字段锁死胜负方向"""
     empty_res: Dict[str, Any] = {
         "has_data": False,
         "last_match_str": "暂无官方近期完赛记录",
@@ -687,7 +687,13 @@ async def fetch_team_recent_form(
         "avg_ga": None,
         "win_rate": None,
     }
-    if not team_name or not league_slug or league_slug == "db_fallback":
+    if not league_slug or league_slug == "db_fallback":
+        return empty_res
+
+    resolved_id = str(team_id or "").strip()
+    if not resolved_id:
+        resolved_id = await _resolve_espn_team_id(client, league_slug, team_name)
+    if not resolved_id:
         return empty_res
 
     try:
@@ -695,104 +701,91 @@ async def fetch_team_recent_form(
     except Exception:
         cutoff_dt = datetime.now(timezone.utc)
 
-    target_id = str(team_id or "").strip()
-    target_low = team_name.strip().lower()
+    def _parse_score(sc_obj: Any) -> Optional[int]:
+        if isinstance(sc_obj, dict):
+            raw = sc_obj.get("value") if sc_obj.get("value") is not None else sc_obj.get("displayValue")
+        else:
+            raw = sc_obj
+        if raw is None or str(raw).strip() == "":
+            return None
+        try:
+            return int(float(str(raw).strip()))
+        except ValueError:
+            return None
+
     slugs_to_check = list(dict.fromkeys([league_slug, "uefa.champions", "uefa.europa"]))
-    # 扫描开赛前 1 到 16 天的赛程
-    past_days = [(cutoff_dt - timedelta(days=d)).strftime("%Y%m%d") for d in range(1, 17)]
-
-    sem = asyncio.Semaphore(6)
-
-    async def _scan_day(slg: str, d_str: str) -> List[Dict[str, Any]]:
-        async with sem:
-            try:
-                url = f"{ESPN_BASE}/{slg}/scoreboard?dates={d_str}"
-                resp = await client.get(url, timeout=5.0, headers=ESPN_HEADERS)
-                if resp.status_code == 200:
-                    out = []
-                    for ev in resp.json().get("events") or []:
-                        ev["_src_league"] = slg
-                        out.append(ev)
-                    return out
-            except Exception:
-                pass
-            return []
-
-    tasks = [_scan_day(slg, d_str) for slg in slugs_to_check for d_str in past_days]
-    results = await asyncio.gather(*tasks)
-
     seen_ids = set()
     completed: List[Tuple[datetime, str, int, int, str]] = []
 
-    for ev_list in results:
-        for ev in ev_list:
-            ev_id = str(ev.get("id") or "")
-            if not ev_id or ev_id in seen_ids:
+    for slg in slugs_to_check:
+        try:
+            url = f"{ESPN_BASE}/{slg}/teams/{resolved_id}/schedule"
+            resp = await client.get(url, timeout=6.0, headers=ESPN_HEADERS)
+            if resp.status_code != 200:
+                await asyncio.sleep(0.12)
                 continue
-            seen_ids.add(ev_id)
+            for ev in resp.json().get("events") or []:
+                ev_id = str(ev.get("id") or "")
+                if not ev_id or ev_id in seen_ids:
+                    continue
+                seen_ids.add(ev_id)
 
-            comps = ev.get("competitions") or []
-            if not comps:
-                continue
-            comp = comps[0]
-            st_state = str(((comp.get("status") or {}).get("type") or {}).get("state") or "").lower()
-            if st_state != "post":
-                continue
+                comps = ev.get("competitions") or []
+                if not comps:
+                    continue
+                comp = comps[0]
+                st_state = str(((comp.get("status") or {}).get("type") or {}).get("state") or "").lower()
+                if st_state != "post":
+                    continue
 
-            ev_date_str = str(ev.get("date") or comp.get("date") or "")
-            try:
-                ev_dt = datetime.fromisoformat(ev_date_str.replace("Z", "+00:00"))
-            except Exception:
-                continue
-            if ev_dt >= cutoff_dt:
-                continue
+                ev_date_str = str(ev.get("date") or comp.get("date") or "")
+                try:
+                    ev_dt = datetime.fromisoformat(ev_date_str.replace("Z", "+00:00"))
+                except Exception:
+                    continue
+                if ev_dt >= cutoff_dt:
+                    continue
 
-            competitors = comp.get("competitors") or []
-            if len(competitors) < 2:
-                continue
+                competitors = comp.get("competitors") or []
+                if len(competitors) < 2:
+                    continue
 
-            my_c, opp_c = None, None
-            for idx, c in enumerate(competitors):
-                t_obj = c.get("team") or {}
-                cid = str(t_obj.get("id") or "")
-                cname = str(t_obj.get("displayName") or "").lower()
-                cshort = str(t_obj.get("shortDisplayName") or "").lower()
-                matched = (target_id and cid == target_id) or (
-                    target_low and (target_low == cname or target_low == cshort or target_low in cname)
-                )
-                if matched:
-                    my_c = c
-                    opp_c = competitors[1 - idx]
-                    break
+                my_c = next((c for c in competitors if str((c.get("team") or {}).get("id") or "") == resolved_id), None)
+                opp_c = next((c for c in competitors if str((c.get("team") or {}).get("id") or "") != resolved_id), None)
+                if not my_c or not opp_c:
+                    continue
 
-            if not my_c or not opp_c:
-                continue
+                gf = _parse_score(my_c.get("score"))
+                ga = _parse_score(opp_c.get("score"))
+                if gf is None or ga is None:
+                    continue
 
-            try:
-                gf = int(float(my_c.get("score") or 0))
-                ga = int(float(opp_c.get("score") or 0))
-            except ValueError:
-                continue
+                # 用 ESPN 官方 winner 布尔值二次校验，确保本队进球/失球顺序绝对准确
+                if my_c.get("winner") is True and gf < ga:
+                    gf, ga = ga, gf
+                elif opp_c.get("winner") is True and gf > ga:
+                    gf, ga = ga, gf
 
-            opp_name = str((opp_c.get("team") or {}).get("displayName") or "对手")
-            venue_cn = "主场" if my_c.get("homeAway") == "home" else "客场"
-            date_short = ev_dt.strftime("%m-%d")
-            lg_label = "欧冠" if ev.get("_src_league") == "uefa.champions" else (
-                "欧联" if ev.get("_src_league") == "uefa.europa" else "联赛"
-            )
+                opp_name = str((opp_c.get("team") or {}).get("displayName") or "对手")
+                venue_cn = "主场" if my_c.get("homeAway") == "home" else "客场"
+                date_short = ev_dt.strftime("%m-%d")
+                lg_label = "欧冠" if slg == "uefa.champions" else ("欧联" if slg == "uefa.europa" else "联赛")
 
-            if gf > ga:
-                res_tag = "胜"
-                verdict = f"{team_name}{venue_cn}赢球（{team_name}进{gf}球，{opp_name}进{ga}球，{team_name} {gf}:{ga} 击败 {opp_name}）"
-            elif gf < ga:
-                res_tag = "负"
-                verdict = f"{team_name}{venue_cn}输球（{team_name}进{gf}球，{opp_name}进{ga}球，{team_name} {gf}:{ga} 不敌 {opp_name}）"
-            else:
-                res_tag = "平"
-                verdict = f"{team_name}{venue_cn}战平（双方各进{gf}球，{team_name} {gf}:{ga} 战平 {opp_name}）"
+                if gf > ga:
+                    res_tag = "胜"
+                    verdict = f"{team_name}{venue_cn}赢球（{team_name}进{gf}球，{opp_name}进{ga}球，{team_name} {gf}:{ga} 击败 {opp_name}）"
+                elif gf < ga:
+                    res_tag = "负"
+                    verdict = f"{team_name}{venue_cn}输球（{team_name}进{gf}球，{opp_name}进{ga}球，{team_name} {gf}:{ga} 不敌 {opp_name}）"
+                else:
+                    res_tag = "平"
+                    verdict = f"{team_name}{venue_cn}战平（双方各进{gf}球，{team_name} {gf}:{ga} 战平 {opp_name}）"
 
-            line = f"[{date_short} {lg_label}] {verdict}"
-            completed.append((ev_dt, line, gf, ga, res_tag))
+                line = f"[{date_short} {lg_label}] {verdict}"
+                completed.append((ev_dt, line, gf, ga, res_tag))
+        except Exception:
+            pass
+        await asyncio.sleep(0.12)
 
     if not completed:
         return empty_res
@@ -811,6 +804,7 @@ async def fetch_team_recent_form(
         "avg_ga": round(ga_sum / len(last_5), 2),
         "win_rate": round(pts / len(last_5), 3),
     }
+
 
 def _strip_html(raw: str) -> str:
     txt = html.unescape(raw or "")
@@ -1094,7 +1088,8 @@ async def generate_narrative_analysis_with_ai(
 
     common_ban_rule = (
         "【铁律1：绝对说人话】在 ===LONG===、===SHORT===、===SUB=== 的正文里，严禁出现任何数学或统计建模术语（绝对不准出现“泊松”、“λ”、“lambda”、“期望进球”、“预期进球值”、“Dixon-Coles”、“参数”、“乘数”、“收敛”、“方差”、“概率分布”等词），把概率升降用日常资深球迷聊球的口吻自然展开。\n"
-        "【铁律2：严禁张冠李戴】只能依据下方提供的【两队真实近期赛果】与【各自伤停新闻】分析，绝对不准编造不存在的比赛结果，也绝对不准把新闻里提到的对手主帅或转会传闻球员安到本队头上！若某条新闻与本队伤停/备战无关，直接忽略。"
+        "【铁律2：严禁张冠李戴】只能依据下方提供的【两队真实近期赛果】与【各自伤停新闻】分析，绝对不准把新闻里提到的对手主帅或转会传闻球员安到本队头上！若某条新闻与本队伤停/备战无关，直接忽略。\n"
+        "【铁律3：战绩以官方档案为准】所有历史比赛的胜负与比分必须100%以【两队真实近期战果档案】为准，严禁采信英文新闻标题里的主客场数字顺序（英文标题常把客队赢球写成 '主队 2-4 客队'，切勿看反）！若档案显示“暂无近5场记录”，严禁编造上一场对手和比分。"
     )
 
     events_timeline_str = "\n".join(f"- {e['text_cn']}" for e in all_events) if all_events else "暂无关键事件记录"
@@ -1172,7 +1167,7 @@ async def generate_narrative_analysis_with_ai(
 - {away_team}（客队）最近5场真实赛果（第一条即为上一场比赛）：
 {a_recent_lines}
 
-【两队各自最新新闻线索（已按主客队隔离）】
+【两队各自最新新闻线索（已按主客队隔离，仅作伤停参考，切勿把英文标题主客比分读反）】
 - {home_team} 相关动态：
 {h_news_str}
 - {away_team} 相关动态：
@@ -1187,7 +1182,7 @@ async def generate_narrative_analysis_with_ai(
 
 请按以下格式输出一篇 **550~800 字** 的深度赛前前瞻（每段都要写透细节，拒绝空话和脑补）：
 ===LONG===
-【近况复盘与上一场比赛剖析】必须明确点出{home_team}和{away_team}各自上一场比赛对阵谁、踢出了什么比分，结合两队近5场的胜负与得失球走势，分析双方当前的士气、体能间隔与竞技状态。
+【近况复盘与上一场比赛剖析】必须严格按照上方【两队真实近期战果档案】点出{home_team}和{away_team}各自上一场比赛对阵谁、是赢是输、踢出了什么比分，结合两队近5场的胜负与得失球走势，分析双方当前的士气、体能间隔与竞技状态。
 【伤停动态与阵容轮换线索】结合官方伤停名单与各自新闻线索，客观梳理两队目前确认伤缺、出战成疑或复出的球员，以及近期赛程密度是否会影响排兵布阵（若无明确伤停新闻则如实说明阵容齐整，切勿编造）。
 【战术对位与胜负手研判】结合两队近期攻防效率、主客场表现差异与硬实力对比，讲清楚为什么目前两队的赢面呈现这样的格局，以及比赛最可能朝着怎样的节奏发展。
 ===SHORT===
@@ -1374,7 +1369,6 @@ def estimate_base_lambdas(
     wr_h = record_win_rate(home_comp)
     wr_a = record_win_rate(away_comp)
 
-    # 优先结合近5场真实场均进失球与胜率校准初盘期望进球
     hf = home_form or {}
     af = away_form or {}
     if hf.get("has_data") and af.get("has_data"):
@@ -1658,7 +1652,6 @@ async def execute_single_match_update(
                 return {}
         return {}
 
-    # 并发拉取比赛详情 + 主客队近5场真实战绩
     summary_data, home_form, away_form = await asyncio.gather(
         get_summary_json(),
         fetch_team_recent_form(client, league_slug, home_team_id, home_team, match_date),
@@ -1910,6 +1903,8 @@ async def execute_single_match_update(
         "away_starters": box_stats["away_starters"],
         "home_bench": box_stats["home_bench"],
         "away_bench": box_stats["away_bench"],
+        "home_recent_lines": home_form.get("recent_lines", []),
+        "away_recent_lines": away_form.get("recent_lines", []),
         "home_rotation_count": home_rot["rotated_count"],
         "away_rotation_count": away_rot["rotated_count"],
         "home_prev_opponent": home_rot["prev_opponent"],
@@ -2005,6 +2000,8 @@ async def execute_single_match_update(
         "btts_yes": xg_ou_payload["btts"]["yes"],
         "home_rotation": home_rot["rotated_count"],
         "away_rotation": away_rot["rotated_count"],
+        "home_last_match": home_form.get("last_match_str"),
+        "away_last_match": away_form.get("last_match_str"),
         "short_summary": ai_short_summary,
     }
 
@@ -2068,7 +2065,7 @@ def _build_synthetic_event_from_db(db_row: Dict[str, Any], now_utc: datetime) ->
 async def health():
     return {
         "status": "ok",
-        "service": "DFIS Narrative Engine V3.2.7",
+        "service": "DFIS Narrative Engine V3.2.8",
         "ai_enabled": bool(GEMINI_API_KEY),
         "primary_model": GEMINI_PRIMARY_MODEL,
         "time": datetime.now(timezone.utc).isoformat(),
@@ -2208,10 +2205,11 @@ async def force_match_update(
 
         if db_row:
             fallback_ev = _build_synthetic_event_from_db(db_row, now_utc)
+            resolved_fallback_slug = LEAGUE_CN_TO_SLUG.get(str(db_row.get("league") or "").strip(), "db_fallback")
             result = await execute_single_match_update(
                 client=client,
                 now_utc=now_utc,
-                league_slug="db_fallback",
+                league_slug=resolved_fallback_slug,
                 league_cn=db_row.get("league") or "焦点赛事",
                 ev=fallback_ev,
                 existing_matches=existing_matches,
