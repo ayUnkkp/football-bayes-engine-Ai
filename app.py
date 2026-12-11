@@ -2163,13 +2163,31 @@ def compute_dynamic_hazard_lambdas(
         t += dt
         steps += 1
 
-    lam_h_rem = round(clamp(expected_h, 0.0, 3.80), 3)
-    lam_a_rem = round(clamp(expected_a, 0.0, 3.80), 3)
+    # Derive the displayed remaining-goal expectations from the final joint
+    # distribution itself. This keeps the λ diagnostics mathematically aligned
+    # with the exact score matrix and avoids the old arbitrary 3.80 display cap.
+    distribution_mass = sum(scoreline_dist.values())
+    if distribution_mass <= 0.0 or not math.isfinite(distribution_mass):
+        scoreline_dist = {(0, 0): 1.0}
+        distribution_mass = 1.0
+    else:
+        scoreline_dist = {
+            key: prob / distribution_mass
+            for key, prob in scoreline_dist.items()
+            if prob > 0.0 and math.isfinite(prob)
+        }
+        distribution_mass = sum(scoreline_dist.values()) or 1.0
+        scoreline_dist = {key: prob / distribution_mass for key, prob in scoreline_dist.items()}
+
+    distribution_expected_h = sum(gh * prob for (gh, _), prob in scoreline_dist.items())
+    distribution_expected_a = sum(ga * prob for (_, ga), prob in scoreline_dist.items())
+    lam_h_rem = round(max(0.0, distribution_expected_h), 4)
+    lam_a_rem = round(max(0.0, distribution_expected_a), 4)
     p_home_lead = sum(p for (gh, ga), p in scoreline_dist.items() if int(hs) + gh > int(as_) + ga)
     p_level = sum(p for (gh, ga), p in scoreline_dist.items() if int(hs) + gh == int(as_) + ga)
     p_away_lead = sum(p for (gh, ga), p in scoreline_dist.items() if int(hs) + gh < int(as_) + ga)
     scoreline_probs = {
-        f"{int(hs) + gh}-{int(as_) + ga}": round(prob, 10)
+        f"{int(hs) + gh}-{int(as_) + ga}": round(prob, 12)
         for (gh, ga), prob in scoreline_dist.items()
         if prob > 1e-12
     }
@@ -2206,6 +2224,11 @@ def compute_dynamic_hazard_lambdas(
         "score_transition_model": "minute_step_competing_hazards_joint_scoreline_v2",
         "score_transition_steps": steps,
         "scoreline_distribution": scoreline_probs,
+        "scoreline_distribution_mass": round(sum(scoreline_dist.values()), 12),
+        "scoreline_expected_goals_h": lam_h_rem,
+        "scoreline_expected_goals_a": lam_a_rem,
+        "hazard_integral_accumulator_h": round(expected_h, 6),
+        "hazard_integral_accumulator_a": round(expected_a, 6),
         "projected_score_state_probs": {
             "home_leading": round(p_home_lead, 4),
             "level": round(p_level, 4),
