@@ -3673,6 +3673,25 @@ async def execute_single_match_update(
         for s in auto_snaps
     }
 
+    # 固定周期节点单独记账，不能用“最后一条自动快照”的分钟代替。
+    # 进球/红牌/换人等事件快照不应吞掉尚未完成的15分钟节点。
+    completed_periodic_buckets = set()
+    for snap in auto_snaps:
+        snap_meta = get_snap_meta(snap)
+        saved_buckets = snap_meta.get("completed_periodic_buckets") or []
+        if isinstance(saved_buckets, list):
+            for bucket in saved_buckets:
+                try:
+                    completed_periodic_buckets.add(int(bucket))
+                except (TypeError, ValueError):
+                    continue
+        # 兼容升级前已生成的周期快照。
+        if "15分钟周期战况更新" in str(snap.get("stage_label") or ""):
+            try:
+                completed_periodic_buckets.add(max(0, int(snap.get("minute") or 0) // 15))
+            except (TypeError, ValueError):
+                pass
+
     # 统一计算距离开赛分钟数（时区安全）
     ko_dt = _parse_iso_utc(str(match_date), now_utc + timedelta(hours=24))
     mins_to_ko = (ko_dt - now_utc).total_seconds() / 60.0
@@ -3861,14 +3880,13 @@ async def execute_single_match_update(
             status_changed = prev_match.get("status") != norm_status
 
             last_min = int(last_auto_snap.get("minute") or 0) if last_auto_snap else 0
-            # 固定按比赛时间的 15 分钟节点触发：15'、30'、45'(中场单独处理)、60'、75'、90'。
-            # 不按“距离上次快照满15分钟”计算，避免快照生成延迟导致节点整体漂移。
+            # 固定节点按比赛时间分桶，并独立记录完成情况。
+            # 事件快照即使发生在15'节点附近，也不会替代周期节点快照。
             current_period_bucket = max(0, minute_val // 15)
-            last_period_bucket = max(0, last_min // 15)
             periodic_live_tick = (
                 norm_status == "IN_PLAY"
                 and minute_val >= 15
-                and current_period_bucket > last_period_bucket
+                and current_period_bucket not in completed_periodic_buckets
             )
             late_game_tick = (minute_val >= 75 and minute_val != last_min)
 
@@ -4212,7 +4230,12 @@ async def execute_single_match_update(
             away_team=away_team,
         )
 
+    # 仅在本次确实由固定15分钟节点触发时，才将该节点标记为完成。
+    # 其他滚球事件快照只继承完成记录，不会提前占用周期节点。
+    if narrative_mode == "LIVE_TICK" and trigger_reason.startswith("15分钟周期战况更新"):
+        completed_periodic_buckets.add(max(0, minute_val // 15))
     meta_payload: Dict[str, Any] = {
+        "completed_periodic_buckets": sorted(completed_periodic_buckets),
         "is_manual_force": bool(is_manual_force),
         "ai_status": ai_status,
         "clock_label": clock_label,
