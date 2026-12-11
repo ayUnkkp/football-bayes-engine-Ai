@@ -2083,6 +2083,83 @@ def update_bayesian_creation_state(
     result["bayes_creation_elapsed_min"] = round(max(0.0, float(minute) - legacy_minute), 2)
     return result
 
+def compute_late_pressure_warning(
+    minute: int,
+    hs: int,
+    as_: int,
+    stats: Dict[str, Any],
+    prev_meta: Dict[str, Any],
+    prev_minute: Optional[int],
+) -> Dict[str, Any]:
+    """Conservative late-game pressure signal from fresh cumulative-stat deltas.
+
+    It is deliberately separate from Bayesian evidence: it uses the latest
+    observed interval only, requires both shot and corner feeds, and never
+    treats missing or regressed counters as zero.
+    """
+    result = {
+        "pressure_warning_h": 0.0,
+        "pressure_warning_a": 0.0,
+        "pressure_warning_status": "inactive",
+        "pressure_warning_interval_min": None,
+        "pressure_warning_reason": "not_late_or_not_level",
+    }
+    if int(minute) < 80 or int(hs) != int(as_):
+        return result
+    if prev_minute is None:
+        result.update({"pressure_warning_status": "unavailable", "pressure_warning_reason": "no_previous_snapshot"})
+        return result
+    elapsed = float(minute) - float(prev_minute)
+    if elapsed < 1.0 or elapsed > 20.0:
+        result.update({"pressure_warning_status": "stale", "pressure_warning_reason": "snapshot_interval_out_of_range"})
+        return result
+
+    def delta(key: str) -> Optional[float]:
+        cur = stats.get(key)
+        old = prev_meta.get(key)
+        if cur is None or old is None:
+            return None
+        try:
+            cur_f, old_f = float(cur), float(old)
+        except (TypeError, ValueError):
+            return None
+        if cur_f < old_f:
+            return None
+        return cur_f - old_f
+
+    signals: Dict[str, float] = {}
+    for side in ("h", "a"):
+        d_sh = delta(f"shots_{side}")
+        d_sot = delta(f"sot_{side}")
+        d_cor = delta(f"corners_{side}")
+        if d_sh is None or d_sot is None or d_cor is None:
+            continue
+        if d_sot > d_sh + 1e-6:
+            continue
+        # Shots and shots-on-target are one correlated evidence family.
+        shot_signal = max(
+            clamp(d_sh / max(1.0, elapsed * 0.40), 0.0, 1.0),
+            clamp(d_sot / max(1.0, elapsed * 0.20), 0.0, 1.0),
+        )
+        corner_signal = clamp(d_cor / max(1.0, elapsed * 0.20), 0.0, 1.0)
+        # Require both independent families; no single corner burst can trigger it.
+        score = clamp(0.65 * shot_signal + 0.35 * corner_signal, 0.0, 1.0)
+        signals[side] = round(score, 4)
+
+    if len(signals) != 2:
+        result.update({"pressure_warning_status": "low_confidence", "pressure_warning_reason": "incomplete_or_regressed_stats"})
+        return result
+
+    result.update({
+        "pressure_warning_h": signals["h"],
+        "pressure_warning_a": signals["a"],
+        "pressure_warning_status": "observed",
+        "pressure_warning_interval_min": round(elapsed, 2),
+        "pressure_warning_reason": "fresh_level_score_interval",
+    })
+    return result
+
+
 def _hazard_rate_at_minute(
     base_lam_self: float,
     base_lam_opp: float,
@@ -2096,6 +2173,7 @@ def _hazard_rate_at_minute(
     lineup_self: Optional[LineupStrengthReport] = None,
     lineup_opp: Optional[LineupStrengthReport] = None,
     substitution_mod_self: float = 1.0,
+    pressure_warning_self: float = 0.0,
 ) -> float:
     base_rate = max(0.0005, float(base_lam_self) / 90.0)
     log_base = math.log(base_rate)
@@ -2142,11 +2220,15 @@ def _hazard_rate_at_minute(
     lineup_log = _lineup_log_rate_adjustment(lineup_self, lineup_opp)
     # AI 换人系数作为低权重残差使用，并严格限幅，避免与本地 XI 指标重复放大。
     sub_log = 0.30 * math.log(clamp(float(substitution_mod_self), 0.90, 1.10))
+    # Late-game pressure is a conservative residual, active only while the simulated score remains level.
+    pressure_log = math.log(clamp(1.0 + 0.15 * float(pressure_warning_self), 1.0, 1.15)) if (
+        u_min >= 80.0 and state_self.score_state == "EVEN"
+    ) else 0.0
 
     beta_l, beta_p, beta_s, beta_t, beta_f = 0.85, 0.80, 0.85, 0.80, 0.85
     log_h_u = (
         log_base + beta_l * l_feat + beta_p * p_feat + beta_s * s_feat
-        + beta_t * t_feat + beta_f * fatigue_u + lineup_log + sub_log
+        + beta_t * t_feat + beta_f * fatigue_u + lineup_log + sub_log + pressure_log
     )
     return math.exp(clamp(log_h_u, -8.0, -0.5))
 
@@ -2168,6 +2250,8 @@ def compute_dynamic_hazard_lambdas(
     substitution_mod_a: float = 1.0,
     bayes_attack_mod_h: float = 1.0,
     bayes_attack_mod_a: float = 1.0,
+    pressure_warning_h: float = 0.0,
+    pressure_warning_a: float = 0.0,
 ) -> Tuple[float, float, Dict[str, Any]]:
     # parse_clock_info 已把 90+N 转成绝对分钟；不再把所有补时统一钳制到 90。
     cur_m = float(clamp(minute, 0, 110))
@@ -2220,6 +2304,7 @@ def compute_dynamic_hazard_lambdas(
                 lineup_self=lineup_h,
                 lineup_opp=lineup_a,
                 substitution_mod_self=substitution_mod_h,
+                pressure_warning_self=pressure_warning_h,
             )
             rate_a = _hazard_rate_at_minute(
                 base_lam_self=base_lam_a,
@@ -2234,6 +2319,7 @@ def compute_dynamic_hazard_lambdas(
                 lineup_self=lineup_a,
                 lineup_opp=lineup_h,
                 substitution_mod_self=substitution_mod_a,
+                pressure_warning_self=pressure_warning_a,
             )
 
             total_rate = max(0.0, rate_h + rate_a)
@@ -4264,6 +4350,15 @@ async def execute_single_match_update(
     a_mod = float(prev_match.get("ai_away_mod") or 1.0)
     tot_mod = float(prev_match.get("total_goals_mod") or 1.0)
 
+    pressure_payload = compute_late_pressure_warning(
+        minute=minute_val,
+        hs=home_score,
+        as_=away_score,
+        stats=box_stats,
+        prev_meta=prev_meta,
+        prev_minute=(int(last_snap.get("minute") or 0) if last_snap else None),
+    )
+
     def calc_snapshot_probs(cur_h_mod: float, cur_a_mod: float, cur_tot_mod: float):
         adj_h = round(base_h * cur_h_mod * cur_tot_mod, 3)
         adj_a = round(base_a * cur_a_mod * cur_tot_mod, 3)
@@ -4326,6 +4421,8 @@ async def execute_single_match_update(
                 substitution_mod_a=cum_sub_a,
                 bayes_attack_mod_h=bayes_attack_mod_h,
                 bayes_attack_mod_a=bayes_attack_mod_a,
+                pressure_warning_h=pressure_payload["pressure_warning_h"],
+                pressure_warning_a=pressure_payload["pressure_warning_a"],
             )
             extra["bench_mod_h"] = round(cum_sub_h, 3)
             extra["bench_mod_a"] = round(cum_sub_a, 3)
@@ -4507,6 +4604,7 @@ async def execute_single_match_update(
     }
     meta_payload.update(pxg_payload)
     meta_payload.update(bayes_creation_payload)
+    meta_payload.update(pressure_payload)
     meta_payload.update(live_extra)
     meta_payload.update(xg_ou_payload)
 
