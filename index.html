@@ -2089,28 +2089,109 @@
         probChartInstance.resize();
       });
 
-      let dragStartX = null;
-      let dragStartMin = 0;
-      let dragStartMax = 0;
       const chartCanvas = document.getElementById("probTrendChart");
+      const activePointers = new Map();
+      let panStart = null;
+      let pinchStart = null;
+
+      // 禁用浏览器默认双指页面缩放，让双指手势交给走势图处理
+      if (chartCanvas) {
+        chartCanvas.style.touchAction = "none";
+        chartCanvas.style.userSelect = "none";
+        chartCanvas.style.webkitUserSelect = "none";
+      }
+
+      const distanceBetween = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+      const midpointBetween = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+
       chartCanvas?.addEventListener("pointerdown", (event) => {
         if (event.pointerType === "mouse" && event.button !== 0) return;
-        dragStartX = event.clientX;
-        dragStartMin = viewMin;
-        dragStartMax = viewMax;
+        activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
         chartCanvas.setPointerCapture?.(event.pointerId);
+
+        if (activePointers.size >= 2) {
+          const pair = Array.from(activePointers.values()).slice(0, 2);
+          const midpoint = midpointBetween(pair[0], pair[1]);
+          const range = Math.max(2, viewMax - viewMin);
+          const area = probChartInstance.chartArea;
+          const areaWidth = Math.max(1, area?.width || chartCanvas.clientWidth);
+          const ratio = Math.max(0, Math.min(1, (midpoint.x - (area?.left || 0)) / areaWidth));
+          pinchStart = {
+            distance: Math.max(1, distanceBetween(pair[0], pair[1])),
+            midpointX: midpoint.x,
+            min: viewMin,
+            max: viewMax,
+            centerIndex: viewMin + range * ratio,
+          };
+          panStart = null;
+        } else {
+          panStart = {
+            x: event.clientX,
+            min: viewMin,
+            max: viewMax,
+          };
+        }
       });
-      chartCanvas?.addEventListener("pointerup", () => { dragStartX = null; });
-      chartCanvas?.addEventListener("pointercancel", () => { dragStartX = null; });
+
       chartCanvas?.addEventListener("pointermove", (event) => {
-        if (dragStartX === null || viewMax - viewMin >= snaps.length - 1) return;
+        if (!activePointers.has(event.pointerId)) return;
+        activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+
+        if (activePointers.size >= 2) {
+          const pair = Array.from(activePointers.values()).slice(0, 2);
+          if (!pinchStart) return;
+          const distance = Math.max(1, distanceBetween(pair[0], pair[1]));
+          const midpoint = midpointBetween(pair[0], pair[1]);
+          const areaWidth = Math.max(1, probChartInstance.chartArea?.width || chartCanvas.clientWidth);
+          const fullRange = Math.max(2, snaps.length - 1);
+          const initialRange = Math.max(2, pinchStart.max - pinchStart.min);
+          const nextRange = Math.max(2, Math.min(fullRange, initialRange * pinchStart.distance / distance));
+          const midpointShift = (pinchStart.midpointX - midpoint.x) / areaWidth * initialRange;
+          const center = pinchStart.centerIndex + midpointShift;
+          viewMin = Math.max(0, Math.min(fullRange - nextRange, center - nextRange / 2));
+          viewMax = viewMin + nextRange;
+          applyView();
+          return;
+        }
+
+        if (!panStart || viewMax - viewMin >= snaps.length - 1) return;
         const areaWidth = Math.max(1, probChartInstance.chartArea?.width || chartCanvas.clientWidth);
-        const shift = (dragStartX - event.clientX) / areaWidth * (dragStartMax - dragStartMin);
-        const range = dragStartMax - dragStartMin;
-        viewMin = Math.max(0, Math.min(snaps.length - 1 - range, dragStartMin + shift));
+        const shift = (panStart.x - event.clientX) / areaWidth * (panStart.max - panStart.min);
+        const range = panStart.max - panStart.min;
+        viewMin = Math.max(0, Math.min(snaps.length - 1 - range, panStart.min + shift));
         viewMax = viewMin + range;
         applyView();
       });
+
+      const finishPointer = (event) => {
+        activePointers.delete(event.pointerId);
+        if (activePointers.size >= 2) {
+          const pair = Array.from(activePointers.values()).slice(0, 2);
+          const midpoint = midpointBetween(pair[0], pair[1]);
+          const area = probChartInstance.chartArea;
+          const areaWidth = Math.max(1, area?.width || chartCanvas.clientWidth);
+          const ratio = Math.max(0, Math.min(1, (midpoint.x - (area?.left || 0)) / areaWidth));
+          const range = Math.max(2, viewMax - viewMin);
+          pinchStart = {
+            distance: Math.max(1, distanceBetween(pair[0], pair[1])),
+            midpointX: midpoint.x,
+            min: viewMin,
+            max: viewMax,
+            centerIndex: viewMin + range * ratio,
+          };
+          panStart = null;
+        } else if (activePointers.size === 1) {
+          const remaining = Array.from(activePointers.values())[0];
+          panStart = { x: remaining.x, min: viewMin, max: viewMax };
+          pinchStart = null;
+        } else {
+          panStart = null;
+          pinchStart = null;
+        }
+      };
+      chartCanvas?.addEventListener("pointerup", finishPointer);
+      chartCanvas?.addEventListener("pointercancel", finishPointer);
+      chartCanvas?.addEventListener("lostpointercapture", finishPointer);
     }
 
     function openCalcModal(matchId) {
