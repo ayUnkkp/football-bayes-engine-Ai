@@ -3360,23 +3360,30 @@ def get_auto_snapshots(snaps: List[dict]) -> List[dict]:
     return [s for s in snaps if not get_snap_meta(s).get("is_manual_force")]
 
 
+def _get_prematch_snapshot(snaps: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Return the latest genuine automatic minute-zero prematch snapshot."""
+    pre_snaps = [
+        s for s in get_auto_snapshots(snaps)
+        if int(s.get("minute") or 0) == 0
+        and any(k in str(s.get("stage_label") or "") for k in ("赛前", "初盘", "首发", "6小时"))
+    ]
+    return pre_snaps[-1] if pre_snaps else None
+
+
 def _get_prematch_expected_goals(
     match_row: Dict[str, Any],
     snaps: List[Dict[str, Any]],
 ) -> Optional[Tuple[float, float]]:
-    """Return only a genuine minute-zero prematch forecast; never learn from a live lambda."""
-    auto_snaps = get_auto_snapshots(snaps)
-    pre_snaps = [
-        s for s in auto_snaps
-        if int(s.get("minute") or 0) == 0
-        and any(k in str(s.get("stage_label") or "") for k in ("赛前", "初盘", "首发", "6小时"))
-    ]
-    if not pre_snaps:
+    """Return lambdas from the exact same latest prematch snapshot used by the archive probabilities."""
+    base_snap = _get_prematch_snapshot(snaps)
+    if not base_snap:
         return None
-    base_snap = pre_snaps[-1]
     meta = get_snap_meta(base_snap)
-    lh = float(meta.get("lam_h") or 0)
-    la = float(meta.get("lam_a") or 0)
+    try:
+        lh = float(meta.get("lam_h") or 0)
+        la = float(meta.get("lam_a") or 0)
+    except (TypeError, ValueError):
+        return None
     if lh > 0.1 and la > 0.1 and math.isfinite(lh) and math.isfinite(la):
         return lh, la
     return None
@@ -3510,13 +3517,9 @@ async def persist_match_feature_archive(
             return None
     shots_h, shots_a = number("shots_h"), number("shots_a")
     sot_h, sot_a = number("sot_h"), number("sot_a")
+    # Keep prematch lambdas and 1X2 probabilities paired to one identical snapshot.
+    prematch_snap = _get_prematch_snapshot(snaps)
     prematch_expected = _get_prematch_expected_goals(match_row, snaps)
-    prematch_snap = next((
-        s for s in snaps
-        if int(s.get("minute") or 0) == 0
-        and any(k in str(s.get("stage_label") or "") for k in ("赛前", "初盘", "首发", "6小时"))
-        and not get_snap_meta(s).get("is_manual_force")
-    ), None)
     feature_data = {
         "prematch_lambda_h": prematch_expected[0] if prematch_expected else None,
         "prematch_lambda_a": prematch_expected[1] if prematch_expected else None,
