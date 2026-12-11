@@ -2133,23 +2133,24 @@
           const top = chartArea.top;
           const bottom = chartArea.bottom;
           const xAxis = scales.x;
-          const splitIdx = firstLiveIdx > 0 ? firstLiveIdx : -1;
+          const splitIdx = firstLiveIdx;
 
-          if (splitIdx !== 0) {
-            const preStartX = chartArea.left;
-            const preEndX = splitIdx > 0
-              ? (xAxis.getPixelForValue(chartXValues[splitIdx - 1]) + xAxis.getPixelForValue(chartXValues[splitIdx])) / 2
-              : chartArea.right;
+          if (splitIdx < 0) {
+            // Scheduled fixture: every available point belongs to the prematch phase.
             ctx.fillStyle = isLight ? "rgba(2, 132, 199, 0.06)" : "rgba(56, 189, 248, 0.045)";
-            ctx.fillRect(preStartX, top, Math.max(0, preEndX - preStartX), bottom - top);
-          }
-
-          if (splitIdx >= 0) {
-            const liveStartX = splitIdx > 0
+            ctx.fillRect(chartArea.left, top, chartArea.width, bottom - top);
+          } else {
+            const liveStartPixel = splitIdx > 0
               ? (xAxis.getPixelForValue(chartXValues[splitIdx - 1]) + xAxis.getPixelForValue(chartXValues[splitIdx])) / 2
               : chartArea.left;
+
+            if (splitIdx > 0) {
+              ctx.fillStyle = isLight ? "rgba(2, 132, 199, 0.06)" : "rgba(56, 189, 248, 0.045)";
+              ctx.fillRect(chartArea.left, top, Math.max(0, liveStartPixel - chartArea.left), bottom - top);
+            }
+
             ctx.fillStyle = isLight ? "rgba(217, 119, 6, 0.06)" : "rgba(251, 191, 36, 0.045)";
-            ctx.fillRect(liveStartX, top, Math.max(0, chartArea.right - liveStartX), bottom - top);
+            ctx.fillRect(liveStartPixel, top, Math.max(0, chartArea.right - liveStartPixel), bottom - top);
 
             if (splitIdx > 0) {
               ctx.save();
@@ -2157,14 +2158,14 @@
               ctx.strokeStyle = isLight ? "rgba(217, 119, 6, 0.65)" : "rgba(251, 191, 36, 0.55)";
               ctx.lineWidth = 1.2;
               ctx.beginPath();
-              ctx.moveTo(liveStartX, top);
-              ctx.lineTo(liveStartX, bottom);
+              ctx.moveTo(liveStartPixel, top);
+              ctx.lineTo(liveStartPixel, bottom);
               ctx.stroke();
 
               ctx.setLineDash([]);
               ctx.font = "10px sans-serif";
               ctx.fillStyle = isLight ? "#b45309" : "#fcd34d";
-              ctx.fillText("← 赛前 | 赛中 →", Math.min(liveStartX + 6, chartArea.right - 78), top + 13);
+              ctx.fillText("← 赛前 | 赛中 →", Math.min(liveStartPixel + 6, chartArea.right - 78), top + 13);
               ctx.restore();
             }
           }
@@ -2261,7 +2262,7 @@
             const x = point.x;
             const visibleMarkers = markers.slice(0, 3);
             const rowGap = 18;
-            const firstY = chartArea.bottom + 18;
+            const firstY = chartArea.bottom + (isMobile ? 40 : 30);
 
             visibleMarkers.forEach((marker, markerIdx) => {
               const markerY = firstY + markerIdx * rowGap;
@@ -2316,7 +2317,7 @@
       });
       const labels = snaps.map((s, idx) => {
         const meta = getMeta(s);
-        const isPre = isPrematchSnapshot(s);
+        const isPre = plotPreFlags[idx];
         const star = (ev && ev.maxSwingIdx === idx) ? "★" : "";
         if (!isPre) {
           const minStr = meta.clock_label && meta.clock_label !== "赛前"
@@ -2332,7 +2333,7 @@
         const meta = getMeta(s);
         const t = fmtTimeShort(s.created_at);
         const clkPart = meta.clock_label ? ` ${meta.clock_label}` : (Number(s.minute || 0) > 0 ? ` ${s.minute}'` : "");
-        const phaseTag = isPrematchSnapshot(s) ? "[赛前]" : "[赛中]";
+        const phaseTag = plotPreFlags[idx] ? "[赛前]" : "[赛中]";
         const hasConcreteEvent = Array.isArray(meta.new_events) && meta.new_events.length > 0;
         const star = (ev && ev.maxSwingIdx === idx) ? "★" : (hasConcreteEvent ? "●" : "");
         return `${star}${phaseTag}${t}${clkPart} · ${s.stage_label || "节点"}`;
@@ -2403,7 +2404,8 @@
           responsive: true,
           maintainAspectRatio: false,
           layout: {
-            padding: { left: 0, right: isMobile ? 4 : 8, top: 2, bottom: isMobile ? 96 : 30 },
+            // Reserve a separate lane beneath the x-axis so event markers never cover time ticks.
+            padding: { left: 0, right: isMobile ? 4 : 8, top: 2, bottom: isMobile ? 112 : 76 },
           },
           interaction: { mode: "index", intersect: false },
           animation: { duration: 450, easing: "easeOutQuart" },
@@ -2474,7 +2476,10 @@
                 minRotation: 0,
                 autoSkip: true,
                 maxTicksLimit: isMobile ? 5 : 8,
-                callback: value => value <= liveStartX ? "赛前" : `${Math.max(0, Math.round(value - liveStartX))}'`,
+                callback: (value, index) => {
+                  if (value < liveStartX) return index === 0 ? "赛前" : "";
+                  return `${Math.max(0, Math.round(value - liveStartX))}'`;
+                },
                 padding: 4,
                 font: { size: 10 },
               },
@@ -2501,20 +2506,21 @@
       const resetBtn = document.getElementById("probChartReset");
       const expandBtn = document.getElementById("probChartExpand");
 
-      const axisMin = Math.min(0, chartXValues[0] || 0);
+      const hasPrematchPoints = plotPreFlags.some(Boolean);
+      const axisMin = hasPrematchPoints ? 0 : liveStartX;
       const latestIndex = Math.max(axisMin, ...chartXValues);
       let viewMin = axisMin;
       let viewMax = latestIndex;
       if (probChartViewState && snaps.length > 1) {
         const saved = probChartViewState;
-        const range = Math.min(Math.max(2, latestIndex), Math.max(2, saved.range || (saved.max - saved.min)));
+        const range = Math.min(Math.max(2, latestIndex - axisMin), Math.max(2, saved.range || (saved.max - saved.min)));
         if (saved.followLatest) {
           // 用户原本看着最新节点时，新快照到来后保持相同缩放比例并跟随最新数据。
           viewMax = latestIndex;
-          viewMin = Math.max(0, viewMax - range);
+          viewMin = Math.max(axisMin, viewMax - range);
         } else {
           // 用户正在查看历史区间时，保留原来的缩放范围与横向位置。
-          viewMin = Math.max(0, Math.min(latestIndex - range, saved.min));
+          viewMin = Math.max(axisMin, Math.min(latestIndex - range, saved.min));
           viewMax = Math.min(latestIndex, viewMin + range);
         }
       }
@@ -2526,7 +2532,6 @@
           max: viewMax,
           range: Math.max(2, viewMax - viewMin),
           followLatest: viewMax >= latestIndex - 1.5,
-          oldLength: snaps.length,
         };
         probChartInstance.update("none");
       };
@@ -2536,19 +2541,19 @@
       probChartInstance.update("none");
       const zoomBy = (factor) => {
         const currentRange = Math.max(2, viewMax - viewMin);
-        const nextRange = Math.max(2, Math.min(latestIndex, currentRange * factor));
+        const nextRange = Math.max(2, Math.min(latestIndex - axisMin, currentRange * factor));
         const center = (viewMin + viewMax) / 2;
         viewMin = Math.max(axisMin, center - nextRange / 2);
         viewMax = Math.min(latestIndex, center + nextRange / 2);
         if (viewMin === axisMin) viewMax = Math.min(latestIndex, axisMin + nextRange);
-        if (viewMax >= latestIndex - 0.001) viewMin = Math.max(0, viewMax - nextRange);
+        if (viewMax >= latestIndex - 0.001) viewMin = Math.max(axisMin, viewMax - nextRange);
         applyView();
       };
 
       zoomInBtn?.addEventListener("click", () => zoomBy(0.7));
       zoomOutBtn?.addEventListener("click", () => zoomBy(1.4));
       resetBtn?.addEventListener("click", () => {
-        viewMin = 0;
+        viewMin = axisMin;
         viewMax = latestIndex;
         applyView();
       });
