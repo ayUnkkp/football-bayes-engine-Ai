@@ -13,6 +13,9 @@ scheduled production pipeline is running.
   markers.
 - [x] Team-by-match training facts, including scores, available xG/statistics, and
   source provenance.
+- [x] Validated one-time seed of three completed seasons of five-league final scores
+  from Football Charts (CC BY 4.0), linked to canonical matches and team facts with
+  source attribution; successful seed advances the domestic history cursors.
 - [x] Deterministic odds-independent Elo-style team update function, with separate
   long-term rating and decaying form. The function is not yet wired to database
   persistence or an exactly-once training job.
@@ -32,6 +35,9 @@ scheduled production pipeline is running.
 - Update both teams and their event receipts atomically; skip or quarantine matches
   with incomplete or conflicting facts.
 - Reconcile late score/stat corrections without silently applying a match twice.
+
+The historical seed supplies score facts only. It does not update team strength
+states or create learning events; those remain the next implementation milestone.
 
 ### 2. Add verified archive storage and controlled compaction
 

@@ -23,6 +23,7 @@ from app.data.normalization.fixtures import normalize_espn_event
 from app.data.providers.espn import ESPNClient, ESPNError
 from app.data.supabase_client import create_supabase_client
 from app.jobs.api_fallback import sync_api_fallback_competition
+from app.jobs.football_data_fallback import sync_football_data_competition
 
 logger = logging.getLogger("dfis.history")
 DETAIL_TASK = "match_summary"
@@ -59,6 +60,7 @@ async def run_history_collection(
     db = db or create_supabase_client(configured)
     ingestion = FixtureIngestionService(db, provider_name="espn")
     api_ingestion = FixtureIngestionService(db, provider_name="api_football")
+    football_data_ingestion = FixtureIngestionService(db, provider_name="football_data")
     start = date.fromisoformat(configured.history_start_date)
     start_month = start.strftime("%Y-%m")
     current_month = datetime.now(timezone.utc).strftime("%Y-%m")
@@ -76,23 +78,36 @@ async def run_history_collection(
                     logger.exception("History scoreboard failed league=%s month=%s", league_slug, month)
                     year, month_number = (int(value) for value in month.split("-"))
                     last_day = calendar.monthrange(year, month_number)[1]
-                    fallback_imported = await sync_api_fallback_competition(
+                    month_start = date(year, month_number, 1)
+                    month_end = date(year, month_number, last_day)
+                    fallback_imported = await sync_football_data_competition(
                         configured,
                         espn_slug=league_slug,
                         competition_name=competition_name,
-                        start=date(year, month_number, 1),
-                        end=date(year, month_number, last_day),
-                        ingestion=api_ingestion,
-                        db=db,
+                        start=month_start,
+                        end=month_end,
+                        ingestion=football_data_ingestion,
                     )
+                    fallback_name = "football-data.org"
+                    if fallback_imported is None:
+                        fallback_imported = await sync_api_fallback_competition(
+                            configured,
+                            espn_slug=league_slug,
+                            competition_name=competition_name,
+                            start=month_start,
+                            end=month_end,
+                            ingestion=api_ingestion,
+                            db=db,
+                        )
+                        fallback_name = "API-Football"
                     if fallback_imported is None:
                         break
                     scoreboard_count += fallback_imported
                     month = _next_month(month)
                     write_history_cursor(db, league_slug, month)
                     logger.info(
-                        "History API-Football fallback league=%s imported=%s next_month=%s",
-                        league_slug, fallback_imported, month,
+                        "History %s fallback league=%s imported=%s next_month=%s",
+                        fallback_name, league_slug, fallback_imported, month,
                     )
                     continue
                 normalized = []

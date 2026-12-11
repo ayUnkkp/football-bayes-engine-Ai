@@ -11,6 +11,7 @@ from app.core.config import Settings, get_settings
 from app.data.ingestion.fixtures import FixtureIngestionService
 from app.jobs.collect_match_history import run_history_collection
 from app.jobs.football_data_fallback import sync_football_data_competition
+from app.jobs.import_football_charts_history import run_historical_seed
 from app.data.ingestion.enrichment import (
     find_espn_match,
     get_espn_provider_match_id,
@@ -322,6 +323,10 @@ async def run_sync(mode: str = "schedule", settings: Settings | None = None) -> 
                     logger.info("Skipping API-Football field enrichment: no ESPN-backed matches exist yet")
             except ApiFootballError:
                 logger.exception("API-Football ESPN-match enrichment failed")
+        try:
+            await run_historical_seed(configured, db=db)
+        except Exception:
+            logger.exception("Football Charts historical seed failed")
         try:
             imported, details = await run_history_collection(configured, db=db)
             logger.info("Historical backfill added fixtures=%s detail_rows=%s", imported, details)
