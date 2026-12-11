@@ -1936,13 +1936,33 @@ def _state_for_score_difference(
 
     score_tags = {"领先控场降速", "末段全线压上", "偷袭领先", "落后强攻", "低位防守承压"}
     tags = [tag for tag in base_state.tags if tag not in score_tags]
+
+    # Rebuild score-dependent tactical behavior for this hypothetical score.
+    # Keep observed dominance/pressure/spd untouched: only the score response changes.
+    if score_diff_self >= 1 and base_state.d_pressure > 0.25:
+        defensive_block = "LOW_BLOCK"
+    elif base_state.dominance == "DOMINANT_SELF" or score_diff_self <= -1:
+        defensive_block = "HIGH_PRESS"
+    else:
+        defensive_block = "MID_BLOCK"
+
+    if score_diff_self >= 1 and base_state.spd > 0.55:
+        tags.append("偷袭领先")
+    if score_diff_self <= -1 and base_state.dominance == "DOMINANT_SELF":
+        tags.append("落后强攻")
     if score_diff_self >= 2 and base_state.dominance == "DOMINANT_SELF" and minute >= 55.0:
         tags.append("领先控场降速")
     if score_diff_self <= -1 and minute >= 75.0:
         tags.append("末段全线压上")
-    if score_diff_self >= 1 and base_state.defensive_block == "LOW_BLOCK":
+    if score_diff_self >= 1 and defensive_block == "LOW_BLOCK":
         tags.append("低位防守承压")
-    return replace(base_state, score_state=score_state, tags=tags)
+
+    return replace(
+        base_state,
+        score_state=score_state,
+        defensive_block=defensive_block,
+        tags=tags,
+    )
 
 
 def update_bayesian_creation_state(
@@ -3652,7 +3672,7 @@ async def fetch_existing_data(
             headers=supa_headers(),
         ),
         client.get(
-            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.asc&limit=3000",
+            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.desc&limit=3000",
             headers=supa_headers(),
         ),
         client.get(
@@ -3675,7 +3695,9 @@ async def fetch_existing_data(
 
     snaps_map: Dict[str, List[dict]] = {}
     if s_res.status_code == 200:
-        for row in s_res.json():
+        # Fetch the newest global window, then restore chronological order per match.
+        # Downstream consumers intentionally use reversed(snaps) to find the newest.
+        for row in reversed(s_res.json()):
             snaps_map.setdefault(row["match_id"], []).append(row)
 
     ratings_map: Dict[str, dict] = {}
@@ -4909,11 +4931,12 @@ async def force_match_update(
 
         if actual_db_match_id not in existing_snaps:
             snap_res = await client.get(
-                f"{SUPABASE_URL}/rest/v1/prediction_snapshots?match_id=eq.{actual_db_match_id}&order=created_at.asc&limit=500",
+                f"{SUPABASE_URL}/rest/v1/prediction_snapshots?match_id=eq.{actual_db_match_id}&order=created_at.desc&limit=500",
                 headers=supa_headers(),
             )
             if snap_res.status_code == 200:
-                existing_snaps[actual_db_match_id] = snap_res.json()
+                # Restore chronological order to match fetch_existing_data().
+                existing_snaps[actual_db_match_id] = list(reversed(snap_res.json()))
 
         ordered_leagues: List[Tuple[str, str]] = []
         if db_row and db_row.get("league"):
