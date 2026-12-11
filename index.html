@@ -1921,7 +1921,7 @@
               <div class="flex items-center justify-between gap-2 mb-2">
                 <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
                   <span class="text-slate-400">走势图 · 可缩放 / 拖动</span>
-                  <span class="inline-flex items-center gap-1 text-sky-300"><span class="font-bold">↻</span> 自动更新</span>
+                  <span class="text-slate-400">普通自动更新不单独标记</span>
                   <span class="inline-flex items-center gap-1 text-purple-300"><span class="font-bold">⚡</span> 手动强制更新</span>
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0">
@@ -2067,11 +2067,10 @@
             const meta = getMeta(snap);
             const events = Array.isArray(meta.new_events) ? meta.new_events : [];
 
-            // 在折线图时间轴上区分数据来源：自动更新与手动强制更新。
+            // 普通自动更新是常规采样点，不在事件轴重复画标记；
+            // 只突出用户主动触发的强制更新，避免每个快照都堆一个圆圈。
             if (meta.is_manual_force) {
               addMarker(sourceIdx, { icon: "⚡", color: "#c084fc" });
-            } else {
-              addMarker(sourceIdx, { icon: "↻", color: "#38bdf8" });
             }
 
             events.forEach((evItem) => {
