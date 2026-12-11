@@ -13,7 +13,7 @@ import httpx
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="DFIS Football Narrative Engine", version="3.6.0-audit-rev")
+app = FastAPI(title="DFIS Football Narrative Engine", version="3.6.2-progressive-intel")
 
 app.add_middleware(
     CORSMiddleware,
@@ -109,7 +109,6 @@ def clamp(val: float, low: float, high: float) -> float:
 
 
 def _negbin_pmf(k: int, lam: float, r: float) -> float:
-    """负二项分布（Gamma-Poisson 混合）概率质量 P(X = k)，Var(X) = lam + lam^2 / r"""
     lam = max(0.0005, float(lam))
     r = clamp(float(r), 0.60, 30.0)
     k = max(0, int(k))
@@ -143,10 +142,6 @@ def compute_dispersion_r(
     openness_score: float = 0.50,
     uncertainty_score: float = 0.35,
 ) -> float:
-    """
-    针对单方剩余进攻速率计算负二项离散度 r（r 越小尾部越肥）：
-    结合本方预期节奏、比赛开放度与参数/赛况不确定性，避免强队高均值被错误放大成极端肥尾。
-    """
     self_xg = max(0.15, float(lam_self_rem))
     opp_xg = max(0.15, float(lam_opp_rem))
     open_c = clamp(openness_score, 0.0, 1.0)
@@ -173,7 +168,6 @@ def estimate_match_openness_and_uncertainty(
     home_rot: Optional[Dict[str, Any]] = None,
     away_rot: Optional[Dict[str, Any]] = None,
 ) -> Tuple[float, float]:
-    """独立估计（比赛开放程度 openness, 不确定性 uncertainty），均归一化到 [0, 1]"""
     prof = get_comp_profile(league_slug, league_cn)
     hf = home_form or {}
     af = away_form or {}
@@ -221,7 +215,6 @@ def _compute_env_coupling_gamma(
     openness_score: float = 0.50,
     is_live: bool = False,
 ) -> float:
-    """共享比赛环境因子的相关性强度 gamma（0.05 ~ 0.60）"""
     tot_expected = float(lam_h_rem) + float(lam_a_rem) + float(cur_h) + float(cur_a)
     gamma = (
         0.08
@@ -259,10 +252,6 @@ def _build_normalized_joint_mass(
     uncertainty_score: float = 0.35,
     is_live: bool = False,
 ) -> Tuple[float, float, float, float, List[Tuple[int, int, int, int, float]]]:
-    """
-    统一生成归一化后的联合比分分布（dh, da, fh, fa, norm_prob），
-    保证胜平负、8+ 互斥尾部、大小球与 BTTS 均来自同一份概率质量。
-    """
     r_h = compute_dispersion_r(lam_h_rem, lam_a_rem, base_disp, openness_score, uncertainty_score)
     r_a = compute_dispersion_r(lam_a_rem, lam_h_rem, base_disp, openness_score, uncertainty_score)
     gamma = _compute_env_coupling_gamma(
@@ -316,14 +305,6 @@ def compute_outcome_and_matrix(
     uncertainty_score: float = 0.35,
     is_live: bool = False,
 ) -> Tuple[float, float, float, Dict[str, float], Dict[str, float]]:
-    """
-    计算胜平负、8x8 矩阵与严格互斥的尾部概率分组：
-    - matrix_0_7：双侧最终进球均在 0..7
-    - home_only_8plus：主队 >= 8 且客队 0..7
-    - away_only_8plus：客队 >= 8 且主队 0..7
-    - joint_8plus：双侧最终进球均 >= 8
-    四者合计严格为 1.0。
-    """
     r_h, r_a, gamma, _, norm_entries = _build_normalized_joint_mass(
         lam_h_rem=lam_h_rem,
         lam_a_rem=lam_a_rem,
@@ -632,18 +613,26 @@ def extract_concrete_events(
         if ev.get("scoringPlay") or "goal" in type_text or "penalty - scored" in type_text:
             scorer = names[0] if len(names) >= 1 else "未知球员"
             assister = names[1] if len(names) >= 2 else ""
+            is_penalty = ("penalty" in type_text or "penalty" in low_raw) and ("own goal" not in type_text and "own goal" not in low_raw)
+            is_own_goal = ("own goal" in type_text or "own goal" in low_raw)
 
-            if "own goal" in type_text or "own goal" in low_raw:
+            if is_own_goal:
                 detail = f"⚽ {clock} [{side}] {scorer} 乌龙球"
-            elif "penalty" in type_text or "penalty" in low_raw:
+            elif is_penalty:
                 detail = f"⚽ {clock} [{side}] {scorer} 点球破门"
             else:
                 assist_str = f"（助攻：{assister}）" if assister else ""
                 detail = f"⚽ {clock} [{side}] {scorer} 进球{assist_str}"
 
             parsed.append({
-                "uid": ev_id, "type": "goal", "side_key": side_key,
-                "clock": clock, "side": side, "text_cn": detail,
+                "uid": ev_id,
+                "type": "goal",
+                "is_penalty": is_penalty,
+                "is_own_goal": is_own_goal,
+                "side_key": side_key,
+                "clock": clock,
+                "side": side,
+                "text_cn": detail,
             })
 
         elif ev.get("redCard") or "red card" in type_text or "red card" in low_raw:
@@ -703,6 +692,88 @@ def extract_concrete_events(
             })
 
     return parsed
+
+
+def compute_incremental_proxy_xg(
+    minute: int,
+    stats: Dict[str, Any],
+    new_events: List[Dict[str, Any]],
+    prev_meta: Dict[str, Any],
+) -> Dict[str, Any]:
+    prev_pxg_h = float(prev_meta.get("proxy_xg_h") or 0.0)
+    prev_pxg_a = float(prev_meta.get("proxy_xg_a") or 0.0)
+
+    def _delta_stat(key: str) -> float:
+        cur_val = stats.get(key)
+        prev_val = prev_meta.get(key)
+        if cur_val is None:
+            return 0.0
+        if prev_val is None:
+            return max(0.0, float(cur_val))
+        return max(0.0, float(cur_val) - float(prev_val))
+
+    d_shots_h = _delta_stat("shots_h")
+    d_shots_a = _delta_stat("shots_a")
+    d_sot_h = min(d_shots_h if d_shots_h > 0 else _delta_stat("sot_h"), _delta_stat("sot_h"))
+    d_sot_a = min(d_shots_a if d_shots_a > 0 else _delta_stat("sot_a"), _delta_stat("sot_a"))
+    d_nonsot_h = max(0.0, d_shots_h - d_sot_h)
+    d_nonsot_a = max(0.0, d_shots_a - d_sot_a)
+    d_cor_h = _delta_stat("corners_h")
+    d_cor_a = _delta_stat("corners_a")
+
+    pen_goals_h = 0
+    pen_goals_a = 0
+    non_pen_goals_h = 0
+    non_pen_goals_a = 0
+    for ev in new_events:
+        if ev.get("type") != "goal" or ev.get("is_own_goal"):
+            continue
+        side_k = ev.get("side_key")
+        if ev.get("is_penalty"):
+            if side_k == "HOME":
+                pen_goals_h += 1
+            elif side_k == "AWAY":
+                pen_goals_a += 1
+        else:
+            if side_k == "HOME":
+                non_pen_goals_h += 1
+            elif side_k == "AWAY":
+                non_pen_goals_a += 1
+
+    eff_sot_h = max(0.0, d_sot_h - pen_goals_h)
+    eff_sot_a = max(0.0, d_sot_a - pen_goals_a)
+
+    late_factor = clamp(1.0 - max(0.0, (float(minute) - 75.0) / 150.0), 0.90, 1.0)
+
+    d_pxg_h = (
+        pen_goals_h * 0.76
+        + eff_sot_h * 0.092
+        + d_nonsot_h * 0.024
+        + d_cor_h * 0.028
+        + max(0.0, non_pen_goals_h - eff_sot_h) * 0.06
+    ) * late_factor
+
+    d_pxg_a = (
+        pen_goals_a * 0.76
+        + eff_sot_a * 0.092
+        + d_nonsot_a * 0.024
+        + d_cor_a * 0.028
+        + max(0.0, non_pen_goals_a - eff_sot_a) * 0.06
+    ) * late_factor
+
+    d_pxg_h = round(clamp(d_pxg_h, 0.0, 2.2), 3)
+    d_pxg_a = round(clamp(d_pxg_a, 0.0, 2.2), 3)
+
+    proxy_xg_h = round(clamp(prev_pxg_h + d_pxg_h, 0.0, 8.0), 3)
+    proxy_xg_a = round(clamp(prev_pxg_a + d_pxg_a, 0.0, 8.0), 3)
+
+    return {
+        "d_proxy_xg_h": d_pxg_h,
+        "d_proxy_xg_a": d_pxg_a,
+        "proxy_xg_h": proxy_xg_h,
+        "proxy_xg_a": proxy_xg_a,
+        "proxy_xg_total": round(proxy_xg_h + proxy_xg_a, 3),
+    }
 
 
 def extract_all_boxscore_stats(summary_data: Dict[str, Any], home_team_id: str) -> Dict[str, Any]:
@@ -937,12 +1008,6 @@ def compute_context_weighted_form_stats(
     ratings_map: Optional[Dict[str, Dict[str, Any]]] = None,
     half_life_days: float = 35.0,
 ) -> Dict[str, Any]:
-    """
-    去冗余多维同场景战绩加权：
-    1. 单一半衰期指数时间衰减（2^(-days_ago / H)），移除冗余的顺序乘数；
-    2. 进失球分开调整对手强弱影响（GF 结合对手防守弱度，GA 结合对手进攻强度），
-       仅在跨赛事且面对弱队时适度下调有效进球，避免双重惩罚。
-    """
     if not completed_matches:
         return {
             "has_data": False,
@@ -1021,7 +1086,6 @@ async def fetch_team_recent_form(
     existing_matches: Optional[Dict[str, dict]] = None,
     existing_snaps: Optional[Dict[str, List[dict]]] = None,
 ) -> Dict[str, Any]:
-    """拉取本国联赛及欧战近5场完赛记录，并结合多维上下文加权"""
     empty_res: Dict[str, Any] = {
         "has_data": False,
         "last_match_str": "暂无官方近期完赛记录",
@@ -1173,13 +1237,19 @@ async def fetch_free_prematch_news(
     home_team: str,
     away_team: str,
     league_slug: str = "",
+    window_token: str = "3d",
 ) -> Tuple[str, str]:
+    """
+    支持按时间窗口抓新闻：
+    - 首次完整预测用 when:3d
+    - 赛前6小时增量更新用 when:1d 并优先保留近6~8小时内发布的新闻
+    """
     async def get_team_rss(t_name: str) -> List[str]:
         out: List[str] = []
         try:
             query = (
-                f'"{t_name}" (injury OR injured OR "ruled out" OR doubtful OR squad OR lineup OR "press conference") '
-                f'-transfer -rumor -signing -bid when:3d'
+                f'"{t_name}" (injury OR injured OR "ruled out" OR doubtful OR squad OR lineup OR "press conference" OR training) '
+                f'-transfer -rumor -signing -bid when:{window_token}'
             )
             rss_url = f"https://news.google.com/rss/search?q={urllib.parse.quote(query)}&hl=en-US&gl=US&ceid=US:en"
             resp = await client.get(
@@ -1189,9 +1259,9 @@ async def fetch_free_prematch_news(
             )
             if resp.status_code == 200 and resp.text:
                 root = ET.fromstring(resp.text)
-                for item in root.findall(".//item")[:5]:
+                for item in root.findall(".//item")[:6]:
                     title = (item.findtext("title") or "").strip()
-                    pub_date = (item.findtext("pubDate") or "").strip()[:16]
+                    pub_date = (item.findtext("pubDate") or "").strip()[:22]
                     desc = _strip_html(item.findtext("description") or "")
                     if title:
                         snippet = f" | 摘要：{desc[:120]}" if desc and desc.lower() not in title.lower() else ""
@@ -1229,11 +1299,11 @@ async def fetch_free_prematch_news(
         get_espn_news_by_team(),
     )
 
-    h_merged = list(dict.fromkeys(h_espn + h_rss))[:6]
-    a_merged = list(dict.fromkeys(a_espn + a_rss))[:6]
+    h_merged = list(dict.fromkeys(h_rss + h_espn))[:6]
+    a_merged = list(dict.fromkeys(a_rss + a_espn))[:6]
 
-    h_txt = "\n".join(h_merged) if h_merged else f"暂无 {home_team} 额外外部新闻"
-    a_txt = "\n".join(a_merged) if a_merged else f"暂无 {away_team} 额外外部新闻"
+    h_txt = "\n".join(h_merged) if h_merged else f"近时段暂无 {home_team} 新增外部突发消息"
+    a_txt = "\n".join(a_merged) if a_merged else f"近时段暂无 {away_team} 新增外部突发消息"
     return h_txt, a_txt
 
 
@@ -1338,6 +1408,39 @@ async def _call_gemini_once(
     return None, last_err
 
 
+def _extract_prior_stage_digest(match_snaps: List[dict]) -> str:
+    """
+    提取之前已生成的各阶段核心结论摘要，让后续更新（6小时情报/首发/中场/终场）
+    像连续跟踪比赛的跟队记者一样衔接上下文，而不是每次失忆从头复读。
+    """
+    if not match_snaps:
+        return "暂无历史阶段判断记录"
+
+    digests: List[str] = []
+    seen_modes = set()
+    for s in match_snaps:
+        meta = (s.get("top_scores") or {}).get("_dfis_meta") or {}
+        if meta.get("is_manual_force") and len(match_snaps) > 2:
+            continue
+        m_tag = str(meta.get("narrative_mode") or s.get("stage_label") or "")
+        short_s = str(meta.get("ai_short_summary") or "").strip()
+        long_s = str(meta.get("ai_analysis") or "").strip()
+        ph = float(s.get("prob_home") or 0) * 100
+        pd = float(s.get("prob_draw") or 0) * 100
+        pa = float(s.get("prob_away") or 0) * 100
+
+        if m_tag in ("PREMATCH_INITIAL", "PREMATCH_INTEL", "PREMATCH_6H", "LINEUP", "HALFTIME"):
+            if m_tag in seen_modes and m_tag != "LINEUP":
+                continue
+            seen_modes.add(m_tag)
+            snippet = re.sub(r"\s+", " ", long_s)[:180]
+            digests.append(
+                f"- [{s.get('stage_label')}]（主{ph:.1f}%/平{pd:.1f}%/客{pa:.1f}%）：{short_s} | 要点：{snippet}..."
+            )
+
+    return "\n".join(digests[-4:]) if digests else "暂无历史阶段判断记录"
+
+
 async def generate_narrative_analysis_with_ai(
     client: httpx.AsyncClient,
     mode: str,
@@ -1353,6 +1456,7 @@ async def generate_narrative_analysis_with_ai(
     all_events: List[Dict[str, Any]],
     new_events: List[Dict[str, Any]],
     prev_snap: Optional[Dict[str, Any]],
+    all_match_snaps: List[Dict[str, Any]],
     curr_probs: Tuple[float, float, float],
     home_rot: Optional[Dict[str, Any]] = None,
     away_rot: Optional[Dict[str, Any]] = None,
@@ -1363,6 +1467,7 @@ async def generate_narrative_analysis_with_ai(
     p_h, p_d, p_a = curr_probs
     new_subs = [e for e in new_events if e["type"] == "sub"]
     cur_h_mod, cur_a_mod, cur_tot_mod = cur_mods
+    prior_digest = _extract_prior_stage_digest(all_match_snaps)
 
     if prev_snap:
         prev_h = float(prev_snap.get("prob_home") or 0)
@@ -1370,8 +1475,8 @@ async def generate_narrative_analysis_with_ai(
         prev_a = float(prev_snap.get("prob_away") or 0)
         dh, dd, da = (p_h - prev_h) * 100, (p_d - prev_d) * 100, (p_a - prev_a) * 100
         prob_context = (
-            f"此前判断：{home_team}赢面 {prev_h*100:.1f}%，打平 {prev_d*100:.1f}%，{away_team}赢面 {prev_a*100:.1f}%\n"
-            f"当前底盘参考：{home_team}赢面 {p_h*100:.1f}%（变化 {dh:+.1f}%），打平 {p_d*100:.1f}%（变化 {dd:+.1f}%），{away_team}赢面 {p_a*100:.1f}%（变化 {da:+.1f}%）"
+            f"上一阶段判断：{home_team}赢面 {prev_h*100:.1f}%，打平 {prev_d*100:.1f}%，{away_team}赢面 {prev_a*100:.1f}%\n"
+            f"本阶段最新格局：{home_team}赢面 {p_h*100:.1f}%（变化 {dh:+.1f}%），打平 {p_d*100:.1f}%（变化 {dd:+.1f}%），{away_team}赢面 {p_a*100:.1f}%（变化 {da:+.1f}%）"
         )
     else:
         dh = dd = da = 0.0
@@ -1401,16 +1506,21 @@ async def generate_narrative_analysis_with_ai(
                 rot_note += f"{away_team}相比上轮大幅轮换 {a_rot_n} 人，客场战力有所保留；"
 
             txt = (
-                f"【双方首发与轮换深度前瞻】本场{league_cn}交锋（{home_team} vs {away_team}）：\n"
-                f"主队首发：{hs_str}；客队首发：{as_str}。{rot_note}{inj_note}\n"
-                f"结合目前纸面配置与主客场因素，{home_team}赢面 {p_h*100:.1f}%，平局可能 {p_d*100:.1f}%，{away_team}赢面 {p_a*100:.1f}%。"
+                f"【首发名单与排兵解读】{home_team}首发：{hs_str}；{away_team}首发：{as_str}。\n"
+                f"{rot_note}{inj_note}基于实际出炉的首发配置，{home_team}赢面 {p_h*100:.1f}%，平局 {p_d*100:.1f}%，{away_team}赢面 {p_a*100:.1f}%。"
             )
-            return txt, f"首发前瞻：{home_team} {p_h*100:.1f}% vs {away_team} {p_a*100:.1f}%", sub_note, fallback_mods, f"FALLBACK:{reason_tag}"
+            return txt, f"首发拆解：{home_team} {p_h*100:.1f}% vs {away_team} {p_a*100:.1f}%", sub_note, fallback_mods, f"FALLBACK:{reason_tag}"
+
+        if mode == "PREMATCH_6H":
+            txt = (
+                f"【赛前6小时最新动态】距离开赛不足 6 小时，重点核查临场伤停与大名单变化：{inj_note}\n"
+                f"结合近6小时情报对初盘进行微调后，目前{home_team}赢面 {p_h*100:.1f}%（{dh:+.1f}%），平局 {p_d*100:.1f}%，{away_team}赢面 {p_a*100:.1f}%（{da:+.1f}%）。"
+            )
+            return txt, f"6小时情报更新：主 {p_h*100:.1f}% ({dh:+.1f}%)", sub_note, {}, f"FALLBACK:{reason_tag}"
 
         if mode == "HALFTIME":
             txt = (
-                f"【上半场战况综述】半场哨响，{home_team} {home_score}-{away_score} {away_team}。"
-                f"前 45 分钟双方控球率 {poss_h}% 比 {poss_a}%，射正 {sot_h} 比 {sot_a}。\n\n"
+                f"【上半场复盘】半场比分 {home_team} {home_score}-{away_score} {away_team}，控球 {poss_h}%-{poss_a}%，射正 {sot_h}-{sot_a}。\n\n"
                 f"【下半场走势预测】易边再战后，目前{home_team}赢面 {p_h*100:.1f}%，打平可能 {p_d*100:.1f}%，{away_team}赢面 {p_a*100:.1f}%。"
             )
             return txt, f"半场 {home_score}-{away_score}：主 {p_h*100:.1f}% / 平 {p_d*100:.1f}%", sub_note, {}, f"FALLBACK:{reason_tag}"
@@ -1418,17 +1528,17 @@ async def generate_narrative_analysis_with_ai(
         if mode == "FULLTIME":
             ev_list = "；".join(e["text_cn"] for e in all_events) if all_events else "双方鏖战 90 分钟"
             txt = (
-                f"【赛后复盘】终场哨响，{home_team}与{away_team}战成 {home_score}-{away_score}。\n\n"
-                f"关键节点：{ev_list}。全场控球 {poss_h}%-{poss_a}%，射正 {sot_h}-{sot_a}。"
+                f"【赛后战术复盘】终场比分 {home_team} {home_score}-{away_score} {away_team}。全场控球 {poss_h}%-{poss_a}%，射正 {sot_h}-{sot_a}。\n\n"
+                f"【关键节点】{ev_list}。"
             )
-            return txt, f"终场定格 {home_score}-{away_score}", sub_note, {}, f"FALLBACK:{reason_tag}"
+            return txt, f"终场复盘 {home_score}-{away_score}", sub_note, {}, f"FALLBACK:{reason_tag}"
 
-        if mode == "PREMATCH_INTEL":
+        if mode in ("PREMATCH_INITIAL", "PREMATCH_INTEL"):
             txt = (
-                f"【近期战绩与赛前动态】{home_team}上一场：{h_last}；{away_team}上一场：{a_last}。{inj_note}"
-                f"结合两队近期攻防表现与主客场对比，目前判断{home_team}赢面 {p_h*100:.1f}%，平局 {p_d*100:.1f}%，{away_team}赢面 {p_a*100:.1f}%。"
+                f"【首次赛前全景前瞻】{home_team}上一场：{h_last}；{away_team}上一场：{a_last}。{inj_note}"
+                f"综合两队近期攻防走势与主客场底盘，目前判断{home_team}赢面 {p_h*100:.1f}%，平局 {p_d*100:.1f}%，{away_team}赢面 {p_a*100:.1f}%。"
             )
-            return txt, f"赛前校准：主 {p_h*100:.1f}% / 客 {p_a*100:.1f}%", sub_note, {}, f"FALLBACK:{reason_tag}"
+            return txt, f"初盘前瞻：主 {p_h*100:.1f}% / 客 {p_a*100:.1f}%", sub_note, {}, f"FALLBACK:{reason_tag}"
 
         ev_desc = "；".join(e["text_cn"] for e in new_events) if new_events else f"比赛来到 {clock_label}"
         txt = (
@@ -1441,9 +1551,9 @@ async def generate_narrative_analysis_with_ai(
         return build_fallback("NO_GEMINI_KEY")
 
     common_ban_rule = (
-        "【铁律1：绝对说人话】在 ===LONG===、===SHORT===、===SUB=== 的正文里，严禁出现任何数学或统计建模术语（绝对不准出现“泊松”、“负二项”、“λ”、“lambda”、“期望进球”、“预期进球值”、“Dixon-Coles”、“参数”、“乘数”、“收敛”、“方差”、“概率分布”等词），把概率升降用日常资深球迷聊球的口吻自然展开。\n"
-        "【铁律2：严禁张冠李戴】只能依据下方提供的【两队真实近期赛果】与【各自伤停新闻】分析，绝对不准把新闻里提到的对手主帅或转会传闻球员安到本队头上！若某条新闻与本队伤停/备战无关，直接忽略。\n"
-        "【铁律3：战绩以官方档案为准】所有历史比赛的胜负与比分必须100%以【两队真实近期战果档案】为准，严禁采信英文新闻标题里的主客场数字顺序（英文标题常把客队赢球写成 '主队 2-4 客队'，切勿看反）！若档案显示“暂无近5场记录”，严禁编造上一场对手和比分。"
+        "【铁律1：绝对说人话】在 ===LONG===、===SHORT===、===SUB=== 的正文里，严禁出现任何数学或统计建模术语（绝对不准出现“泊松”、“负二项”、“λ”、“lambda”、“期望进球”、“预期进球值”、“proxy_xg”、“Dixon-Coles”、“参数”、“乘数”、“收敛”、“方差”、“概率分布”等词），把概率升降用日常资深球迷聊球的口吻自然展开。\n"
+        "【铁律2：严禁张冠李戴】只能依据下方提供的数据与线索分析，绝对不准把新闻里提到的对手主帅或转会传闻球员安到本队头上！若某条新闻与本队无关，直接忽略。\n"
+        "【铁律3：战绩以官方档案为准】所有历史比赛的胜负与比分必须100%以官方记录为准，严禁采信英文新闻标题里的主客场数字顺序。"
     )
 
     mod_calibration_rule = (
@@ -1474,136 +1584,183 @@ async def generate_narrative_analysis_with_ai(
     h_recent_lines = "\n".join(f"  * {x}" for x in ((home_form or {}).get("recent_lines") or [])) or "  * 暂无近5场记录"
     a_recent_lines = "\n".join(f"  * {x}" for x in ((away_form or {}).get("recent_lines") or [])) or "  * 暂无近5场记录"
 
-    if mode == "LINEUP":
-        h_start = "、".join(box_stats.get("home_starters") or []) or "未获取"
-        a_start = "、".join(box_stats.get("away_starters") or []) or "未获取"
-        h_bench = "、".join(box_stats.get("home_bench") or []) or "未获取"
-        a_bench = "、".join(box_stats.get("away_bench") or []) or "未获取"
-        inj_str = "；".join(box_stats.get("espn_injuries") or []) or "无官方补充伤停"
-
-        prompt = f"""你是一位资深足球战术解说员。现在 {league_cn} 焦点战 {home_team}（主） vs {away_team}（客） 的首发与替补名单配置需要深度战术拆解，同时你需要根据【赛事性质（联赛/欧战/杯赛）、跨场轮换幅度、伤停缺阵与板凳深度】为两队给出战力修正系数！
-{common_ban_rule}
-{mod_calibration_rule}
-
-【双方近期战绩、名单与轮换对比】
-- {home_team} 近5场真实赛果：
-{h_recent_lines}
-- {away_team} 近5场真实赛果：
-{a_recent_lines}
-- {home_team} 本场首发11人：{h_start}
-- {home_team} 替补席：{h_bench}
-- {home_team} 跨场轮换对比：{h_rot_summary}
-- {away_team} 本场首发11人：{a_start}
-- {away_team} 替补席：{a_bench}
-- {away_team} 跨场轮换对比：{a_rot_summary}
-- 已知伤停补充：{inj_str}
-- 当前战力系数：主队={cur_h_mod}，客队={cur_a_mod}，总进球倾向={cur_tot_mod}
-- {prob_context}
-
-请严格按以下格式输出（写一篇 **600~850 字** 的深度首发战术前瞻）：
-===LONG===
-【近期状态与主队排兵意图】先交代{home_team}上一场及近期战绩表现，再分析本套首发排出了什么阵型打法、相比上一场的轮换幅度以及前场进攻组合与隐患。
-【客队近况与对位博弈】交代{away_team}近期走势，分析客队首发配置与轮换意图，双方在中场绞杀、边路推进与定位球攻防上会如何互相限制。
-【板凳奇兵与下半场后手】点名双方替补席上真正能改变战局的球员，60分钟后谁的体能储备和换人空间更有优势，以及这套阵容对比如何决定本场胜算格局。
-===SHORT===
-写一句30字以内的看点摘要
-===SUB===
-===MOD===
-{{"home_mod": 1.0, "away_mod": 1.0, "total_goals_mod": 1.0}}
-"""
-
-    elif mode == "PREMATCH_INTEL":
+    if mode in ("PREMATCH_INITIAL", "PREMATCH_INTEL"):
+        # 第一次预测：完整建档
         inj_str = "；".join(box_stats.get("espn_injuries") or []) or "暂无"
         h_news_str, a_news_str = await fetch_free_prematch_news(
             client=client,
             home_team=home_team,
             away_team=away_team,
             league_slug=box_stats.get("league_slug", ""),
+            window_token="3d",
         )
-        prompt = f"""你是一位严谨、消息灵通的足球跟队记者与战术评论员。请严格依据下方【两队真实近期赛果】与【各自伤停新闻线索】，深度解读即将开打的 {league_cn} 比赛：{home_team}（主） vs {away_team}（客）（开赛时间：{match_date_str}），并给出量化战力修正！
+        prompt = f"""你是一位资深足球跟队记者与战术评论员。这是 {league_cn} 比赛 {home_team}（主） vs {away_team}（客）（开赛时间：{match_date_str}）的【首次完整赛前前瞻】。
+你需要建立完整的初盘基本面档案，并给出量化战力修正！
 {common_ban_rule}
 {mod_calibration_rule}
 
-【两队真实近期战果档案】
+【两队近期5场真实战果档案】
 - {home_team}（主队）最近5场真实赛果：
 {h_recent_lines}
 - {away_team}（客队）最近5场真实赛果：
 {a_recent_lines}
 
-【两队各自最新新闻线索】
-- {home_team} 相关动态：
+【近3日新闻与伤停线索】
+- {home_team} 动态：
 {h_news_str}
-- {away_team} 相关动态：
+- {away_team} 动态：
 {a_news_str}
-
-【其他背景】
 - 官方伤病记录：{inj_str}
 - {home_team} 上一场首发参考：{h_rot_summary}
 - {away_team} 上一场首发参考：{a_rot_summary}
-- 当前战力系数：主队={cur_h_mod}，客队={cur_a_mod}，总进球倾向={cur_tot_mod}
 - {prob_context}
 
-请按以下格式输出一篇 **550~800 字** 的深度赛前前瞻：
+请按以下格式输出一篇 **650~850 字** 的【首次完整赛前前瞻】：
 ===LONG===
-【近况复盘与上一场比赛剖析】结合两队近5场的胜负与得失球走势，分析双方当前的士气、体能间隔与竞技状态。
-【伤停动态与阵容轮换线索】结合官方伤停名单与各自新闻线索，客观梳理确认伤缺、出战成疑或复出的球员及赛程影响。
-【战术对位与胜负手研判】结合两队近期攻防效率、主客场表现差异与阵容配置，分析胜算格局与比赛节奏。
+【近况与基本面盘点】完整梳理两队近5场的胜负走向、进失球效率、主客场表现与体能间隔。
+【伤停隐患与阵容预测】结合官方伤停与近期新闻，分析两队人员齐整度与潜在轮换风险。
+【战术对位与初盘胜负手】剖析两队打法克制关系，给出初盘阶段的胜算倾向与比赛节奏预判。
 ===SHORT===
-写一句30字以内的具体赛前情报摘要
+写一句28字以内的初盘核心看点
 ===SUB===
 ===MOD===
 {{"home_mod": 1.0, "away_mod": 1.0, "total_goals_mod": 1.0}}
 """
 
+    elif mode == "PREMATCH_6H":
+        # 赛前6小时增量更新：只写6小时内新变化，严禁从头复读近5场战绩
+        inj_str = "；".join(box_stats.get("espn_injuries") or []) or "暂无新增官方伤停"
+        h_news_str, a_news_str = await fetch_free_prematch_news(
+            client=client,
+            home_team=home_team,
+            away_team=away_team,
+            league_slug=box_stats.get("league_slug", ""),
+            window_token="1d",
+        )
+        prompt = f"""你是一位跟进 {league_cn} 焦点战 {home_team}（主） vs {away_team}（客）（开赛时间：{match_date_str}）的现场记者。
+距离开赛已不足 6 小时！我们在初盘已经完整分析过两队近5场战绩和基本面了，**这次严禁重复罗列近5场历史比分和基础套话，只聚焦赛前6小时内的最新增量情报与盘面微调**！
+{common_ban_rule}
+{mod_calibration_rule}
+
+【此前初盘判断摘要（不要重复照抄）】
+{prior_digest}
+
+【赛前6小时最新情报与伤停核查】
+- 官方最新伤停名单：{inj_str}
+- {home_team} 临近赛前新消息：
+{h_news_str}
+- {away_team} 临近赛前新消息：
+{a_news_str}
+- 当前战力系数：主队={cur_h_mod}，客队={cur_a_mod}，总进球倾向={cur_tot_mod}
+- {prob_context}
+
+请严格按以下格式输出一篇 **380~520 字** 的【赛前6小时增量情报简报】：
+===LONG===
+【近6小时突发情报与伤停确认】直接点明临近赛前有哪些球员确认无缘大名单、带伤出战或火线复出，以及赛前发布会/训练透露的最新信号（若无突发大新闻，客观说明双方备战平稳、按原计划推进）。
+【临场战力与胜算微调】对比初盘判断，说明这波赛前6小时消息对哪一方的排兵布阵影响最大，以及胜算倾向是否发生偏移。
+===SHORT===
+写一句28字以内的6小时增量情报摘要
+===SUB===
+===MOD===
+{{"home_mod": {cur_h_mod}, "away_mod": {cur_a_mod}, "total_goals_mod": {cur_tot_mod}}}
+"""
+
+    elif mode == "LINEUP":
+        # 首发公布更新：100%紧扣刚出炉的首发11人和替补，不扯无关废话
+        h_start = "、".join(box_stats.get("home_starters") or []) or "未获取"
+        a_start = "、".join(box_stats.get("away_starters") or []) or "未获取"
+        h_bench = "、".join(box_stats.get("home_bench") or []) or "未获取"
+        a_bench = "、".join(box_stats.get("away_bench") or []) or "未获取"
+        inj_str = "；".join(box_stats.get("espn_injuries") or []) or "无"
+
+        prompt = f"""你是正在演播室拿到双方正式首发名单的战术分析师！{league_cn} {home_team}（主） vs {away_team}（客） 的【官方首发11人与替补名单】刚刚正式公布！
+**重要指令**：不要像什么都不知道一样去扯无关背景或复读近5场战绩！整篇文章必须 100% 围绕**眼前这份刚出炉的首发名单、轮换变化、核心是否在阵以及替补席后手**展开硬核拆解！
+{common_ban_rule}
+{mod_calibration_rule}
+
+【此前赛前判断脉络（供衔接参考）】
+{prior_digest}
+
+【刚刚公布的官方正式名单（核心分析依据）】
+- {home_team} 正式首发11人：{h_start}
+- {home_team} 跨场轮换对比：{h_rot_summary}
+- {home_team} 替补席名单：{h_bench}
+- {away_team} 正式首发11人：{a_start}
+- {away_team} 跨场轮换对比：{a_rot_summary}
+- {away_team} 替补席名单：{a_bench}
+- 伤停对照：{inj_str}
+- 此前战力系数：主队={cur_h_mod}，客队={cur_a_mod}，总进球倾向={cur_tot_mod}
+- {prob_context}
+
+请严格按以下格式输出一篇 **550~750 字** 的【官方首发战术拆解】：
+===LONG===
+【主队首发解剖：阵型意图与轮换力度】直接点名{home_team}这套首发排出了什么阵型、谁轮休了、谁顶上了关键位置（如锋线三叉戟/双后腰/边翼卫组合），这次排兵是全力强攻还是有所保留。
+【客队首发解剖与关键对位】直接点名{away_team}首发配置与轮换幅度的用意，结合两份首发名单的直接对位（比如谁的边路爆点对上对方的替补边卫、中场硬度对比），指出胜负手在哪。
+【替补后手与胜算重估】点名双方替补席上坐着哪些能改变局势的后手王牌，以及名单揭晓后两队胜算发生了怎样的实质性修正。
+===SHORT===
+写一句28字以内的首发核心看点
+===SUB===
+===MOD===
+{{"home_mod": {cur_h_mod}, "away_mod": {cur_a_mod}, "total_goals_mod": {cur_tot_mod}}}
+"""
+
     elif mode == "HALFTIME":
         h_bench = "、".join(box_stats.get("home_bench") or []) or "未知"
         a_bench = "、".join(box_stats.get("away_bench") or []) or "未知"
-        prompt = f"""你是一位顶级足球评论员。现在 {league_cn} 比赛 {home_team}（主） vs {away_team}（客） 需要撰写【中场深度大文章】，当前比分 {home_score}-{away_score}！
+        prompt = f"""你是一位顶级足球评论员。现在 {league_cn} 比赛 {home_team}（主） vs {away_team}（客） 进入【中场休息】，当前比分 {home_score}-{away_score}！
+请紧扣上半场实际打出来的场面与首发兑现情况，撰写【中场复盘与下半场预测】。
 {common_ban_rule}
 
-【半场全貌】
-- 当前比分：{home_team} {home_score} - {away_score} {away_team}
-- 关键事件：
+【赛前与首发预期脉络】
+{prior_digest}
+
+【上半场实况全貌】
+- 半场比分：{home_team} {home_score} - {away_score} {away_team}
+- 上半场关键事件：
 {events_timeline_str}
-- 场面技术统计：{stats_str}
+- 上半场技术统计：{stats_str}
 - {home_team} 替补席可用后手：{h_bench}
 - {away_team} 替补席可用后手：{a_bench}
 - {prob_context}
 
-请写一篇 **750~1100 字** 的【中场深度大文章】，严格按以下格式输出：
+请写一篇 **650~900 字** 的【中场深度分析】，严格按以下格式输出：
 ===LONG===
-【上半场深度综述：谁掌握了真正的节奏？】
-结合控球、射正、关键事件与攻防转换效率，详细复盘前 45 分钟的比赛进程。
+【上半场战局复盘：比分与场面是否匹配？】
+结合控球、射正、关键事件与首发部署的实际效果，拆解前 45 分钟谁真正掌控了主动权、领先/落后方各自做对了什么或暴露了什么漏洞。
 
-【下半场前瞻与主帅变招预测】
-深度分析双方中场可能的战术调整方向、替补席后手人选与下半场胜负走向。
+【下半场前瞻与变招推演】
+结合双方替补席具体可用球员，预测两队主帅在更衣室会做出什么针对性调整（如换上谁加强冲击或稳固防守），以及下半场45分钟的进球节奏与最终胜负走向。
 ===SHORT===
-写一句30字以内的半场总结与下半场看点
+写一句28字以内的半场复盘与下半场看点
 ===SUB===
 """
 
     elif mode == "FULLTIME":
-        prompt = f"""你是一位资深足球专栏作家。现在为 {league_cn} 焦点战：{home_team} {home_score} - {away_score} {away_team} 撰写【赛后深度复盘大文章】！
+        prompt = f"""你是一位资深足球战术专栏作家。现在 {league_cn} 焦点战 {home_team} {home_score} - {away_score} {away_team} 已经【全场比赛结束】！
+请结合赛前预期、首发部署与全场90分钟实际进程，按【战术成功点、战术失败点、后续展望】三个维度撰写深度赛后复盘。
 {common_ban_rule}
 
-【全场赛况档案】
-- 比分：{home_team} {home_score} - {away_score} {away_team}
-- 全场完整事件时间线：
+【赛前与中场脉络回顾】
+{prior_digest}
+
+【全场完整档案】
+- 终场比分：{home_team} {home_score} - {away_score} {away_team}
+- 全场事件时间线：
 {events_timeline_str}
 - 全场技术统计：{stats_str}
 
-请写一篇 **800~1150 字** 的【赛后深度复盘大文章】，严格按以下格式输出：
+请写一篇 **750~1000 字** 的【赛后战术复盘】，严格按以下格式输出：
 ===LONG===
-【全场战局脉络与胜负手】
-全景回顾比赛转折点、关键节点与最终分出胜负（或握手言和）的核心原因。
+【战术成功点：胜方/拿分方赢在哪里？】
+结合进球方式、关键球员发挥、阵型克制与临场换人调整，复盘表现更好或成功拿分的一方究竟做对了哪几步关键决策（若双方战平，则分别点出各自见效的战术亮点）。
 
-【战术博弈与关键人物点评】
-结合全场攻防表现、技术统计与主帅临场换人调度，点评关键球员的表现与得失。
+【战术失败点：败方/失分方输在哪里？】
+直指失利或未能全取三分的一方在排兵布阵、防守盯人、中场失控或换人时机上的具体败笔与隐患。
 
-【赛果复盘与后续启示】
-总结这场赛果对两队积分形势、士气与后续赛程的深远影响。
+【后续赛程展望】
+总结这场赛果对两队接下来的积分排名走势、核心球员状态/伤停隐患以及下一轮比赛心态的深远影响。
 ===SHORT===
-写一句30字以内的终场战报标题摘要
+写一句28字以内的终场战术复盘标题
 ===SUB===
 """
 
@@ -1618,11 +1775,11 @@ async def generate_narrative_analysis_with_ai(
 - 胜算变化：
 {prob_context}
 
-请用自然、有临场感的资深解说口吻写一段 **220~350 字** 的即时战况深度解读，严格按以下格式输出：
+请用自然、有临场感的资深解说口吻写一段 **200~320 字** 的即时战况解读，严格按以下格式输出：
 ===LONG===
-分两小段展开：第一段还原刚刚场上发生的关键变化与攻防细节；第二段结合全场统计说明为什么两队的赢面和场上气势会这样升降，以及接下来十几分钟的看点。
+分两小段展开：第一段还原刚刚场上发生的关键变化与攻防细节；第二段结合当前比分、时间与场上压制力说明为什么两队的赢面和场上气势会这样升降。
 ===SHORT===
-写一句28字以内的口语化即时波动原因
+写一句26字以内的口语化即时波动原因
 ===SUB===
 {"若新增事件里有换人或伤退，用90~140字大白话对比上下场两名球员的技术特点和这次换人的战术意图；若无换人则留空" if new_subs else ""}
 """
@@ -1719,9 +1876,9 @@ def _get_prematch_expected_goals(
     pre_snaps = [
         s for s in auto_snaps
         if int(s.get("minute") or 0) == 0
-        and any(k in str(s.get("stage_label") or "") for k in ("赛前", "首发"))
+        and any(k in str(s.get("stage_label") or "") for k in ("赛前", "初盘", "首发", "6小时"))
     ]
-    base_snap = pre_snaps[0] if pre_snaps else (auto_snaps[0] if auto_snaps else None)
+    base_snap = pre_snaps[-1] if pre_snaps else (auto_snaps[0] if auto_snaps else None)
     if base_snap:
         meta = get_snap_meta(base_snap)
         lh = float(meta.get("lam_h") or 0)
@@ -1740,7 +1897,6 @@ def _has_red_card_in_snaps(snaps: List[Dict[str, Any]]) -> bool:
 
 
 def _continuous_learning_rate(n_samples: int, lr_max: float = 0.11, lr_min: float = 0.035, half_scale: float = 8.0) -> float:
-    """平滑衰减学习率，避免第 5 / 第 15 场出现硬阶跃"""
     n = max(0, int(n_samples))
     return lr_min + (lr_max - lr_min) / (1.0 + n / max(1.0, half_scale))
 
@@ -1756,11 +1912,6 @@ def compute_updated_ratings_pair(
     ratings_map: Dict[str, Dict[str, Any]],
     has_red_card: bool = False,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    """
-    赛后在线学习：
-    1. 使用连续衰减学习率与标准化残差 z = (Actual - Expected) / sqrt(Var)，避免极端比分与档位跳变；
-    2. 按主客队各自样本量独立更新，并将攻防拆分为两项温和调整，降低随机噪声误判为实力跃迁。
-    """
     prof = get_comp_profile("", league_cn)
     comp_learn_weight = float(prof.get("learn_w") or 1.0)
     red_card_weight = 0.50 if has_red_card else 1.00
@@ -1797,7 +1948,6 @@ def compute_updated_ratings_pair(
     z_h = clamp((float(actual_h) - safe_exp_h) / math.sqrt(var_h), -2.5, 2.5)
     z_a = clamp((float(actual_a) - safe_exp_a) / math.sqrt(var_a), -2.5, 2.5)
 
-    # 攻击方承担 0.55 权重，防守方承担 0.45 权重，总和为 1.0 避免双重放大
     new_h_atk = clamp(float(h_rec["attack_strength"]) * (1.0 + 0.55 * lr_h * z_h), 0.55, 1.85)
     new_a_def = clamp(float(a_rec["defense_weakness"]) * (1.0 + 0.45 * lr_a * z_h), 0.55, 1.85)
 
@@ -1815,7 +1965,7 @@ def compute_updated_ratings_pair(
     a_rec.update({
         "league": league_cn if prof["kind"] == "LEAGUE" else (a_rec.get("league") or league_cn),
         "attack_strength": round(new_a_atk, 4),
-        "defense_weakness": round(new_h_def if False else new_a_def, 4),
+        "defense_weakness": round(new_a_def, 4),
         "matches_learned": a_n + 1,
         "updated_at": now_iso,
     })
@@ -1895,11 +2045,6 @@ def estimate_base_lambdas(
     league_slug: str = "",
     league_cn: str = "",
 ) -> Tuple[float, float]:
-    """
-    赛前基准速率估计：
-    1. 以赛事主客场基准为锚点，移除队名 MD5 随机扰动与胜率差双重放大；
-    2. 近期进失球与历史学习攻防强度按样本量平滑融合，杯赛适度向均值回归。
-    """
     prof = get_comp_profile(league_slug, league_cn)
     avg_h = float(prof["avg_h"])
     avg_a = float(prof["avg_a"])
@@ -1923,7 +2068,6 @@ def estimate_base_lambdas(
             h_ga = 0.85 * h_ga + 0.15 * league_mean_gf
             a_ga = 0.85 * a_ga + 0.15 * league_mean_gf
 
-        # 相对联赛基准的攻防比（围绕 1.0）
         h_atk_rel = clamp(h_gf / max(0.5, avg_h), 0.65, 1.50)
         a_def_rel = clamp(a_ga / max(0.5, avg_a), 0.65, 1.50)
         a_atk_rel = clamp(a_gf / max(0.5, avg_a), 0.65, 1.50)
@@ -1965,9 +2109,6 @@ def _compute_dynamic_control_factors(
     cum_sub_mod_h: float,
     cum_sub_mod_a: float,
 ) -> Tuple[float, float]:
-    """
-    动态控场与追击系数 M_control = f(t, delta_G, Possession, Shots, Substitutions)
-    """
     ctrl_h = 1.0
     ctrl_a = 1.0
 
@@ -2036,21 +2177,26 @@ def compute_full_live_bayesian_lambdas(
     stats: Dict[str, Any],
     cum_sub_mod_h: float,
     cum_sub_mod_a: float,
+    proxy_xg_h: float = 0.0,
+    proxy_xg_a: float = 0.0,
 ) -> Tuple[float, float, Dict[str, Any]]:
-    """
-    滚球剩余期望进球更新：
-    1. 剩余时间比例纳入常规时间与补时/尾声平滑过渡；
-    2. 累计射门/角球/越位与控球按已踢时间归一化，避免开局小样本或补时末段过度放大；
-    3. 修正门将扑救方向偏差：高扑救数代表承受较大射门压力，不再直接作为防守强弱分母除数。
-    """
     eff_min = max(0, min(95, int(minute)))
     if eff_min <= 90:
         rem_frac = max(0.03, (90.0 - eff_min) / 90.0)
     else:
         rem_frac = max(0.01, (95.0 - eff_min) / 90.0)
 
-    # 已踢时间缩放因子：早期缩放更保守，中后段逐步趋近 1.0
+    played_frac = clamp(min(90, eff_min) / 90.0, 0.05, 1.0)
     time_scale = clamp(eff_min / 45.0, 0.25, 1.15)
+
+    pxg_weight = clamp(eff_min / 20.0, 0.15, 1.0)
+    expected_pxg_h = max(0.08, float(base_lam_h) * played_frac)
+    expected_pxg_a = max(0.08, float(base_lam_a) * played_frac)
+    pxg_ratio_diff = ((float(proxy_xg_h) - expected_pxg_h) / expected_pxg_h) - (
+        (float(proxy_xg_a) - expected_pxg_a) / expected_pxg_a
+    )
+    pxg_mod_h = clamp(1.0 + 0.10 * pxg_weight * pxg_ratio_diff, 0.88, 1.16)
+    pxg_mod_a = clamp(1.0 - 0.10 * pxg_weight * pxg_ratio_diff, 0.88, 1.16)
 
     sot_h = float(stats.get("sot_h") or 0)
     sot_a = float(stats.get("sot_a") or 0)
@@ -2060,8 +2206,8 @@ def compute_full_live_bayesian_lambdas(
     sot_diff_rate = (sot_h - sot_a) * time_scale
     non_sot_diff_rate = ((shots_h - sot_h) - (shots_a - sot_a)) * time_scale
 
-    sot_mod_h = clamp(1.0 + 0.020 * sot_diff_rate + 0.004 * non_sot_diff_rate, 0.82, 1.24)
-    sot_mod_a = clamp(1.0 - 0.020 * sot_diff_rate - 0.004 * non_sot_diff_rate, 0.82, 1.24)
+    sot_mod_h = clamp(1.0 + 0.016 * sot_diff_rate + 0.003 * non_sot_diff_rate, 0.84, 1.22)
+    sot_mod_a = clamp(1.0 - 0.016 * sot_diff_rate - 0.003 * non_sot_diff_rate, 0.84, 1.22)
 
     poss_h = float(stats.get("poss_h") if stats.get("poss_h") is not None else 50.0)
     poss_a = float(stats.get("poss_a") if stats.get("poss_a") is not None else 50.0)
@@ -2072,11 +2218,10 @@ def compute_full_live_bayesian_lambdas(
     off_h = float(stats.get("offsides_h") or 0)
     off_a = float(stats.get("offsides_a") or 0)
 
-    set_piece_rate = ((cor_h - cor_a) * 0.010 + (off_h - off_a) * 0.005) * time_scale
-    atk_mod_h = clamp(1.0 + 0.12 * poss_diff + set_piece_rate, 0.86, 1.20)
-    atk_mod_a = clamp(1.0 - 0.12 * poss_diff - set_piece_rate, 0.86, 1.20)
+    set_piece_rate = ((cor_h - cor_a) * 0.008 + (off_h - off_a) * 0.004) * time_scale
+    atk_mod_h = clamp(1.0 + 0.11 * poss_diff + set_piece_rate, 0.86, 1.19)
+    atk_mod_a = clamp(1.0 - 0.11 * poss_diff - set_piece_rate, 0.86, 1.19)
 
-    # 扑救数反映对手射门压力（轻度温和修正），不再直接除掉对方预期进球
     sv_h = float(stats.get("saves_h") or 0)
     sv_a = float(stats.get("saves_a") or 0)
     pressure_mod_h = clamp(1.0 + 0.004 * (sv_a - sv_h) * time_scale, 0.94, 1.06)
@@ -2091,7 +2236,6 @@ def compute_full_live_bayesian_lambdas(
 
     red_h = int(stats.get("red_h") or 0)
     red_a = int(stats.get("red_a") or 0)
-    # 比赛越早出现红牌，剩余时间内人数差对体能与攻防的累积影响越大
     red_time_factor = clamp(0.65 + 0.45 * rem_frac, 0.65, 1.10)
     red_mod_h = clamp(((0.76 ** red_h) ** red_time_factor) * ((1.16 ** red_a) ** red_time_factor), 0.45, 1.45)
     red_mod_a = clamp(((0.76 ** red_a) ** red_time_factor) * ((1.16 ** red_h) ** red_time_factor), 0.45, 1.45)
@@ -2109,16 +2253,18 @@ def compute_full_live_bayesian_lambdas(
     dyn_mod_a = red_mod_a * ctrl_mod_a
 
     lam_h_rem = round(
-        max(0.01, base_lam_h * rem_frac * sot_mod_h * atk_mod_h * disc_gain_h * cum_sub_mod_h * dyn_mod_h * pressure_mod_h),
+        max(0.01, base_lam_h * rem_frac * pxg_mod_h * sot_mod_h * atk_mod_h * disc_gain_h * cum_sub_mod_h * dyn_mod_h * pressure_mod_h),
         3,
     )
     lam_a_rem = round(
-        max(0.01, base_lam_a * rem_frac * sot_mod_a * atk_mod_a * disc_gain_a * cum_sub_mod_a * dyn_mod_a * pressure_mod_a),
+        max(0.01, base_lam_a * rem_frac * pxg_mod_a * sot_mod_a * atk_mod_a * disc_gain_a * cum_sub_mod_a * dyn_mod_a * pressure_mod_a),
         3,
     )
 
     meta_extra = {
         "rem_frac": round(rem_frac, 4),
+        "pxg_mod_h": round(pxg_mod_h, 3),
+        "pxg_mod_a": round(pxg_mod_a, 3),
         "dyn_mod_h": round(dyn_mod_h, 3),
         "dyn_mod_a": round(dyn_mod_a, 3),
         "ctrl_mod_h": ctrl_mod_h,
@@ -2260,42 +2406,49 @@ async def execute_single_match_update(
     trigger_reason = ""
     narrative_mode = "LIVE_TICK"
 
+    # 记录历史上已自动完成过哪些赛前阶段，防止重复刷同一阶段
+    completed_auto_modes = {
+        str(get_snap_meta(s).get("narrative_mode") or "")
+        for s in auto_snaps
+    }
+
     if is_manual_force:
         need_summary = True
     else:
         if norm_status == "SCHEDULED":
+            try:
+                ko_dt = datetime.fromisoformat(str(match_date).replace("Z", "+00:00"))
+                mins_to_ko = (ko_dt - now_utc).total_seconds() / 60.0
+            except Exception:
+                mins_to_ko = 999.0
+
             if not last_auto_snap:
+                # 1. 首次录入 -> 触发完整的赛前初盘前瞻
                 need_summary = True
-                trigger_reason = "赛前初盘前瞻"
-                narrative_mode = "PREMATCH_INTEL"
-            else:
-                last_ts_str = last_auto_snap.get("created_at")
-                try:
-                    last_dt = datetime.fromisoformat(str(last_ts_str).replace("Z", "+00:00"))
-                    hours_elapsed = (now_utc - last_dt).total_seconds() / 3600.0
-                except Exception:
-                    hours_elapsed = 99.0
-
-                try:
-                    ko_dt = datetime.fromisoformat(str(match_date).replace("Z", "+00:00"))
-                    mins_to_ko = (ko_dt - now_utc).total_seconds() / 60.0
-                except Exception:
-                    mins_to_ko = 999.0
-
-                if (0 <= mins_to_ko <= 95 and not last_auto_meta.get("lineup_confirmed")) or hours_elapsed >= 6.0:
-                    need_summary = True
-                    trigger_reason = "赛前情报/首发核查"
-                    narrative_mode = "PREMATCH_INTEL"
+                trigger_reason = "赛前初盘完整前瞻"
+                narrative_mode = "PREMATCH_INITIAL"
+            elif mins_to_ko <= 95 and not last_auto_meta.get("lineup_confirmed"):
+                # 2. 临近开赛（<=95分钟）且尚未拿到首发 -> 拉取 summary 核查首发是否已出
+                need_summary = True
+                trigger_reason = "官方首发与替补深度拆解"
+                narrative_mode = "LINEUP"
+            elif (
+                95 < mins_to_ko <= 360
+                and "PREMATCH_6H" not in completed_auto_modes
+                and "LINEUP" not in completed_auto_modes
+            ):
+                # 3. 赛前6小时窗口内且尚未做过6小时增量更新 -> 仅触发一次6小时增量情报校准
+                need_summary = True
+                trigger_reason = "赛前6小时最新情报校准"
+                narrative_mode = "PREMATCH_6H"
 
         elif norm_status in ("IN_PLAY", "PAUSED"):
             need_summary = True
 
         elif norm_status == "FINISHED":
-            if prev_match.get("status") != "FINISHED" or not any(
-                "完赛" in str(s.get("stage_label") or "") for s in auto_snaps
-            ):
+            if prev_match.get("status") != "FINISHED" or "FULLTIME" not in completed_auto_modes:
                 need_summary = True
-                trigger_reason = "完赛终盘大文章复盘"
+                trigger_reason = "赛后战术复盘与展望"
                 narrative_mode = "FULLTIME"
 
     if not need_summary:
@@ -2362,10 +2515,16 @@ async def execute_single_match_update(
     current_seen_uids = [e["uid"] for e in all_events]
 
     minute_val, clock_label = parse_clock_info(status_obj, norm_status)
+    pxg_payload = compute_incremental_proxy_xg(
+        minute=minute_val,
+        stats=box_stats,
+        new_events=new_events,
+        prev_meta=prev_meta,
+    )
 
     if is_manual_force:
         clean_mode = (override_mode or "AUTO").strip().upper()
-        if clean_mode in ("PREMATCH_INTEL", "LINEUP", "HALFTIME", "FULLTIME", "LIVE_TICK"):
+        if clean_mode in ("PREMATCH_INITIAL", "PREMATCH_6H", "PREMATCH_INTEL", "LINEUP", "HALFTIME", "FULLTIME", "LIVE_TICK"):
             narrative_mode = clean_mode
         else:
             if norm_status == "FINISHED":
@@ -2375,32 +2534,30 @@ async def execute_single_match_update(
             elif norm_status == "IN_PLAY":
                 narrative_mode = "LIVE_TICK"
             else:
-                narrative_mode = "LINEUP" if box_stats["lineup_confirmed"] else "PREMATCH_INTEL"
+                if box_stats["lineup_confirmed"]:
+                    narrative_mode = "LINEUP"
+                elif last_auto_snap:
+                    narrative_mode = "PREMATCH_6H"
+                else:
+                    narrative_mode = "PREMATCH_INITIAL"
 
         mode_titles = {
+            "PREMATCH_INITIAL": "强制刷新·赛前初盘完整前瞻",
+            "PREMATCH_6H": "强制刷新·赛前6小时增量情报",
             "PREMATCH_INTEL": "强制刷新·赛前情报与伤停校准",
-            "LINEUP": "强制刷新·首发与替补深度解析",
-            "HALFTIME": "强制刷新·中场综述与下半场预测",
-            "FULLTIME": "强制刷新·赛后大文章复盘",
+            "LINEUP": "强制刷新·官方首发与替补拆解",
+            "HALFTIME": "强制刷新·中场复盘与下半场预测",
+            "FULLTIME": "强制刷新·赛后战术复盘与展望",
             "LIVE_TICK": f"强制刷新·即时战况解读 ({clock_label})",
         }
         trigger_reason = mode_titles.get(narrative_mode, "强制刷新战况分析")
     else:
         if norm_status == "SCHEDULED":
-            if box_stats["lineup_confirmed"] and not last_auto_meta.get("lineup_confirmed"):
-                trigger_reason = "官方首发与替补深度解析"
-                narrative_mode = "LINEUP"
-            elif trigger_reason == "赛前情报/首发核查":
-                last_ts_str = last_auto_snap.get("created_at") if last_auto_snap else None
-                if last_ts_str:
-                    try:
-                        last_dt = datetime.fromisoformat(str(last_ts_str).replace("Z", "+00:00"))
-                        if (now_utc - last_dt).total_seconds() < 6 * 3600:
-                            return None
-                    except Exception:
-                        pass
-                trigger_reason = "赛前6小时伤停与发布会动态"
-                narrative_mode = "PREMATCH_INTEL"
+            if narrative_mode == "LINEUP":
+                # 临近开赛核查时，只有官方首发真正公布才入库，避免每轮空转刷垃圾快照
+                if not box_stats["lineup_confirmed"]:
+                    return None
+                trigger_reason = "官方首发与替补深度拆解"
 
         elif norm_status in ("IN_PLAY", "PAUSED"):
             prev_score_pair = (int(prev_match.get("home_score") or 0), int(prev_match.get("away_score") or 0))
@@ -2413,9 +2570,9 @@ async def execute_single_match_update(
             late_game_tick = (minute_val >= 75 and minute_val != last_min)
 
             if norm_status == "PAUSED" and (
-                status_changed or not any("中场" in str(s.get("stage_label") or "") for s in auto_snaps)
+                status_changed or "HALFTIME" not in completed_auto_modes
             ):
-                trigger_reason = "中场综述与下半场预测"
+                trigger_reason = "中场复盘与下半场预测"
                 narrative_mode = "HALFTIME"
             elif new_events:
                 types_present = {e["type"] for e in new_events}
@@ -2540,6 +2697,8 @@ async def execute_single_match_update(
                 stats=box_stats,
                 cum_sub_mod_h=cum_sub_h,
                 cum_sub_mod_a=cum_sub_a,
+                proxy_xg_h=pxg_payload["proxy_xg_h"],
+                proxy_xg_a=pxg_payload["proxy_xg_a"],
             )
             ph, pd, pa, mat, tail = compute_outcome_and_matrix(
                 lh_rem, la_rem, home_score, away_score,
@@ -2568,6 +2727,7 @@ async def execute_single_match_update(
         all_events=all_events,
         new_events=new_events,
         prev_snap=last_snap,
+        all_match_snaps=match_snaps,
         curr_probs=(p_h, p_d, p_a),
         home_rot=home_rot,
         away_rot=away_rot,
@@ -2577,7 +2737,7 @@ async def execute_single_match_update(
     )
 
     mods_updated = False
-    if ai_mods and narrative_mode in ("PREMATCH_INTEL", "LINEUP"):
+    if ai_mods and narrative_mode in ("PREMATCH_INITIAL", "PREMATCH_6H", "PREMATCH_INTEL", "LINEUP"):
         if "home_mod" in ai_mods:
             h_mod = ai_mods["home_mod"]
             mods_updated = True
@@ -2606,7 +2766,12 @@ async def execute_single_match_update(
     )
 
     if norm_status == "SCHEDULED":
-        event_desc = "官方首发与替补阵容已公布" if narrative_mode == "LINEUP" else "赛前伤停与近期战绩校准"
+        if narrative_mode == "LINEUP":
+            event_desc = "官方首发与替补名单正式公布"
+        elif narrative_mode == "PREMATCH_6H":
+            event_desc = "赛前6小时伤停与最新情报校准"
+        else:
+            event_desc = "赛前初盘基本面与伤停建档"
     elif norm_status == "FINISHED":
         event_desc = f"全场比赛结束，终场比分 {home_score} - {away_score}"
     else:
@@ -2675,6 +2840,7 @@ async def execute_single_match_update(
         "rationale_desc": rationale_desc,
         "flags": ["manual_force" if is_manual_force else "ok"],
     }
+    meta_payload.update(pxg_payload)
     meta_payload.update(live_extra)
     meta_payload.update(xg_ou_payload)
 
@@ -2700,7 +2866,7 @@ async def execute_single_match_update(
         "ai_away_mod": a_mod,
         "total_goals_mod": tot_mod,
     }
-    if narrative_mode in ("LINEUP", "HALFTIME", "FULLTIME") or not prev_match.get("ai_summary") or is_manual_force:
+    if narrative_mode in ("PREMATCH_INITIAL", "PREMATCH_6H", "LINEUP", "HALFTIME", "FULLTIME") or not prev_match.get("ai_summary") or is_manual_force:
         patch_body["ai_summary"] = ai_analysis_text
 
     await asyncio.gather(
@@ -2721,8 +2887,8 @@ async def execute_single_match_update(
         prev_match["status"] = "FINISHED"
         prev_match["home_score"] = home_score
         prev_match["away_score"] = away_score
-        all_match_snaps = list(match_snaps) + [snap_row]
-        learned_summary = await persist_learned_match(client, prev_match, all_match_snaps, ratings_map)
+        all_match_snaps_updated = list(match_snaps) + [snap_row]
+        learned_summary = await persist_learned_match(client, prev_match, all_match_snaps_updated, ratings_map)
 
     return {
         "match_id": match_id,
@@ -2740,6 +2906,8 @@ async def execute_single_match_update(
         "ai_away_mod": a_mod,
         "xg_total": xg_ou_payload["xg_total"],
         "rem_xg_total": xg_ou_payload["rem_xg_total"],
+        "proxy_xg_h": pxg_payload["proxy_xg_h"],
+        "proxy_xg_a": pxg_payload["proxy_xg_a"],
         "over_2_5": xg_ou_payload["over_under"]["over_2_5"],
         "btts_yes": xg_ou_payload["btts"]["yes"],
         "openness_score": openness_score,
@@ -2814,7 +2982,7 @@ def _build_synthetic_event_from_db(db_row: Dict[str, Any], now_utc: datetime) ->
 async def health():
     return {
         "status": "ok",
-        "service": "DFIS Narrative Engine V3.6.0-audit-rev (NegBin + Bivariate Env + Dynamic Control)",
+        "service": "DFIS Narrative Engine V3.6.2-progressive-intel",
         "ai_enabled": bool(GEMINI_API_KEY),
         "primary_model": GEMINI_PRIMARY_MODEL,
         "time": datetime.now(timezone.utc).isoformat(),
@@ -2857,7 +3025,10 @@ async def learn_bootstrap():
 @app.post("/force-match/{match_id}")
 async def force_match_update(
     match_id: str,
-    mode: Optional[str] = Query(default="AUTO", description="AUTO / PREMATCH_INTEL / LINEUP / HALFTIME / FULLTIME / LIVE_TICK"),
+    mode: Optional[str] = Query(
+        default="AUTO",
+        description="AUTO / PREMATCH_INITIAL / PREMATCH_6H / LINEUP / HALFTIME / FULLTIME / LIVE_TICK",
+    ),
 ):
     now_utc = datetime.now(timezone.utc)
     if not SUPABASE_URL or not SUPABASE_KEY:
