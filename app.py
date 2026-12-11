@@ -167,6 +167,7 @@ class MatchStateVector:
     q_quality: float = 0.0
     spd: float = 0.0
     attack_pressure: float = 0.0  # 当前进攻压力代理 [0, 1]，由机会/射正/射门综合得到
+    attack_pressure_observed: bool = False  # False 表示不能把缺失统计解释为低压力
 
 
 def get_comp_profile(league_slug: str = "", league_cn: str = "") -> Dict[str, Any]:
@@ -1855,13 +1856,14 @@ def classify_match_state(
         tags.append("偷袭领先")
     if diff <= -1 and attack_pressure >= 0.42:
         tags.append("落后强攻")
-    if attack_pressure >= 0.58:
+    if control_report.confidence != DataConfidence.MISSING.value and attack_pressure >= 0.58:
         tags.append("持续进攻压力")
     if lineup_strength == "RECOVERING":
         tags.append("阵容恢复")
     if (
-        diff >= 2 and minute >= 55 and attack_pressure < 0.38
-        and tempo != "HIGH"
+        diff >= 2 and minute >= 55
+        and control_report.confidence != DataConfidence.MISSING.value
+        and attack_pressure < 0.38 and tempo != "HIGH"
     ):
         tags.append("领先控场降速")
     if diff >= 1 and defensive_block == "LOW_BLOCK":
@@ -1893,6 +1895,7 @@ def classify_match_state(
         q_quality=control_report.opp_chance_quality_q,
         spd=control_report.spd,
         attack_pressure=attack_pressure,
+        attack_pressure_observed=(control_report.confidence != DataConfidence.MISSING.value),
     )
 
 
@@ -1954,6 +1957,7 @@ def _state_for_score_difference(
     if (
         score_diff_self >= 2
         and minute >= 55.0
+        and base_state.attack_pressure_observed
         and pressure < 0.38
         and base_state.tempo != "HIGH"
     ):
