@@ -356,6 +356,22 @@
       syncResponsiveContainers();
     });
 
+    async function fetchAllSupabaseRows(table, select, order, pageSize = 1000) {
+      const rows = [];
+      let offset = 0;
+      while (true) {
+        const url = `${SUPABASE_URL}/rest/v1/${table}?select=${encodeURIComponent(select)}&order=${encodeURIComponent(order)}&limit=${pageSize}&offset=${offset}`;
+        const response = await fetch(url, { headers: headersSupa() });
+        if (!response.ok) throw new Error(`${table} HTTP ${response.status}`);
+        const page = await response.json();
+        if (!Array.isArray(page) || page.length === 0) break;
+        rows.push(...page);
+        if (page.length < pageSize) break;
+        offset += page.length;
+      }
+      return rows;
+    }
+
     async function loadAllData(manual = false) {
       if (!SUPABASE_URL.startsWith("http") || SUPABASE_URL.includes("YOUR_PROJECT")) {
         document.getElementById("matchList").innerHTML =
@@ -365,17 +381,10 @@
       }
 
       try {
-        const [mRes, sRes] = await Promise.all([
-          fetch(`${SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=150`, { headers: headersSupa() }),
-          fetch(`${SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.asc&limit=2500`, { headers: headersSupa() }),
+        const [matchesData, snapsData] = await Promise.all([
+          fetchAllSupabaseRows("matches_history", "*", "match_date.desc"),
+          fetchAllSupabaseRows("prediction_snapshots", "*", "created_at.asc"),
         ]);
-
-        if (!mRes.ok || !sRes.ok) {
-          throw new Error(`HTTP ${mRes.status} / ${sRes.status}`);
-        }
-
-        const matchesData = await mRes.json();
-        const snapsData = await sRes.json();
 
         allMatches = Array.isArray(matchesData) ? sortMatchesByTimeAndLeague(matchesData) : [];
         snapshotsByMatch = {};
