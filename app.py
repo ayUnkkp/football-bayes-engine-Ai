@@ -3606,9 +3606,19 @@ async def execute_single_match_update(
         (item for item in state_candidates if item[0] == "post" or "FINAL" in item[1]),
         None,
     )
-    live_candidate = next(
-        (item for item in state_candidates if item[0] == "in"),
-        None,
+    live_candidates = [
+        item for item in state_candidates if item[0] == "in"
+    ]
+    # ESPN 的 event.status 与 competition.status 可能不同步。
+    # 不再固定优先取 event.status（列表中的第一个），而是比较两层的比赛时钟，
+    # 选择比赛进度更靠后的有效 IN_PLAY 状态，避免旧时钟把 15' 节点拖到 20' 才触发。
+    live_candidate = max(
+        live_candidates,
+        key=lambda item: (
+            parse_clock_info(item[2], "IN_PLAY")[0],
+            int(item[2].get("period") or 1),
+        ),
+        default=None,
     )
     if finished_candidate:
         state_raw, detail_raw, status_obj = finished_candidate
