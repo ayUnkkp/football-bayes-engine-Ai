@@ -1491,7 +1491,7 @@
         const minute = Math.floor(totalSeconds / 60);
         const second = totalSeconds % 60;
         const label = String(match.clock_label || "");
-        const added = label.match(/(45|90)(?:\\+(\\d+))?['′]/);
+        const added = label.match(/(45|90)(?:\+(\d+))?['′]/);
         const base = added ? Number(added[1]) : null;
         const extra = added ? Number(added[2] || 0) : 0;
         if (added && minute >= base + extra) return `${base}+${Math.max(extra, minute - base)}'`;
