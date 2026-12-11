@@ -455,6 +455,26 @@
       return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
     }
 
+    function fmtRelativeUpdateTime(isoStr, isLatest = false) {
+      if (isLatest) return "最新";
+      if (!isoStr) return "--";
+      const date = new Date(isoStr);
+      if (Number.isNaN(date.getTime())) return isoStr;
+
+      const diffMs = Math.max(0, Date.now() - date.getTime());
+      const hour = 60 * 60 * 1000;
+      const day = 24 * hour;
+
+      if (diffMs < hour) return "刚刚";
+      if (diffMs < day) return `${Math.floor(diffMs / hour)}小时前`;
+      if (diffMs <= 7 * day) return `${Math.floor(diffMs / day)}天前`;
+
+      const yyyy = date.getFullYear();
+      const mm = String(date.getMonth() + 1).padStart(2, "0");
+      const dd = String(date.getDate()).padStart(2, "0");
+      return `${yyyy}-${mm}-${dd}`;
+    }
+
     function fmtTimeShort(isoStr) {
       if (!isoStr) return "--:--";
       const d = new Date(isoStr);
@@ -1551,7 +1571,7 @@
                       <span class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 font-medium">${s.stage_label || "战况节点"}</span>
                       ${manualBadge}
                       ${turnBadge}
-                      <span class="text-slate-400">${fmtDateTimeFull(s.created_at)} · ${clockTag}</span>
+                      <span class="${idx === snaps.length - 1 ? "text-emerald-400 font-semibold" : "text-slate-400"}">${fmtRelativeUpdateTime(s.created_at, idx === snaps.length - 1)} · ${clockTag}</span>
                     </div>
                     <div class="text-slate-300 font-medium text-[11px] sm:text-xs">
                       主 ${fmtPct(s.prob_home)} (${fmtDelta(dH)}) ·
