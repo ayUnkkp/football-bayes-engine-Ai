@@ -671,17 +671,18 @@
       const actualOutcome = hs > as ? "HOME" : (hs === as ? "DRAW" : "AWAY");
       const actualLabel = hs > as ? `${m.home_team} 胜` : (hs === as ? "平局" : `${m.away_team} 胜`);
 
-      // 命中率与冷门分类统一使用「官方首发确认后」生成的第一份有效自动预测。
-      // 不回退到普通赛前快照或滚球快照，避免把未纳入首发信息的概率混进统计。
-      const lineupAutoSnaps = snaps.filter(s => {
+      // 只要存在首发确认后的赛前预测，且比赛已有实际赛果，就纳入历史统计。
+      // 不再排除手动强制刷新快照：它同样可能是首发信息公布后的有效预测。
+      // 仍排除滚球快照，并在下方校验胜平负概率完整且有效。
+      const lineupSnaps = snaps.filter(s => {
         const meta = getMeta(s);
         const stage = String(s?.stage_label || "");
         const hasConfirmedLineup = meta.lineup_confirmed === true ||
           String(meta.narrative_mode || "").toUpperCase() === "LINEUP" ||
           stage.includes("首发");
-        return !meta.is_manual_force && hasConfirmedLineup && isPrematchSnapshot(s);
+        return hasConfirmedLineup && isPrematchSnapshot(s);
       });
-      const initialSnap = lineupAutoSnaps[0] || null;
+      const initialSnap = lineupSnaps[0] || null;
       const finalSnap = snaps[snaps.length - 1] || null;
 
       if (!initialSnap) {
