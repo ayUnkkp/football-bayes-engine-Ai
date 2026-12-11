@@ -1151,7 +1151,6 @@ def compute_incremental_proxy_xg(
     d_sot_a = min(d_shots_a if d_shots_a > 0 else _delta_stat("sot_a"), _delta_stat("sot_a"))
     d_nonsot_h = max(0.0, d_shots_h - d_sot_h)
     d_nonsot_a = max(0.0, d_shots_a - d_sot_a)
-    # Corners are opportunities, not shots; never count them as xG directly.
 
     pen_goals_h = 0
     pen_goals_a = 0
@@ -1172,25 +1171,27 @@ def compute_incremental_proxy_xg(
             elif side_k == "AWAY":
                 non_pen_goals_a += 1
 
-    # Remove every newly scored goal from the shot-on-target proxy.
-    # A goal changes the score state; it must not also masquerade as fresh
-    # chance-creation evidence in the Bayesian update.
+    # A scored shot is not counted again as chance-creation evidence.
     eff_sot_h = max(0.0, d_sot_h - pen_goals_h - non_pen_goals_h)
     eff_sot_a = max(0.0, d_sot_a - pen_goals_a - non_pen_goals_a)
 
     late_factor = clamp(1.0 - max(0.0, (float(minute) - 75.0) / 150.0), 0.90, 1.0)
-
-    # Shot-process proxy only: scored goals are excluded to avoid target leakage.
-    # Penalty-goal events are not used as attempts: missed penalties are not
-    # consistently exposed, so adding only scored penalties would bias the proxy.
     d_pxg_h = (eff_sot_h * 0.105 + d_nonsot_h * 0.018) * late_factor
     d_pxg_a = (eff_sot_a * 0.105 + d_nonsot_a * 0.018) * late_factor
-
     d_pxg_h = round(clamp(d_pxg_h, 0.0, 2.2), 3)
     d_pxg_a = round(clamp(d_pxg_a, 0.0, 2.2), 3)
 
     proxy_xg_h = round(clamp(prev_pxg_h + d_pxg_h, 0.0, 8.0), 3)
     proxy_xg_a = round(clamp(prev_pxg_a + d_pxg_a, 0.0, 8.0), 3)
+
+    def _creation_reliability(side: str) -> float:
+        has_shots = stats.get(f"shots_{side}") is not None
+        has_sot = stats.get(f"sot_{side}") is not None
+        if has_shots and has_sot:
+            return 0.65
+        if has_shots or has_sot:
+            return 0.35
+        return 0.0
 
     return {
         "d_proxy_xg_h": d_pxg_h,
@@ -1198,8 +1199,13 @@ def compute_incremental_proxy_xg(
         "proxy_xg_h": proxy_xg_h,
         "proxy_xg_a": proxy_xg_a,
         "proxy_xg_total": round(proxy_xg_h + proxy_xg_a, 3),
+        "d_sot_h": round(d_sot_h, 3),
+        "d_sot_a": round(d_sot_a, 3),
+        "d_non_pen_goals_h": non_pen_goals_h,
+        "d_non_pen_goals_a": non_pen_goals_a,
+        "creation_reliability_h": _creation_reliability("h"),
+        "creation_reliability_a": _creation_reliability("a"),
     }
-
 
 def extract_all_boxscore_stats(summary_data: Dict[str, Any], home_team_id: str) -> Dict[str, Any]:
     stats: Dict[str, Any] = {
@@ -1942,47 +1948,96 @@ def update_bayesian_creation_state(
     minute: int,
     d_proxy_xg_h: float,
     d_proxy_xg_a: float,
+    d_sot_h: float = 0.0,
+    d_sot_a: float = 0.0,
+    d_non_pen_goals_h: int = 0,
+    d_non_pen_goals_a: int = 0,
+    creation_reliability_h: float = 0.65,
+    creation_reliability_a: float = 0.65,
 ) -> Dict[str, Any]:
     """
-    Conservative weighted Gamma-Poisson update for each side's chance-creation
-    intensity. Proxy-xG is a fractional, noisy event mark, so its contribution
-    is reliability-weighted rather than treated as official xG or an exact count.
-    Goals are deliberately excluded: score changes are handled by the score model.
+    Maintain separate posteriors for chance creation and finishing conversion.
+
+    Missing shot data is not treated as zero chance creation. Goals are excluded
+    from the creation proxy and enter only the separate finishing posterior.
     """
     prior_alpha = 2.0
-    prior_beta = 2.0  # prior mean = 1.0 proxy-xG per 90 minutes
-    evidence_reliability = 0.65
-    prev_minute = float(prev_meta.get("bayes_creation_minute", 0.0) or 0.0)
-    elapsed_min = max(0.0, float(minute) - prev_minute)
-    exposure_90 = elapsed_min / 90.0
+    prior_beta = 2.0  # 1.0 proxy-xG per 90 minutes
+    finishing_prior_alpha = 3.0
+    finishing_prior_beta = 7.0  # 30% prior conversion among shots on target
+    finishing_reliability = 0.35
+    legacy_minute = float(prev_meta.get("bayes_creation_minute", 0.0) or 0.0)
 
     result: Dict[str, Any] = {}
-    for side, delta_xg in (("h", d_proxy_xg_h), ("a", d_proxy_xg_a)):
-        old = prev_meta.get(f"bayes_creation_state_{side}") or {}
-        alpha = max(0.01, float(old.get("alpha", prior_alpha)))
-        beta = max(0.01, float(old.get("beta", prior_beta)))
-        # Fractional xG is a weighted likelihood contribution, not a literal goal count.
-        alpha += evidence_reliability * max(0.0, float(delta_xg or 0.0))
-        beta += evidence_reliability * exposure_90
+    for side, delta_xg, delta_sot, delta_goals, reliability in (
+        ("h", d_proxy_xg_h, d_sot_h, d_non_pen_goals_h, creation_reliability_h),
+        ("a", d_proxy_xg_a, d_sot_a, d_non_pen_goals_a, creation_reliability_a),
+    ):
+        old_creation = prev_meta.get(f"bayes_creation_state_{side}") or {}
+        alpha = max(0.01, float(old_creation.get("alpha", prior_alpha)))
+        beta = max(0.01, float(old_creation.get("beta", prior_beta)))
+        last_minute = float(old_creation.get("last_minute", legacy_minute))
+        elapsed_min = max(0.0, float(minute) - last_minute)
+        reliability = clamp(float(reliability or 0.0), 0.0, 0.65)
+
+        # Only accrue exposure while this side's shot feed is actually present.
+        # Missing feed time advances the clock but is not interpreted as zero chances.
+        if reliability > 0.0:
+            alpha += reliability * max(0.0, float(delta_xg or 0.0))
+            beta += reliability * (elapsed_min / 90.0)
         posterior_rate = alpha / beta
-        raw_ratio = posterior_rate / (prior_alpha / prior_beta)
-        # Conservative guardrail: small samples cannot create extreme live multipliers.
-        multiplier = clamp(raw_ratio, 0.80, 1.25)
+        creation_ratio = posterior_rate / (prior_alpha / prior_beta)
+        creation_multiplier = clamp(creation_ratio, 0.80, 1.25)
+
+        old_finishing = prev_meta.get(f"bayes_finishing_state_{side}") or {}
+        finish_alpha = max(0.01, float(old_finishing.get("alpha", finishing_prior_alpha)))
+        finish_beta = max(0.01, float(old_finishing.get("beta", finishing_prior_beta)))
+        goals = max(0.0, float(delta_goals or 0.0))
+        sot = max(0.0, float(delta_sot or 0.0))
+        # If the provider's shot counter lags behind its goal event, retain the
+        # goal as one observed on-target attempt rather than dropping the success.
+        observed_sot = max(sot, goals)
+        non_goal_sot = max(0.0, observed_sot - goals)
+        finish_alpha += finishing_reliability * goals
+        finish_beta += finishing_reliability * non_goal_sot
+        conversion_rate = finish_alpha / (finish_alpha + finish_beta)
+        prior_conversion_rate = finishing_prior_alpha / (finishing_prior_alpha + finishing_prior_beta)
+        finishing_ratio = conversion_rate / prior_conversion_rate
+        finishing_multiplier = clamp(finishing_ratio ** 0.35, 0.94, 1.06)
+
+        # Chance creation remains dominant; finishing is a smaller independent correction.
+        attack_multiplier = math.exp(
+            0.75 * math.log(creation_multiplier)
+            + 0.25 * math.log(finishing_multiplier)
+        )
+
         result[f"bayes_creation_state_{side}"] = {
             "alpha": round(alpha, 6),
             "beta": round(beta, 6),
             "posterior_rate_per_90": round(posterior_rate, 4),
             "prior_rate_per_90": 1.0,
-            "evidence_reliability": evidence_reliability,
+            "evidence_reliability": reliability,
+            "last_minute": max(last_minute, float(minute)),
+            "exposure_min_added": round(elapsed_min if reliability > 0.0 else 0.0, 2),
         }
-        result[f"bayes_creation_multiplier_{side}"] = round(multiplier, 4)
-    result["bayes_creation_minute"] = max(prev_minute, float(minute))
-    result["bayes_creation_model"] = "weighted_gamma_poisson_proxy_xg_v1"
+        result[f"bayes_creation_multiplier_{side}"] = round(creation_multiplier, 4)
+        result[f"bayes_finishing_state_{side}"] = {
+            "alpha": round(finish_alpha, 6),
+            "beta": round(finish_beta, 6),
+            "conversion_rate": round(conversion_rate, 4),
+            "prior_conversion_rate": prior_conversion_rate,
+            "evidence_reliability": finishing_reliability,
+            "goals_added": int(goals),
+            "on_target_attempts_added": round(observed_sot, 3),
+        }
+        result[f"bayes_finishing_multiplier_{side}"] = round(finishing_multiplier, 4)
+        result[f"bayes_attack_multiplier_{side}"] = round(attack_multiplier, 4)
+
+    result["bayes_creation_minute"] = max(legacy_minute, float(minute))
+    result["bayes_creation_model"] = "gamma_poisson_proxy_xg_plus_beta_binomial_finishing_v2"
     result["bayes_creation_delta_xg_h"] = round(max(0.0, float(d_proxy_xg_h or 0.0)), 4)
     result["bayes_creation_delta_xg_a"] = round(max(0.0, float(d_proxy_xg_a or 0.0)), 4)
-    result["bayes_creation_elapsed_min"] = round(elapsed_min, 2)
     return result
-
 
 def _hazard_rate_at_minute(
     base_lam_self: float,
@@ -2213,8 +2268,8 @@ def compute_dynamic_hazard_lambdas(
         "lineup_conf_a": lineup_a.confidence,
         "substitution_mod_h": round(float(substitution_mod_h), 3),
         "substitution_mod_a": round(float(substitution_mod_a), 3),
-        "bayes_creation_multiplier_h": round(float(bayes_creation_mod_h), 4),
-        "bayes_creation_multiplier_a": round(float(bayes_creation_mod_a), 4),
+        "bayes_attack_multiplier_h": round(float(bayes_creation_mod_h), 4),
+        "bayes_attack_multiplier_a": round(float(bayes_creation_mod_a), 4),
         "state_vector_h": asdict(state_h),
         "state_vector_a": asdict(state_a),
         "state_tags_h": state_h.tags,
@@ -3925,9 +3980,16 @@ async def execute_single_match_update(
         minute=minute_val,
         d_proxy_xg_h=pxg_payload["d_proxy_xg_h"],
         d_proxy_xg_a=pxg_payload["d_proxy_xg_a"],
+        d_sot_h=pxg_payload["d_sot_h"],
+        d_sot_a=pxg_payload["d_sot_a"],
+        d_non_pen_goals_h=pxg_payload["d_non_pen_goals_h"],
+        d_non_pen_goals_a=pxg_payload["d_non_pen_goals_a"],
+        creation_reliability_h=pxg_payload["creation_reliability_h"],
+        creation_reliability_a=pxg_payload["creation_reliability_a"],
     )
-    bayes_creation_mod_h = bayes_creation_payload["bayes_creation_multiplier_h"]
-    bayes_creation_mod_a = bayes_creation_payload["bayes_creation_multiplier_a"]
+    # The hazard uses the combined posterior; pure creation remains separately stored.
+    bayes_creation_mod_h = bayes_creation_payload["bayes_attack_multiplier_h"]
+    bayes_creation_mod_a = bayes_creation_payload["bayes_attack_multiplier_a"]
 
     if is_manual_force:
         clean_mode = (override_mode or "AUTO").strip().upper()
