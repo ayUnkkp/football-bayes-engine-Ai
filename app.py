@@ -252,6 +252,40 @@ def compute_dispersion_r(
     return round(clamp(1.0 / overdispersion_phi, 1.05, 25.0), 4)
 
 
+def derive_match_process_features(box_stats: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Transparent box-score proxies. Missing values stay missing, never fake zero."""
+    st = box_stats or {}
+
+    def val(key: str) -> Optional[float]:
+        raw = st.get(key)
+        try:
+            return float(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    sh, sa = val("shots_h"), val("shots_a")
+    th, ta = val("sot_h"), val("sot_a")
+    ph, pa = val("poss_h"), val("poss_a")
+    total_shots = sh + sa if sh is not None and sa is not None else None
+    total_sot = th + ta if th is not None and ta is not None else None
+    shot_accuracy = total_sot / total_shots if total_shots is not None and total_shots > 0 else None
+    return {
+        "shots_total": total_shots,
+        "shots_on_target_total": total_sot,
+        "shot_accuracy_h": round(th / sh, 4) if th is not None and sh is not None and sh > 0 else None,
+        "shot_accuracy_a": round(ta / sa, 4) if ta is not None and sa is not None and sa > 0 else None,
+        "shot_accuracy_total": round(shot_accuracy, 4) if shot_accuracy is not None else None,
+        "possession_share_h": round(ph / 100.0, 4) if ph is not None else None,
+        "possession_share_a": round(pa / 100.0, 4) if pa is not None else None,
+        "corners_total": (
+            float(st["corners_h"]) + float(st["corners_a"])
+            if st.get("corners_h") is not None and st.get("corners_a") is not None else None
+        ),
+        "feature_source": "provider_boxscore",
+        "feature_quality": "observed" if total_shots is not None and total_sot is not None else "partial",
+    }
+
+
 def estimate_match_openness_and_uncertainty(
     league_slug: str,
     league_cn: str,
@@ -281,14 +315,22 @@ def estimate_match_openness_and_uncertainty(
     both_defence_risk = clamp(((h_ga + a_ga) - 2.0) / 2.0, 0.0, 1.0)
     one_sided_risk = clamp(max(h_gf - a_ga, a_gf - h_ga) / 2.0, 0.0, 1.0)
 
-    shots_sum = float(st.get("shots_h") or 0) + float(st.get("shots_a") or 0)
-    sot_sum = float(st.get("sot_h") or 0) + float(st.get("sot_a") or 0)
-    shot_tempo_term = clamp(shots_sum * 0.012 + sot_sum * 0.025, 0.0, 0.35) if (shots_sum + sot_sum) > 0 else 0.0
+    process_features = derive_match_process_features(st)
+    shots_sum = process_features.get("shots_total")
+    sot_sum = process_features.get("shots_on_target_total")
+    shot_tempo_term = (
+        clamp(float(shots_sum) * 0.012 + float(sot_sum) * 0.025, 0.0, 0.35)
+        if shots_sum is not None and sot_sum is not None else 0.0
+    )
+    shot_quality_term = (
+        clamp((float(process_features["shot_accuracy_total"]) - 0.28) * 0.30, -0.06, 0.10)
+        if process_features.get("shot_accuracy_total") is not None else 0.0
+    )
     comp_open_term = 0.08 if prof["kind"] == "CUP" else (0.05 if prof["kind"] == "EURO" else 0.0)
     openness = clamp(
         0.18 + 0.24 * goal_pace_term + 0.20 * both_attack
         + 0.22 * both_defence_risk + 0.10 * one_sided_risk
-        + shot_tempo_term + comp_open_term,
+        + shot_tempo_term + shot_quality_term + comp_open_term,
         0.08, 0.95,
     )
 
@@ -866,8 +908,7 @@ def compute_incremental_proxy_xg(
     d_sot_a = min(d_shots_a if d_shots_a > 0 else _delta_stat("sot_a"), _delta_stat("sot_a"))
     d_nonsot_h = max(0.0, d_shots_h - d_sot_h)
     d_nonsot_a = max(0.0, d_shots_a - d_sot_a)
-    d_cor_h = _delta_stat("corners_h")
-    d_cor_a = _delta_stat("corners_a")
+    # Corners are opportunities, not shots; never count them as xG directly.
 
     pen_goals_h = 0
     pen_goals_a = 0
@@ -893,21 +934,9 @@ def compute_incremental_proxy_xg(
 
     late_factor = clamp(1.0 - max(0.0, (float(minute) - 75.0) / 150.0), 0.90, 1.0)
 
-    d_pxg_h = (
-        pen_goals_h * 0.76
-        + eff_sot_h * 0.092
-        + d_nonsot_h * 0.024
-        + d_cor_h * 0.028
-        + max(0.0, non_pen_goals_h - eff_sot_h) * 0.06
-    ) * late_factor
-
-    d_pxg_a = (
-        pen_goals_a * 0.76
-        + eff_sot_a * 0.092
-        + d_nonsot_a * 0.024
-        + d_cor_a * 0.028
-        + max(0.0, non_pen_goals_a - eff_sot_a) * 0.06
-    ) * late_factor
+    # Shot-process proxy only: scored goals are excluded to avoid target leakage.
+    d_pxg_h = (pen_goals_h * 0.76 + eff_sot_h * 0.105 + d_nonsot_h * 0.018) * late_factor
+    d_pxg_a = (pen_goals_a * 0.76 + eff_sot_a * 0.105 + d_nonsot_a * 0.018) * late_factor
 
     d_pxg_h = round(clamp(d_pxg_h, 0.0, 2.2), 3)
     d_pxg_a = round(clamp(d_pxg_a, 0.0, 2.2), 3)
@@ -3675,6 +3704,7 @@ async def execute_single_match_update(
         "lam_h": lam_h,
         "lam_a": lam_a,
         "lam_total": round(lam_h + lam_a, 3),
+        "derived_process_features": derive_match_process_features(box_stats),
         "home_score": home_score,
         "away_score": away_score,
         "ai_home_mod": h_mod,
@@ -3800,6 +3830,7 @@ async def execute_single_match_update(
         "btts_yes": xg_ou_payload["btts"]["yes"],
         "openness_score": openness_score,
         "uncertainty_score": uncertainty_score,
+        "derived_process_features": derive_match_process_features(box_stats),
         "learned_update": learned_summary,
         "short_summary": ai_short_summary,
     }
