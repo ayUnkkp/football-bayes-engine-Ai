@@ -4,7 +4,6 @@ import html
 import math
 import json
 import asyncio
-import hashlib
 import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone, timedelta
@@ -14,7 +13,7 @@ import httpx
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="DFIS Football Narrative Engine", version="3.5.0")
+app = FastAPI(title="DFIS Football Narrative Engine", version="3.6.0-audit-rev")
 
 app.add_middleware(
     CORSMiddleware,
@@ -138,29 +137,28 @@ def dc_tau(x: int, y: int, lam_h: float, lam_a: float, rho: float = -0.10) -> fl
 
 
 def compute_dispersion_r(
-    lam_h_rem: float,
-    lam_a_rem: float,
+    lam_self_rem: float,
+    lam_opp_rem: float,
     base_disp: float = 0.14,
     openness_score: float = 0.50,
     uncertainty_score: float = 0.35,
 ) -> float:
     """
-    三因素独立驱动负二项离散度 r（r 越小尾部越肥）：
-    1. 总进球预期（整体波动空间）
-    2. 比赛开放程度（对攻/节奏/射门质量，不把强弱差直接等同于高比分）
-    3. 不确定性（轮换、伤停、样本量、红牌等）
+    针对单方剩余进攻速率计算负二项离散度 r（r 越小尾部越肥）：
+    结合本方预期节奏、比赛开放度与参数/赛况不确定性，避免强队高均值被错误放大成极端肥尾。
     """
-    tot_xg = max(0.2, float(lam_h_rem) + float(lam_a_rem))
+    self_xg = max(0.15, float(lam_self_rem))
+    opp_xg = max(0.15, float(lam_opp_rem))
     open_c = clamp(openness_score, 0.0, 1.0)
     unc_c = clamp(uncertainty_score, 0.0, 1.0)
 
-    xg_volatility_pull = clamp((tot_xg - 2.2) * 0.12, -0.16, 0.28)
-    open_pull = (open_c - 0.50) * 0.42
-    unc_pull = unc_c * 0.38
-    comp_pull = clamp((float(base_disp) - 0.12) * 1.10, -0.05, 0.22)
+    pace_pull = clamp((self_xg + 0.5 * opp_xg - 2.3) * 0.08, -0.10, 0.16)
+    open_pull = (open_c - 0.50) * 0.34
+    unc_pull = (unc_c - 0.35) * 0.22
+    comp_pull = clamp((float(base_disp) - 0.12) * 0.90, -0.04, 0.18)
 
-    overdispersion_phi = clamp(0.06 + comp_pull + xg_volatility_pull + open_pull + unc_pull, 0.03, 1.15)
-    return round(clamp(1.0 / overdispersion_phi, 0.85, 25.0), 4)
+    overdispersion_phi = clamp(0.06 + comp_pull + pace_pull + open_pull + unc_pull, 0.03, 0.95)
+    return round(clamp(1.0 / overdispersion_phi, 1.05, 25.0), 4)
 
 
 def estimate_match_openness_and_uncertainty(
@@ -249,33 +247,22 @@ def _build_env_states(gamma: float) -> List[Tuple[float, float]]:
     return [(w / w_sum, g / g_mean) for w, g in raw_states]
 
 
-def compute_outcome_and_matrix(
+def _build_normalized_joint_mass(
     lam_h_rem: float,
     lam_a_rem: float,
     cur_h: int = 0,
     cur_a: int = 0,
     use_dc: bool = False,
+    max_add: int = 15,
     base_disp: float = 0.14,
     openness_score: float = 0.50,
     uncertainty_score: float = 0.35,
     is_live: bool = False,
-) -> Tuple[float, float, float, Dict[str, float], Dict[str, float]]:
+) -> Tuple[float, float, float, float, List[Tuple[int, int, int, int, float]]]:
     """
-    两层分离 + 双变量环境耦合 + 负二项分布：
-    - 计算层：0..15 新增进球，保留 8+ 尾部概率；
-    - 展示层：8x8 矩阵（0-0 至 7-7）。
+    统一生成归一化后的联合比分分布（dh, da, fh, fa, norm_prob），
+    保证胜平负、8+ 互斥尾部、大小球与 BTTS 均来自同一份概率质量。
     """
-    max_add = 15
-    p_home = 0.0
-    p_draw = 0.0
-    p_away = 0.0
-    raw_8x8: Dict[str, float] = {}
-    total_mass = 0.0
-
-    p_home_8plus = 0.0
-    p_away_8plus = 0.0
-    p_overflow_outside_8x8 = 0.0
-
     r_h = compute_dispersion_r(lam_h_rem, lam_a_rem, base_disp, openness_score, uncertainty_score)
     r_a = compute_dispersion_r(lam_a_rem, lam_h_rem, base_disp, openness_score, uncertainty_score)
     gamma = _compute_env_coupling_gamma(
@@ -289,6 +276,9 @@ def compute_outcome_and_matrix(
     )
     env_states = _build_env_states(gamma)
 
+    entries: List[Tuple[int, int, int, int, float]] = []
+    raw_sum = 0.0
+
     for w_env, g_mult in env_states:
         lh_g = max(0.001, float(lam_h_rem) * g_mult)
         la_g = max(0.001, float(lam_a_rem) * g_mult)
@@ -301,48 +291,94 @@ def compute_outcome_and_matrix(
             for da in range(max_add + 1):
                 pa = pa_list[da]
                 tau = dc_tau(dh, da, lh_g, la_g) if (use_dc and cur_h == 0 and cur_a == 0) else 1.0
-                prob = w_env * ph * pa * tau
-                total_mass += prob
+                mass = max(0.0, w_env * ph * pa * tau)
+                if mass > 0.0:
+                    fh = max(0, int(cur_h) + dh)
+                    fa = max(0, int(cur_a) + da)
+                    entries.append((dh, da, fh, fa, mass))
+                    raw_sum += mass
 
-                fh = cur_h + dh
-                fa = cur_a + da
-                if fh > fa:
-                    p_home += prob
-                elif fh == fa:
-                    p_draw += prob
-                else:
-                    p_away += prob
+    if raw_sum <= 0.0:
+        return 0.0, 0.0, 0.0, 1.0, []
 
-                if fh >= 8:
-                    p_home_8plus += prob
-                if fa >= 8:
-                    p_away_8plus += prob
+    norm_entries = [(dh, da, fh, fa, mass / raw_sum) for dh, da, fh, fa, mass in entries]
+    return r_h, r_a, gamma, raw_sum, norm_entries
 
-                if fh <= 7 and fa <= 7:
-                    key = f"{fh}-{fa}"
-                    raw_8x8[key] = raw_8x8.get(key, 0.0) + prob
-                else:
-                    p_overflow_outside_8x8 += prob
 
-    if total_mass > 0:
-        p_home /= total_mass
-        p_draw /= total_mass
-        p_away /= total_mass
-        p_home_8plus /= total_mass
-        p_away_8plus /= total_mass
-        p_overflow_outside_8x8 /= total_mass
+def compute_outcome_and_matrix(
+    lam_h_rem: float,
+    lam_a_rem: float,
+    cur_h: int = 0,
+    cur_a: int = 0,
+    use_dc: bool = False,
+    base_disp: float = 0.14,
+    openness_score: float = 0.50,
+    uncertainty_score: float = 0.35,
+    is_live: bool = False,
+) -> Tuple[float, float, float, Dict[str, float], Dict[str, float]]:
+    """
+    计算胜平负、8x8 矩阵与严格互斥的尾部概率分组：
+    - matrix_0_7：双侧最终进球均在 0..7
+    - home_only_8plus：主队 >= 8 且客队 0..7
+    - away_only_8plus：客队 >= 8 且主队 0..7
+    - joint_8plus：双侧最终进球均 >= 8
+    四者合计严格为 1.0。
+    """
+    r_h, r_a, gamma, _, norm_entries = _build_normalized_joint_mass(
+        lam_h_rem=lam_h_rem,
+        lam_a_rem=lam_a_rem,
+        cur_h=cur_h,
+        cur_a=cur_a,
+        use_dc=use_dc,
+        max_add=15,
+        base_disp=base_disp,
+        openness_score=openness_score,
+        uncertainty_score=uncertainty_score,
+        is_live=is_live,
+    )
 
-    full_8x8: Dict[str, float] = {}
-    for h in range(8):
-        for a in range(8):
-            k = f"{h}-{a}"
-            val = (raw_8x8.get(k, 0.0) / total_mass) if total_mass > 0 else 0.0
-            full_8x8[k] = round(val, 6)
+    p_home = 0.0
+    p_draw = 0.0
+    p_away = 0.0
+    raw_8x8: Dict[str, float] = {}
+
+    p_matrix_0_7 = 0.0
+    p_home_only_8plus = 0.0
+    p_away_only_8plus = 0.0
+    p_joint_8plus = 0.0
+
+    for _, _, fh, fa, prob in norm_entries:
+        if fh > fa:
+            p_home += prob
+        elif fh == fa:
+            p_draw += prob
+        else:
+            p_away += prob
+
+        h_8p = fh >= 8
+        a_8p = fa >= 8
+        if h_8p and a_8p:
+            p_joint_8plus += prob
+        elif h_8p and not a_8p:
+            p_home_only_8plus += prob
+        elif a_8p and not h_8p:
+            p_away_only_8plus += prob
+        else:
+            p_matrix_0_7 += prob
+            raw_8x8[f"{fh}-{fa}"] = raw_8x8.get(f"{fh}-{fa}", 0.0) + prob
+
+    full_8x8: Dict[str, float] = {
+        f"{h}-{a}": round(raw_8x8.get(f"{h}-{a}", 0.0), 6)
+        for h in range(8)
+        for a in range(8)
+    }
 
     tail_summary = {
-        "tail_home_8plus": round(p_home_8plus, 6),
-        "tail_away_8plus": round(p_away_8plus, 6),
-        "tail_other_overflow": round(p_overflow_outside_8x8, 6),
+        "tail_matrix_0_7": round(p_matrix_0_7, 6),
+        "tail_home_8plus": round(p_home_only_8plus, 6),
+        "tail_away_8plus": round(p_away_only_8plus, 6),
+        "tail_joint_8plus": round(p_joint_8plus, 6),
+        "tail_other_overflow": round(p_home_only_8plus + p_away_only_8plus + p_joint_8plus, 6),
         "env_coupling_gamma": round(gamma, 4),
         "negbin_r_h": r_h,
         "negbin_r_a": r_a,
@@ -365,58 +401,20 @@ def compute_goal_market_probs(
     uncertainty_score: float = 0.35,
     is_live: bool = False,
 ) -> Dict[str, Any]:
-    total_mass = 0.0
-    total_goal_probs: Dict[int, float] = {}
-
-    rem_h_scored_mass = 0.0
-    rem_a_scored_mass = 0.0
-    rem_both_scored_mass = 0.0
-    final_both_scored_mass = 0.0
-
-    r_h = compute_dispersion_r(lam_h_rem, lam_a_rem, base_disp, openness_score, uncertainty_score)
-    r_a = compute_dispersion_r(lam_a_rem, lam_h_rem, base_disp, openness_score, uncertainty_score)
-    gamma = _compute_env_coupling_gamma(
+    _, _, _, _, norm_entries = _build_normalized_joint_mass(
         lam_h_rem=lam_h_rem,
         lam_a_rem=lam_a_rem,
         cur_h=cur_h,
         cur_a=cur_a,
+        use_dc=use_dc,
+        max_add=max_add,
         base_disp=base_disp,
         openness_score=openness_score,
+        uncertainty_score=uncertainty_score,
         is_live=is_live,
     )
-    env_states = _build_env_states(gamma)
 
-    for w_env, g_mult in env_states:
-        lh_g = max(0.001, float(lam_h_rem) * g_mult)
-        la_g = max(0.001, float(lam_a_rem) * g_mult)
-
-        ph_list = [_negbin_pmf(dh, lh_g, r_h) for dh in range(max_add + 1)]
-        pa_list = [_negbin_pmf(da, la_g, r_a) for da in range(max_add + 1)]
-
-        for dh in range(max_add + 1):
-            ph = ph_list[dh]
-            for da in range(max_add + 1):
-                pa = pa_list[da]
-                tau = dc_tau(dh, da, lh_g, la_g) if (use_dc and cur_h == 0 and cur_a == 0) else 1.0
-                prob = w_env * ph * pa * tau
-                total_mass += prob
-
-                fh = max(0, int(cur_h) + dh)
-                fa = max(0, int(cur_a) + da)
-                tot_goals = fh + fa
-
-                total_goal_probs[tot_goals] = total_goal_probs.get(tot_goals, 0.0) + prob
-
-                if fh >= 1 and fa >= 1:
-                    final_both_scored_mass += prob
-                if dh >= 1:
-                    rem_h_scored_mass += prob
-                if da >= 1:
-                    rem_a_scored_mass += prob
-                if dh >= 1 and da >= 1:
-                    rem_both_scored_mass += prob
-
-    if total_mass <= 0:
+    if not norm_entries:
         return {
             "over_under": {
                 "over_0_5": 0.0, "under_0_5": 1.0,
@@ -432,10 +430,26 @@ def compute_goal_market_probs(
             },
         }
 
-    norm_goals = {g: p / total_mass for g, p in total_goal_probs.items()}
+    total_goal_probs: Dict[int, float] = {}
+    rem_h_scored_prob = 0.0
+    rem_a_scored_prob = 0.0
+    rem_both_scored_prob = 0.0
+    final_both_scored_prob = 0.0
+
+    for dh, da, fh, fa, prob in norm_entries:
+        tot_goals = fh + fa
+        total_goal_probs[tot_goals] = total_goal_probs.get(tot_goals, 0.0) + prob
+        if fh >= 1 and fa >= 1:
+            final_both_scored_prob += prob
+        if dh >= 1:
+            rem_h_scored_prob += prob
+        if da >= 1:
+            rem_a_scored_prob += prob
+        if dh >= 1 and da >= 1:
+            rem_both_scored_prob += prob
 
     def pack_ou(threshold_min_goals: int) -> Tuple[float, float]:
-        p_over = sum(p for g, p in norm_goals.items() if g >= threshold_min_goals)
+        p_over = sum(p for g, p in total_goal_probs.items() if g >= threshold_min_goals)
         po = round(clamp(p_over, 0.0, 1.0), 4)
         pu = round(clamp(1.0 - po, 0.0, 1.0), 4)
         return po, pu
@@ -446,12 +460,12 @@ def compute_goal_market_probs(
     o35, u35 = pack_ou(4)
     o45, u45 = pack_ou(5)
 
-    btts_yes = round(clamp(final_both_scored_mass / total_mass, 0.0, 1.0), 4)
+    btts_yes = round(clamp(final_both_scored_prob, 0.0, 1.0), 4)
     btts_no = round(clamp(1.0 - btts_yes, 0.0, 1.0), 4)
-    rem_btts_yes = round(clamp(rem_both_scored_mass / total_mass, 0.0, 1.0), 4)
+    rem_btts_yes = round(clamp(rem_both_scored_prob, 0.0, 1.0), 4)
     rem_btts_no = round(clamp(1.0 - rem_btts_yes, 0.0, 1.0), 4)
-    rem_h_score = round(clamp(rem_h_scored_mass / total_mass, 0.0, 1.0), 4)
-    rem_a_score = round(clamp(rem_a_scored_mass / total_mass, 0.0, 1.0), 4)
+    rem_h_score = round(clamp(rem_h_scored_prob, 0.0, 1.0), 4)
+    rem_a_score = round(clamp(rem_a_scored_prob, 0.0, 1.0), 4)
 
     return {
         "over_under": {
@@ -921,11 +935,13 @@ def compute_context_weighted_form_stats(
     target_is_home: bool,
     target_dt: datetime,
     ratings_map: Optional[Dict[str, Dict[str, Any]]] = None,
+    half_life_days: float = 35.0,
 ) -> Dict[str, Any]:
     """
-    多维同场景战绩加权：
-    综合赛事类型、对手实力、主客场、时间衰减、轮换与红牌/异常事件加权，
-    抑制弱队杯赛或红牌/轮换局对近期进失球状态的扭曲。
+    去冗余多维同场景战绩加权：
+    1. 单一半衰期指数时间衰减（2^(-days_ago / H)），移除冗余的顺序乘数；
+    2. 进失球分开调整对手强弱影响（GF 结合对手防守弱度，GA 结合对手进攻强度），
+       仅在跨赛事且面对弱队时适度下调有效进球，避免双重惩罚。
     """
     if not completed_matches:
         return {
@@ -942,8 +958,9 @@ def compute_context_weighted_form_stats(
     ga_w_sum = 0.0
     pts_w_sum = 0.0
     lines: List[str] = []
+    h_days = max(7.0, float(half_life_days))
 
-    for idx, m in enumerate(completed_matches[:5]):
+    for m in completed_matches[:5]:
         gf = float(m["gf"])
         ga = float(m["ga"])
         ev_dt: datetime = m["dt"]
@@ -953,26 +970,28 @@ def compute_context_weighted_form_stats(
         rot_cnt: Optional[int] = m.get("rotated_count")
         has_red: bool = bool(m.get("has_red"))
 
-        comp_w = 1.25 if ev_slug == target_league_slug else 0.85
+        comp_w = 1.18 if ev_slug == target_league_slug else 0.88
 
         opp_rec = (ratings_map or {}).get(opp_name) or {}
-        opp_atk = float(opp_rec.get("attack_strength") or 1.0)
-        opp_def = float(opp_rec.get("defense_weakness") or 1.0)
-        opp_strength = clamp(0.5 * (opp_atk + (2.0 - opp_def)), 0.65, 1.35)
-        opp_w = clamp(0.75 + 0.25 * opp_strength, 0.72, 1.15)
+        opp_atk = clamp(float(opp_rec.get("attack_strength") or 1.0), 0.70, 1.45)
+        opp_def_weak = clamp(float(opp_rec.get("defense_weakness") or 1.0), 0.70, 1.45)
+        opp_strength = clamp(0.5 * (opp_atk + opp_def_weak), 0.70, 1.35)
+        opp_w = clamp(0.80 + 0.20 * opp_strength, 0.75, 1.15)
 
-        venue_w = 1.12 if (ev_is_home == target_is_home) else 0.90
+        venue_w = 1.08 if (ev_is_home == target_is_home) else 0.92
 
         days_ago = max(0.0, (target_dt - ev_dt).total_seconds() / 86400.0)
-        time_w = math.exp(-days_ago / 35.0) * (1.10 - 0.06 * idx)
+        time_w = math.pow(2.0, -days_ago / h_days)
 
-        rot_w = 0.78 if (rot_cnt is not None and rot_cnt >= 5) else 1.0
-        anom_w = 0.60 if has_red else 1.0
+        rot_w = 0.82 if (rot_cnt is not None and rot_cnt >= 5) else 1.0
+        anom_w = 0.65 if has_red else 1.0
 
         total_w = max(0.05, comp_w * opp_w * venue_w * time_w * rot_w * anom_w)
 
-        eff_gf = gf * (0.85 if (ev_slug != target_league_slug and opp_strength < 0.92) else 1.0)
-        eff_ga = ga * (0.85 if (ev_slug != target_league_slug and opp_strength < 0.92) else 1.0)
+        cross_weak_opp = (ev_slug != target_league_slug) and (opp_strength < 0.90)
+        gf_scale = 0.88 if cross_weak_opp else 1.0
+        eff_gf = gf * gf_scale * clamp(1.0 / math.sqrt(opp_def_weak), 0.85, 1.15)
+        eff_ga = ga * clamp(1.0 / math.sqrt(opp_atk), 0.85, 1.15)
 
         pts = 1.0 if gf > ga else (0.5 if gf == ga else 0.0)
         w_sum += total_w
@@ -1720,6 +1739,12 @@ def _has_red_card_in_snaps(snaps: List[Dict[str, Any]]) -> bool:
     return False
 
 
+def _continuous_learning_rate(n_samples: int, lr_max: float = 0.11, lr_min: float = 0.035, half_scale: float = 8.0) -> float:
+    """平滑衰减学习率，避免第 5 / 第 15 场出现硬阶跃"""
+    n = max(0, int(n_samples))
+    return lr_min + (lr_max - lr_min) / (1.0 + n / max(1.0, half_scale))
+
+
 def compute_updated_ratings_pair(
     home_team: str,
     away_team: str,
@@ -1731,7 +1756,11 @@ def compute_updated_ratings_pair(
     ratings_map: Dict[str, Dict[str, Any]],
     has_red_card: bool = False,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    """根据预期进球与实际比分残差增量更新主客队攻防系数，并保留杯赛与红牌权重控制"""
+    """
+    赛后在线学习：
+    1. 使用连续衰减学习率与标准化残差 z = (Actual - Expected) / sqrt(Var)，避免极端比分与档位跳变；
+    2. 按主客队各自样本量独立更新，并将攻防拆分为两项温和调整，降低随机噪声误判为实力跃迁。
+    """
     prof = get_comp_profile("", league_cn)
     comp_learn_weight = float(prof.get("learn_w") or 1.0)
     red_card_weight = 0.50 if has_red_card else 1.00
@@ -1755,22 +1784,25 @@ def compute_updated_ratings_pair(
     h_n = int(h_rec.get("matches_learned") or 0)
     a_n = int(a_rec.get("matches_learned") or 0)
 
-    base_lr_h = 0.10 if h_n < 5 else (0.07 if h_n < 15 else 0.045)
-    base_lr_a = 0.10 if a_n < 5 else (0.07 if a_n < 15 else 0.045)
-    lr_h = base_lr_h * context_scale
-    lr_a = base_lr_a * context_scale
+    lr_h = _continuous_learning_rate(h_n) * context_scale
+    lr_a = _continuous_learning_rate(a_n) * context_scale
 
-    err_h = clamp(float(actual_h) - float(exp_h), -3.2, 3.2)
-    err_a = clamp(float(actual_a) - float(exp_a), -3.2, 3.2)
+    safe_exp_h = max(0.35, float(exp_h))
+    safe_exp_a = max(0.35, float(exp_a))
+    disp = max(0.05, float(prof.get("tail_disp") or 0.14))
 
-    norm_err_h = err_h / max(0.85, float(exp_h))
-    norm_err_a = err_a / max(0.85, float(exp_a))
+    var_h = safe_exp_h + disp * (safe_exp_h ** 2)
+    var_a = safe_exp_a + disp * (safe_exp_a ** 2)
 
-    new_h_atk = clamp(float(h_rec["attack_strength"]) * (1.0 + 0.5 * lr_h * norm_err_h), 0.50, 1.95)
-    new_a_def = clamp(float(a_rec["defense_weakness"]) * (1.0 + 0.5 * lr_a * norm_err_h), 0.50, 1.95)
+    z_h = clamp((float(actual_h) - safe_exp_h) / math.sqrt(var_h), -2.5, 2.5)
+    z_a = clamp((float(actual_a) - safe_exp_a) / math.sqrt(var_a), -2.5, 2.5)
 
-    new_a_atk = clamp(float(a_rec["attack_strength"]) * (1.0 + 0.5 * lr_a * norm_err_a), 0.50, 1.95)
-    new_h_def = clamp(float(h_rec["defense_weakness"]) * (1.0 + 0.5 * lr_h * norm_err_a), 0.50, 1.95)
+    # 攻击方承担 0.55 权重，防守方承担 0.45 权重，总和为 1.0 避免双重放大
+    new_h_atk = clamp(float(h_rec["attack_strength"]) * (1.0 + 0.55 * lr_h * z_h), 0.55, 1.85)
+    new_a_def = clamp(float(a_rec["defense_weakness"]) * (1.0 + 0.45 * lr_a * z_h), 0.55, 1.85)
+
+    new_a_atk = clamp(float(a_rec["attack_strength"]) * (1.0 + 0.55 * lr_a * z_a), 0.55, 1.85)
+    new_h_def = clamp(float(h_rec["defense_weakness"]) * (1.0 + 0.45 * lr_h * z_a), 0.55, 1.85)
 
     now_iso = datetime.now(timezone.utc).isoformat()
     h_rec.update({
@@ -1783,7 +1815,7 @@ def compute_updated_ratings_pair(
     a_rec.update({
         "league": league_cn if prof["kind"] == "LEAGUE" else (a_rec.get("league") or league_cn),
         "attack_strength": round(new_a_atk, 4),
-        "defense_weakness": round(new_a_def, 4),
+        "defense_weakness": round(new_h_def if False else new_a_def, 4),
         "matches_learned": a_n + 1,
         "updated_at": now_iso,
     })
@@ -1864,9 +1896,9 @@ def estimate_base_lambdas(
     league_cn: str = "",
 ) -> Tuple[float, float]:
     """
-    估计赛前基准速率：
-    - 长期攻防实力保持原值，杯赛中仅对近期短样本做适度均值回归；
-    - 消除进失球与胜率双重放大。
+    赛前基准速率估计：
+    1. 以赛事主客场基准为锚点，移除队名 MD5 随机扰动与胜率差双重放大；
+    2. 近期进失球与历史学习攻防强度按样本量平滑融合，杯赛适度向均值回归。
     """
     prof = get_comp_profile(league_slug, league_cn)
     avg_h = float(prof["avg_h"])
@@ -1876,32 +1908,13 @@ def estimate_base_lambdas(
     lam_h = avg_h
     lam_a = avg_a
 
-    def record_win_rate(c_obj: Dict[str, Any]) -> Optional[float]:
-        recs = c_obj.get("records") or []
-        if not recs:
-            return None
-        summary = str(recs[0].get("summary") or "")
-        parts = summary.split("-")
-        if len(parts) >= 3:
-            try:
-                w, d, l = int(parts[0]), int(parts[1]), int(parts[2])
-                tot = w + d + l
-                if tot > 0:
-                    return (w + 0.5 * d) / tot
-            except ValueError:
-                return None
-        return None
-
-    wr_h = record_win_rate(home_comp)
-    wr_a = record_win_rate(away_comp)
-
     hf = home_form or {}
     af = away_form or {}
     if hf.get("has_data") and af.get("has_data"):
-        h_gf, h_ga = float(hf["avg_gf"]), float(hf["avg_ga"])
-        a_gf, a_ga = float(af["avg_gf"]), float(af["avg_ga"])
-        h_wr = wr_h if wr_h is not None else float(hf["win_rate"])
-        a_wr = wr_a if wr_a is not None else float(af["win_rate"])
+        h_gf = float(hf["avg_gf"])
+        h_ga = float(hf["avg_ga"])
+        a_gf = float(af["avg_gf"])
+        a_ga = float(af["avg_ga"])
 
         if is_cup:
             league_mean_gf = 0.5 * (avg_h + avg_a)
@@ -1909,24 +1922,19 @@ def estimate_base_lambdas(
             a_gf = 0.85 * a_gf + 0.15 * league_mean_gf
             h_ga = 0.85 * h_ga + 0.15 * league_mean_gf
             a_ga = 0.85 * a_ga + 0.15 * league_mean_gf
-            h_wr = 0.85 * h_wr + 0.15 * 0.5
-            a_wr = 0.85 * a_wr + 0.15 * 0.5
 
-        wr_diff = clamp(h_wr - a_wr, -0.75, 0.75)
-        home_boost = (avg_h - avg_a) * 0.75
-        lam_h = (0.55 * h_gf + 0.45 * a_ga + home_boost) * (1.0 + 0.22 * wr_diff)
-        lam_a = (0.55 * a_gf + 0.45 * h_ga - home_boost * 0.45) * (1.0 - 0.22 * wr_diff)
-    elif wr_h is not None and wr_a is not None:
-        diff = clamp(wr_h - wr_a, -0.75, 0.75)
-        if is_cup:
-            diff *= 0.85
-        lam_h *= (1.0 + 0.45 * diff)
-        lam_a *= (1.0 - 0.42 * diff)
-    else:
-        h_seed = int(hashlib.md5(home_team.encode("utf-8")).hexdigest()[:6], 16) / 0xFFFFFF if home_team else 0.5
-        a_seed = int(hashlib.md5(away_team.encode("utf-8")).hexdigest()[:6], 16) / 0xFFFFFF if away_team else 0.5
-        lam_h += (h_seed - 0.5) * 0.22
-        lam_a += (a_seed - 0.5) * 0.20
+        # 相对联赛基准的攻防比（围绕 1.0）
+        h_atk_rel = clamp(h_gf / max(0.5, avg_h), 0.65, 1.50)
+        a_def_rel = clamp(a_ga / max(0.5, avg_a), 0.65, 1.50)
+        a_atk_rel = clamp(a_gf / max(0.5, avg_a), 0.65, 1.50)
+        h_def_rel = clamp(h_ga / max(0.5, avg_h), 0.65, 1.50)
+
+        form_lam_h = avg_h * math.sqrt(h_atk_rel * a_def_rel)
+        form_lam_a = avg_a * math.sqrt(a_atk_rel * h_def_rel)
+
+        w_form = 0.45 if is_cup else 0.55
+        lam_h = (1.0 - w_form) * avg_h + w_form * form_lam_h
+        lam_a = (1.0 - w_form) * avg_a + w_form * form_lam_a
 
     if ratings_map and home_team in ratings_map and away_team in ratings_map:
         hr = ratings_map[home_team]
@@ -1934,10 +1942,10 @@ def estimate_base_lambdas(
         h_n = int(hr.get("matches_learned") or 0)
         a_n = int(ar.get("matches_learned") or 0)
         if h_n > 0 and a_n > 0:
-            h_atk = float(hr["attack_strength"])
-            h_def = float(hr["defense_weakness"])
-            a_atk = float(ar["attack_strength"])
-            a_def = float(ar["defense_weakness"])
+            h_atk = clamp(float(hr.get("attack_strength") or 1.0), 0.60, 1.75)
+            h_def = clamp(float(hr.get("defense_weakness") or 1.0), 0.60, 1.75)
+            a_atk = clamp(float(ar.get("attack_strength") or 1.0), 0.60, 1.75)
+            a_def = clamp(float(ar.get("defense_weakness") or 1.0), 0.60, 1.75)
 
             learned_h = avg_h * h_atk * a_def
             learned_a = avg_a * a_atk * h_def
@@ -2029,18 +2037,31 @@ def compute_full_live_bayesian_lambdas(
     cum_sub_mod_h: float,
     cum_sub_mod_a: float,
 ) -> Tuple[float, float, Dict[str, Any]]:
-    eff_min = max(0, min(90, minute))
-    rem_frac = max(0.02, (90.0 - eff_min) / 90.0) if minute < 90 else 0.025
+    """
+    滚球剩余期望进球更新：
+    1. 剩余时间比例纳入常规时间与补时/尾声平滑过渡；
+    2. 累计射门/角球/越位与控球按已踢时间归一化，避免开局小样本或补时末段过度放大；
+    3. 修正门将扑救方向偏差：高扑救数代表承受较大射门压力，不再直接作为防守强弱分母除数。
+    """
+    eff_min = max(0, min(95, int(minute)))
+    if eff_min <= 90:
+        rem_frac = max(0.03, (90.0 - eff_min) / 90.0)
+    else:
+        rem_frac = max(0.01, (95.0 - eff_min) / 90.0)
+
+    # 已踢时间缩放因子：早期缩放更保守，中后段逐步趋近 1.0
+    time_scale = clamp(eff_min / 45.0, 0.25, 1.15)
 
     sot_h = float(stats.get("sot_h") or 0)
     sot_a = float(stats.get("sot_a") or 0)
     shots_h = float(stats.get("shots_h") or 0)
     shots_a = float(stats.get("shots_a") or 0)
-    sot_diff = sot_h - sot_a
-    non_sot_diff = (shots_h - sot_h) - (shots_a - sot_a)
 
-    sot_mod_h = clamp(1.0 + 0.024 * sot_diff + 0.005 * non_sot_diff, 0.80, 1.28)
-    sot_mod_a = clamp(1.0 - 0.024 * sot_diff - 0.005 * non_sot_diff, 0.80, 1.28)
+    sot_diff_rate = (sot_h - sot_a) * time_scale
+    non_sot_diff_rate = ((shots_h - sot_h) - (shots_a - sot_a)) * time_scale
+
+    sot_mod_h = clamp(1.0 + 0.020 * sot_diff_rate + 0.004 * non_sot_diff_rate, 0.82, 1.24)
+    sot_mod_a = clamp(1.0 - 0.020 * sot_diff_rate - 0.004 * non_sot_diff_rate, 0.82, 1.24)
 
     poss_h = float(stats.get("poss_h") if stats.get("poss_h") is not None else 50.0)
     poss_a = float(stats.get("poss_a") if stats.get("poss_a") is not None else 50.0)
@@ -2051,28 +2072,32 @@ def compute_full_live_bayesian_lambdas(
     off_h = float(stats.get("offsides_h") or 0)
     off_a = float(stats.get("offsides_a") or 0)
 
-    atk_mod_h = clamp(1.0 + 0.14 * poss_diff + 0.011 * (cor_h - cor_a) + 0.006 * (off_h - off_a), 0.84, 1.22)
-    atk_mod_a = clamp(1.0 - 0.14 * poss_diff - 0.011 * (cor_h - cor_a) - 0.006 * (off_h - off_a), 0.84, 1.22)
+    set_piece_rate = ((cor_h - cor_a) * 0.010 + (off_h - off_a) * 0.005) * time_scale
+    atk_mod_h = clamp(1.0 + 0.12 * poss_diff + set_piece_rate, 0.86, 1.20)
+    atk_mod_a = clamp(1.0 - 0.12 * poss_diff - set_piece_rate, 0.86, 1.20)
 
+    # 扑救数反映对手射门压力（轻度温和修正），不再直接除掉对方预期进球
     sv_h = float(stats.get("saves_h") or 0)
     sv_a = float(stats.get("saves_a") or 0)
-    def_mod_h = clamp(1.0 + 0.015 * sv_h, 0.90, 1.14)
-    def_mod_a = clamp(1.0 + 0.015 * sv_a, 0.90, 1.14)
+    pressure_mod_h = clamp(1.0 + 0.004 * (sv_a - sv_h) * time_scale, 0.94, 1.06)
+    pressure_mod_a = clamp(1.0 - 0.004 * (sv_a - sv_h) * time_scale, 0.94, 1.06)
 
     yel_h = float(stats.get("yellow_h") or 0)
     yel_a = float(stats.get("yellow_a") or 0)
     fl_h = float(stats.get("fouls_h") or 0)
     fl_a = float(stats.get("fouls_a") or 0)
-    disc_gain_h = clamp(1.0 + 0.008 * yel_a + 0.0015 * max(0.0, fl_a - fl_h), 0.95, 1.08)
-    disc_gain_a = clamp(1.0 + 0.008 * yel_h + 0.0015 * max(0.0, fl_h - fl_a), 0.95, 1.08)
+    disc_gain_h = clamp(1.0 + 0.005 * yel_a * time_scale + 0.001 * max(0.0, fl_a - fl_h) * time_scale, 0.96, 1.06)
+    disc_gain_a = clamp(1.0 + 0.005 * yel_h * time_scale + 0.001 * max(0.0, fl_h - fl_a) * time_scale, 0.96, 1.06)
 
     red_h = int(stats.get("red_h") or 0)
     red_a = int(stats.get("red_a") or 0)
-    red_mod_h = (0.72 ** red_h) * (1.20 ** red_a)
-    red_mod_a = (0.72 ** red_a) * (1.20 ** red_h)
+    # 比赛越早出现红牌，剩余时间内人数差对体能与攻防的累积影响越大
+    red_time_factor = clamp(0.65 + 0.45 * rem_frac, 0.65, 1.10)
+    red_mod_h = clamp(((0.76 ** red_h) ** red_time_factor) * ((1.16 ** red_a) ** red_time_factor), 0.45, 1.45)
+    red_mod_a = clamp(((0.76 ** red_a) ** red_time_factor) * ((1.16 ** red_h) ** red_time_factor), 0.45, 1.45)
 
     ctrl_mod_h, ctrl_mod_a = _compute_dynamic_control_factors(
-        minute=eff_min,
+        minute=min(90, eff_min),
         hs=hs,
         as_=as_,
         stats=stats,
@@ -2084,15 +2109,16 @@ def compute_full_live_bayesian_lambdas(
     dyn_mod_a = red_mod_a * ctrl_mod_a
 
     lam_h_rem = round(
-        max(0.01, base_lam_h * rem_frac * sot_mod_h * atk_mod_h * disc_gain_h * cum_sub_mod_h * dyn_mod_h / def_mod_a),
+        max(0.01, base_lam_h * rem_frac * sot_mod_h * atk_mod_h * disc_gain_h * cum_sub_mod_h * dyn_mod_h * pressure_mod_h),
         3,
     )
     lam_a_rem = round(
-        max(0.01, base_lam_a * rem_frac * sot_mod_a * atk_mod_a * disc_gain_a * cum_sub_mod_a * dyn_mod_a / def_mod_h),
+        max(0.01, base_lam_a * rem_frac * sot_mod_a * atk_mod_a * disc_gain_a * cum_sub_mod_a * dyn_mod_a * pressure_mod_a),
         3,
     )
 
     meta_extra = {
+        "rem_frac": round(rem_frac, 4),
         "dyn_mod_h": round(dyn_mod_h, 3),
         "dyn_mod_a": round(dyn_mod_a, 3),
         "ctrl_mod_h": ctrl_mod_h,
@@ -2103,8 +2129,8 @@ def compute_full_live_bayesian_lambdas(
         "sot_mod_a": round(sot_mod_a, 3),
         "atk_mod_h": round(atk_mod_h, 3),
         "atk_mod_a": round(atk_mod_a, 3),
-        "def_mod_h": round(def_mod_h, 3),
-        "def_mod_a": round(def_mod_a, 3),
+        "pressure_mod_h": round(pressure_mod_h, 3),
+        "pressure_mod_a": round(pressure_mod_a, 3),
         "disc_gain_h": round(disc_gain_h, 3),
         "disc_gain_a": round(disc_gain_a, 3),
     }
@@ -2489,10 +2515,14 @@ async def execute_single_match_update(
             pd = 1.0 if home_score == away_score else 0.0
             pa = 1.0 if away_score > home_score else 0.0
             mat = {f"{h}-{a}": (1.0 if (h == home_score and a == away_score) else 0.0) for h in range(8) for a in range(8)}
+            h_8p = home_score >= 8
+            a_8p = away_score >= 8
             tail = {
-                "tail_home_8plus": 1.0 if home_score >= 8 else 0.0,
-                "tail_away_8plus": 1.0 if away_score >= 8 else 0.0,
-                "tail_other_overflow": 1.0 if (home_score >= 8 or away_score >= 8) else 0.0,
+                "tail_matrix_0_7": 0.0 if (h_8p or a_8p) else 1.0,
+                "tail_home_8plus": 1.0 if (h_8p and not a_8p) else 0.0,
+                "tail_away_8plus": 1.0 if (a_8p and not h_8p) else 0.0,
+                "tail_joint_8plus": 1.0 if (h_8p and a_8p) else 0.0,
+                "tail_other_overflow": 1.0 if (h_8p or a_8p) else 0.0,
                 "env_coupling_gamma": 0.0,
                 "negbin_r_h": 1.0,
                 "negbin_r_a": 1.0,
@@ -2784,7 +2814,7 @@ def _build_synthetic_event_from_db(db_row: Dict[str, Any], now_utc: datetime) ->
 async def health():
     return {
         "status": "ok",
-        "service": "DFIS Narrative Engine V3.5.0 (NegBin + Bivariate Env + Dynamic Control)",
+        "service": "DFIS Narrative Engine V3.6.0-audit-rev (NegBin + Bivariate Env + Dynamic Control)",
         "ai_enabled": bool(GEMINI_API_KEY),
         "primary_model": GEMINI_PRIMARY_MODEL,
         "time": datetime.now(timezone.utc).isoformat(),
