@@ -589,6 +589,155 @@ def compute_outcome_and_matrix(
     return round(p_home, 4), round(p_draw, 4), round(p_away, 4), full_8x8, tail_summary
 
 
+
+def select_realistic_score(
+    score_matrix: Dict[str, float],
+    lam_h: float,
+    lam_a: float,
+    prob_home: float,
+    prob_draw: float,
+    prob_away: float,
+    home_team: str = "主队",
+    away_team: str = "客队",
+) -> Optional[Dict[str, Any]]:
+    """
+    Produce a separate, explainable scenario score recommendation.
+    This does NOT alter the mathematical score matrix or claim a new calibrated
+    exact-score probability. It first selects the strongest 1X2 direction when
+    the lead is >= 5 percentage points, then chooses a score near the expected
+    total-goal and goal-difference centre. Exact matrix probability breaks ties.
+    When 1X2 is close, it uses the expected-goal centre without forcing a result.
+    """
+    try:
+        lh = max(0.0, float(lam_h))
+        la = max(0.0, float(lam_a))
+        probs = {
+            "HOME": clamp(float(prob_home), 0.0, 1.0),
+            "DRAW": clamp(float(prob_draw), 0.0, 1.0),
+            "AWAY": clamp(float(prob_away), 0.0, 1.0),
+        }
+    except (TypeError, ValueError):
+        return None
+
+    candidates: List[Tuple[int, int, float]] = []
+    for key, raw_prob in (score_matrix or {}).items():
+        match = re.fullmatch(r"(\\d+)-(\\d+)", str(key).strip())
+        if not match:
+            continue
+        h, a = int(match.group(1)), int(match.group(2))
+        if h > 7 or a > 7:
+            continue
+        try:
+            probability = max(0.0, float(raw_prob))
+        except (TypeError, ValueError):
+            continue
+        if probability > 0.0:
+            candidates.append((h, a, probability))
+
+    if not candidates:
+        return None
+
+    ranked_outcomes = sorted(probs.items(), key=lambda item: item[1], reverse=True)
+    best_outcome, best_outcome_prob = ranked_outcomes[0]
+    second_outcome_prob = ranked_outcomes[1][1]
+    direction_gap = max(0.0, best_outcome_prob - second_outcome_prob)
+    direction_is_clear = direction_gap >= 0.05
+
+    expected_total = lh + la
+    target_total = int(clamp(math.floor(expected_total + 0.5), 0, 14))
+    expected_margin = lh - la
+
+    if direction_is_clear:
+        if best_outcome == "HOME":
+            target_margin = max(1, int(math.floor(max(0.0, expected_margin) + 0.5)))
+        elif best_outcome == "AWAY":
+            target_margin = -max(1, int(math.floor(max(0.0, -expected_margin) + 0.5)))
+        else:
+            target_margin = 0
+
+        directional = [
+            item for item in candidates
+            if (
+                (best_outcome == "HOME" and item[0] > item[1])
+                or (best_outcome == "DRAW" and item[0] == item[1])
+                or (best_outcome == "AWAY" and item[0] < item[1])
+            )
+        ]
+    else:
+        target_margin = int(math.floor(expected_margin + 0.5)) if expected_margin >= 0 else int(math.ceil(expected_margin - 0.5))
+        directional = candidates
+
+    if not directional:
+        directional = candidates
+
+    # First stay close to the match's expected total and expected result margin.
+    # Then use distance from the two individual lambdas; exact matrix probability
+    # is the final tie-break, not a probability override.
+    def candidate_key(item: Tuple[int, int, float]) -> Tuple[float, float, float, float]:
+        h, a, probability = item
+        total_error = abs((h + a) - target_total)
+        margin_error = abs((h - a) - target_margin)
+        goal_centre_error = (
+            ((h - lh) ** 2) / max(0.75, lh + 0.5)
+            + ((a - la) ** 2) / max(0.75, la + 0.5)
+        )
+        return (total_error, margin_error, goal_centre_error, -probability)
+
+    selected = min(directional, key=candidate_key)
+    selected_h, selected_a, selected_probability = selected
+
+    global_top = max(candidates, key=lambda item: item[2])
+    global_top_score = f"{global_top[0]}-{global_top[1]}"
+    outcome_labels = {
+        "HOME": f"{home_team}胜方向",
+        "DRAW": "平局方向",
+        "AWAY": f"{away_team}胜方向",
+    }
+    direction_label = outcome_labels[best_outcome]
+    confidence_label = (
+        "方向较明确" if direction_gap >= 0.15
+        else ("方向有倾向" if direction_gap >= 0.08 else "方向接近")
+    )
+
+    if direction_is_clear:
+        reason = (
+            f"胜平负最强方向为{direction_label}，领先第二方向"
+            f"{direction_gap * 100:.1f}个百分点；在该方向的候选比分中，"
+            f"优先选择总进球接近λ合计 {expected_total:.2f}、"
+            f"净胜球接近λ差 {expected_margin:+.2f} 的场景，"
+            "精确比分矩阵概率用于同档候选排序。"
+        )
+    else:
+        reason = (
+            f"胜平负前两项仅相差{direction_gap * 100:.1f}个百分点，"
+            f"方向不够明确；不强制指定胜负，优先选择最接近主客队"
+            f"预期进球中枢（λ {lh:.2f} - {la:.2f}）的比分，"
+            "精确比分矩阵概率用于同档候选排序。"
+        )
+
+    return {
+        "home_goals": selected_h,
+        "away_goals": selected_a,
+        "score": f"{selected_h}-{selected_a}",
+        "matrix_probability": round(selected_probability, 6),
+        "model_top_score": global_top_score,
+        "model_top_probability": round(global_top[2], 6),
+        "same_as_model_top": selected_h == global_top[0] and selected_a == global_top[1],
+        "preferred_outcome": best_outcome,
+        "preferred_outcome_probability": round(best_outcome_prob, 6),
+        "direction_gap": round(direction_gap, 6),
+        "direction_label": direction_label,
+        "direction_confidence": confidence_label,
+        "target_total_goals": target_total,
+        "target_goal_difference": target_margin,
+        "lambda_home": round(lh, 3),
+        "lambda_away": round(la, 3),
+        "method": "outcome_first_expected_goal_centre_v1",
+        "is_probability_prediction": False,
+        "reason": reason,
+    }
+
+
 def compute_goal_market_probs(
     lam_h_rem: float,
     lam_a_rem: float,
@@ -3920,6 +4069,21 @@ async def execute_single_match_update(
         f"主胜 {p_h*100:.1f}% / 平局 {p_d*100:.1f}% / 客胜 {p_a*100:.1f}%"
     )
 
+    # Only scheduled fixtures receive a pre-match scenario score. Live and
+    # finished score matrices retain their existing meaning and presentation.
+    realistic_score_pick = None
+    if norm_status == "SCHEDULED":
+        realistic_score_pick = select_realistic_score(
+            score_matrix=score_matrix,
+            lam_h=lam_h,
+            lam_a=lam_a,
+            prob_home=p_h,
+            prob_draw=p_d,
+            prob_away=p_a,
+            home_team=home_team,
+            away_team=away_team,
+        )
+
     meta_payload: Dict[str, Any] = {
         "is_manual_force": bool(is_manual_force),
         "ai_status": ai_status,
@@ -3929,6 +4093,7 @@ async def execute_single_match_update(
         "lam_h": lam_h,
         "lam_a": lam_a,
         "lam_total": round(lam_h + lam_a, 3),
+        "realistic_score": realistic_score_pick,
         "derived_process_features": derive_match_process_features(box_stats),
         "home_score": home_score,
         "away_score": away_score,
