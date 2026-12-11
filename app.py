@@ -590,6 +590,70 @@ def compute_outcome_and_matrix(
 
 
 
+def compute_outcome_from_live_scoreline_distribution(
+    scoreline_distribution: Dict[str, float],
+) -> Tuple[float, float, float, Dict[str, float], Dict[str, float]]:
+    """Aggregate the dynamic joint scoreline distribution without refitting it to independent goal counts."""
+    p_home = p_draw = p_away = 0.0
+    raw_matrix: Dict[str, float] = {}
+    tail_matrix_0_7 = 0.0
+    tail_home_8plus = 0.0
+    tail_away_8plus = 0.0
+    tail_joint_8plus = 0.0
+
+    for score, raw_prob in scoreline_distribution.items():
+        try:
+            home_final, away_final = (int(part) for part in score.split("-", 1))
+            prob = max(0.0, float(raw_prob))
+        except (TypeError, ValueError):
+            continue
+        if prob <= 0.0:
+            continue
+        if home_final > away_final:
+            p_home += prob
+        elif home_final == away_final:
+            p_draw += prob
+        else:
+            p_away += prob
+
+        home_overflow = home_final >= 8
+        away_overflow = away_final >= 8
+        if home_overflow and away_overflow:
+            tail_joint_8plus += prob
+        elif home_overflow:
+            tail_home_8plus += prob
+        elif away_overflow:
+            tail_away_8plus += prob
+        else:
+            tail_matrix_0_7 += prob
+            key = f"{home_final}-{away_final}"
+            raw_matrix[key] = raw_matrix.get(key, 0.0) + prob
+
+    total = p_home + p_draw + p_away
+    if total <= 0.0:
+        return 0.0, 0.0, 0.0, {f"{h}-{a}": 0.0 for h in range(8) for a in range(8)}, {
+            "tail_matrix_0_7": 0.0, "tail_home_8plus": 0.0,
+            "tail_away_8plus": 0.0, "tail_joint_8plus": 0.0,
+            "tail_other_overflow": 0.0, "scoreline_distribution_mass": 0.0,
+        }
+
+    full_matrix = {
+        f"{h}-{a}": round(raw_matrix.get(f"{h}-{a}", 0.0) / total, 8)
+        for h in range(8) for a in range(8)
+    }
+    tail = {
+        "tail_matrix_0_7": round(tail_matrix_0_7 / total, 8),
+        "tail_home_8plus": round(tail_home_8plus / total, 8),
+        "tail_away_8plus": round(tail_away_8plus / total, 8),
+        "tail_joint_8plus": round(tail_joint_8plus / total, 8),
+        "tail_other_overflow": round((tail_home_8plus + tail_away_8plus + tail_joint_8plus) / total, 8),
+        "scoreline_distribution_mass": round(total, 8),
+        "scoreline_model": "minute_step_competing_hazards_joint_scoreline_v2",
+    }
+    return round(p_home / total, 4), round(p_draw / total, 4), round(p_away / total, 4), full_matrix, tail
+
+
+
 def select_realistic_score(
     score_matrix: Dict[str, float],
     lam_h: float,
@@ -2023,10 +2087,10 @@ def compute_dynamic_hazard_lambdas(
             "score_transition_steps": 0,
         }
 
-    # 概率质量按当前净胜球差分布演化。每个 0.5 分钟步长内最多发生一次进球事件；
-    # 由主/客危险率决定转移方向，因此领先、落后和平局状态会随着模拟进球而更新。
+    # 保留完整的双方进球增量状态，而不只保留净胜球差。
+    # 危险率仍只依赖净胜球差，因此状态转移计算保持一致；完整状态用于直接生成最终比分矩阵。
     step_size = 0.5
-    score_diff_dist: Dict[int, float] = {int(hs) - int(as_): 1.0}
+    scoreline_dist: Dict[Tuple[int, int], float] = {(0, 0): 1.0}
     expected_h = 0.0
     expected_a = 0.0
     steps = 0
@@ -2035,11 +2099,12 @@ def compute_dynamic_hazard_lambdas(
     while t < end_m - 1e-9:
         dt = min(step_size, end_m - t)
         mid_u = t + 0.5 * dt
-        next_dist: Dict[int, float] = {}
+        next_dist: Dict[Tuple[int, int], float] = {}
 
-        for score_diff, state_prob in score_diff_dist.items():
+        for (goals_h, goals_a), state_prob in scoreline_dist.items():
             if state_prob <= 1e-12:
                 continue
+            score_diff = (int(hs) + goals_h) - (int(as_) + goals_a)
             dyn_state_h = _state_for_score_difference(state_h, score_diff, mid_u)
             dyn_state_a = _state_for_score_difference(state_a, -score_diff, mid_u)
 
@@ -2083,26 +2148,31 @@ def compute_dynamic_hazard_lambdas(
                 p_no_goal = max(0.0, 1.0 - p_h_goal - p_a_goal)
 
             mass = state_prob
-            next_dist[score_diff] = next_dist.get(score_diff, 0.0) + mass * p_no_goal
-            next_dist[score_diff + 1] = next_dist.get(score_diff + 1, 0.0) + mass * p_h_goal
-            next_dist[score_diff - 1] = next_dist.get(score_diff - 1, 0.0) + mass * p_a_goal
+            next_dist[(goals_h, goals_a)] = next_dist.get((goals_h, goals_a), 0.0) + mass * p_no_goal
+            next_dist[(goals_h + 1, goals_a)] = next_dist.get((goals_h + 1, goals_a), 0.0) + mass * p_h_goal
+            next_dist[(goals_h, goals_a + 1)] = next_dist.get((goals_h, goals_a + 1), 0.0) + mass * p_a_goal
             expected_h += mass * p_h_goal
             expected_a += mass * p_a_goal
 
         # 浮点误差下重新归一，保持每一步概率质量为 1。
         total_mass = sum(next_dist.values())
         if total_mass > 0.0:
-            score_diff_dist = {k: v / total_mass for k, v in next_dist.items()}
+            scoreline_dist = {k: v / total_mass for k, v in next_dist.items()}
         else:
-            score_diff_dist = {int(hs) - int(as_): 1.0}
+            scoreline_dist = {(0, 0): 1.0}
         t += dt
         steps += 1
 
     lam_h_rem = round(clamp(expected_h, 0.0, 3.80), 3)
     lam_a_rem = round(clamp(expected_a, 0.0, 3.80), 3)
-    p_home_lead = sum(p for diff, p in score_diff_dist.items() if diff > 0)
-    p_level = sum(p for diff, p in score_diff_dist.items() if diff == 0)
-    p_away_lead = sum(p for diff, p in score_diff_dist.items() if diff < 0)
+    p_home_lead = sum(p for (gh, ga), p in scoreline_dist.items() if int(hs) + gh > int(as_) + ga)
+    p_level = sum(p for (gh, ga), p in scoreline_dist.items() if int(hs) + gh == int(as_) + ga)
+    p_away_lead = sum(p for (gh, ga), p in scoreline_dist.items() if int(hs) + gh < int(as_) + ga)
+    scoreline_probs = {
+        f"{int(hs) + gh}-{int(as_) + ga}": round(prob, 10)
+        for (gh, ga), prob in scoreline_dist.items()
+        if prob > 1e-12
+    }
 
     meta_extra = {
         "hazard_integral_h": lam_h_rem,
@@ -2133,8 +2203,9 @@ def compute_dynamic_hazard_lambdas(
         "state_tags_a": state_a.tags,
         "spd_h": state_h.spd,
         "spd_a": state_a.spd,
-        "score_transition_model": "minute_step_competing_hazards",
+        "score_transition_model": "minute_step_competing_hazards_joint_scoreline_v2",
         "score_transition_steps": steps,
+        "scoreline_distribution": scoreline_probs,
         "projected_score_state_probs": {
             "home_leading": round(p_home_lead, 4),
             "level": round(p_level, 4),
@@ -4125,12 +4196,19 @@ async def execute_single_match_update(
             )
             extra["bench_mod_h"] = round(cum_sub_h, 3)
             extra["bench_mod_a"] = round(cum_sub_a, 3)
-            ph, pd, pa, mat, tail = compute_outcome_and_matrix(
-                lh_rem, la_rem, home_score, away_score,
-                use_dc=False, base_disp=base_disp,
-                openness_score=openness_score, uncertainty_score=uncertainty_score,
-                is_live=True,
-            )
+            scoreline_distribution = extra.get("scoreline_distribution") or {}
+            if scoreline_distribution:
+                ph, pd, pa, mat, tail = compute_outcome_from_live_scoreline_distribution(
+                    scoreline_distribution
+                )
+            else:
+                # Backward-compatible fallback for snapshots lacking joint scoreline states.
+                ph, pd, pa, mat, tail = compute_outcome_and_matrix(
+                    lh_rem, la_rem, home_score, away_score,
+                    use_dc=False, base_disp=base_disp,
+                    openness_score=openness_score, uncertainty_score=uncertainty_score,
+                    is_live=True,
+                )
             merged_extra = dict(extra)
             merged_extra.update(tail)
             return adj_h, adj_a, lh_rem, la_rem, ph, pd, pa, mat, merged_extra
