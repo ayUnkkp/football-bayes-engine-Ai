@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import httpx
@@ -13,9 +14,16 @@ class ESPNError(RuntimeError):
 
 class ESPNClient:
     BASE_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer"
+    FALLBACK_BASE_URL = "https://site.web.api.espn.com/apis/site/v2/sports/soccer"
 
-    def __init__(self, *, timeout_seconds: float = 20.0) -> None:
-        self._http = httpx.AsyncClient(
+    def __init__(
+        self,
+        *,
+        timeout_seconds: float = 20.0,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self._owns_http = http_client is None
+        self._http = http_client or httpx.AsyncClient(
             base_url=self.BASE_URL,
             timeout=timeout_seconds,
             headers={
@@ -30,17 +38,31 @@ class ESPNClient:
             },
         )
 
+    async def _get(self, path: str, *, params: dict[str, str]) -> httpx.Response:
+        """Retry ESPN's equivalent web API host when the primary host returns 403."""
+        response = await self._http.get(f"{self.BASE_URL}/{path.lstrip('/')}", params=params)
+        if response.status_code != 403:
+            return response
+
+        logging.getLogger(__name__).warning(
+            "ESPN primary host returned 403; retrying alternate host path=%s", path
+        )
+        return await self._http.get(
+            f"{self.FALLBACK_BASE_URL}/{path.lstrip('/')}", params=params
+        )
+
     async def __aenter__(self) -> ESPNClient:
         return self
 
     async def __aexit__(self, *_: object) -> None:
-        await self._http.aclose()
+        if self._owns_http:
+            await self._http.aclose()
 
     async def scoreboard(self, league_slug: str, *, dates: str | None = None) -> list[dict[str, Any]]:
         """Fetch one league scoreboard; dates accepts YYYYMM or YYYYMMDD."""
         params = {"dates": dates} if dates else {}
         try:
-            response = await self._http.get(f"/{league_slug}/scoreboard", params=params)
+            response = await self._get(f"{league_slug}/scoreboard", params=params)
             response.raise_for_status()
             payload = response.json()
         except (httpx.HTTPError, ValueError) as exc:
@@ -53,8 +75,8 @@ class ESPNClient:
     async def summary(self, league_slug: str, event_id: str | int) -> dict[str, Any]:
         """Fetch one ESPN match detail payload for field-by-field enrichment."""
         try:
-            response = await self._http.get(
-                f"/{league_slug}/summary", params={"event": str(event_id)}
+            response = await self._get(
+                f"{league_slug}/summary", params={"event": str(event_id)}
             )
             response.raise_for_status()
             payload = response.json()
