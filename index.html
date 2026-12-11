@@ -68,8 +68,8 @@
         </div>
       </section>
 
-      <!-- 右侧比赛详情（手机端为全屏覆盖窗口 z-40，桌面端为常规右侧栏） -->
-      <section id="detailPanel" class="hidden lg:block lg:col-span-8 space-y-4">
+      <!-- 右侧比赛详情（手机端为全屏覆盖窗口 z-40，桌面端为 sticky 吸顶固定右侧栏） -->
+      <section id="detailPanel" class="hidden lg:block lg:col-span-8 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto custom-scroll lg:pr-1 space-y-4">
         <div class="p-8 rounded-2xl bg-slate-900/70 border border-slate-800 text-center text-slate-400 text-sm">
           从左侧选择一场比赛查看首发拆解、实时战况解读与赛后长文复盘
         </div>
@@ -98,6 +98,58 @@
     let probChartInstance = null;
     let isForceUpdating = false;
     let selectedForceMode = "AUTO";
+
+    const LEAGUE_PRIORITY = {
+      "欧冠": 1,
+      "欧联": 2,
+      "英超": 3,
+      "西甲": 4,
+      "意甲": 5,
+      "德甲": 6,
+      "法甲": 7,
+      "欧协联": 8,
+    };
+
+    function sortMatchesByTimeAndLeague(matches) {
+      return [...(matches || [])].sort((a, b) => {
+        const da = new Date(a.match_date || 0);
+        const db = new Date(b.match_date || 0);
+
+        const validA = !Number.isNaN(da.getTime());
+        const validB = !Number.isNaN(db.getTime());
+        if (!validA && !validB) return 0;
+        if (!validA) return 1;
+        if (!validB) return -1;
+
+        // 1. 先按自然日（YYYY-MM-DD）先后排序
+        const dayA = `${da.getFullYear()}-${String(da.getMonth() + 1).padStart(2, "0")}-${String(da.getDate()).padStart(2, "0")}`;
+        const dayB = `${db.getFullYear()}-${String(db.getMonth() + 1).padStart(2, "0")}-${String(db.getDate()).padStart(2, "0")}`;
+        if (dayA !== dayB) {
+          return dayA.localeCompare(dayB);
+        }
+
+        // 2. 同一天内按联赛优先级排序
+        const pA = LEAGUE_PRIORITY[a.league] ?? 99;
+        const pB = LEAGUE_PRIORITY[b.league] ?? 99;
+        if (pA !== pB) {
+          return pA - pB;
+        }
+
+        // 3. 同一天同一联赛，按具体开球时间先后排序
+        return da.getTime() - db.getTime();
+      });
+    }
+
+    function fmtMatchDateTime(isoStr) {
+      if (!isoStr) return "--:--";
+      const d = new Date(isoStr);
+      if (Number.isNaN(d.getTime())) return "--:--";
+      const mm = String(d.getMonth() + 1).padStart(2, "0");
+      const dd = String(d.getDate()).padStart(2, "0");
+      const hh = String(d.getHours()).padStart(2, "0");
+      const min = String(d.getMinutes()).padStart(2, "0");
+      return `${mm}-${dd} ${hh}:${min}`;
+    }
 
     function getBackendUrl() {
       const saved = localStorage.getItem("dfis_backend_url") || "";
@@ -178,7 +230,7 @@
           document.body.classList.remove("overflow-hidden");
         }
       } else {
-        panel.className = "block lg:col-span-8 space-y-4";
+        panel.className = "block lg:col-span-8 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto custom-scroll lg:pr-1 space-y-4";
         document.body.classList.remove("overflow-hidden");
       }
     }
@@ -208,7 +260,7 @@
         const matchesData = await mRes.json();
         const snapsData = await sRes.json();
 
-        allMatches = Array.isArray(matchesData) ? matchesData : [];
+        allMatches = Array.isArray(matchesData) ? sortMatchesByTimeAndLeague(matchesData) : [];
         snapshotsByMatch = {};
         if (Array.isArray(snapsData)) {
           for (const s of snapsData) {
@@ -218,7 +270,9 @@
         }
 
         if (!selectedMatchId && allMatches.length > 0) {
-          const liveFirst = allMatches.find(m => m.status === "IN_PLAY" || m.status === "PAUSED") || allMatches[0];
+          const visibleMatches = allMatches.filter(m => !isOlderThanOneDay(m));
+          const pool = visibleMatches.length ? visibleMatches : allMatches;
+          const liveFirst = pool.find(m => m.status === "IN_PLAY" || m.status === "PAUSED") || pool[0];
           selectedMatchId = liveFirst.match_id;
         }
 
@@ -650,6 +704,7 @@
       const active = m.match_id === selectedMatchId;
       const isFin = m.status === "FINISHED";
       const isActiveMatch = m.status === "IN_PLAY" || m.status === "PAUSED";
+      const kickoffLabel = fmtMatchDateTime(m.match_date);
 
       const scoreText = (isActiveMatch || isFin)
         ? `<span class="${isActiveMatch ? "text-rose-400 font-bold" : "text-white font-bold"}">${m.home_score ?? 0} - ${m.away_score ?? 0}</span>`
@@ -690,8 +745,12 @@
                ? "bg-slate-800/95 border-sky-500/70 shadow-lg shadow-sky-950/30"
                : "bg-slate-900/75 border-slate-800 hover:border-slate-700"}">
           <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400 mb-1.5">
-            <span>${m.league || ""}</span>
-            <div class="flex items-center gap-1.5">
+            <div class="flex items-center gap-1.5 min-w-0">
+              <span class="font-medium text-slate-300 shrink-0">${m.league || ""}</span>
+              <span class="text-slate-600">·</span>
+              <span class="font-mono text-slate-400 shrink-0">${kickoffLabel}</span>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
               ${statusBadge(m.status)}
               <span class="lg:hidden text-[11px] text-sky-400 font-medium">查看 ›</span>
             </div>
@@ -709,7 +768,8 @@
 
     function renderMatchList() {
       const box = document.getElementById("matchList");
-      const filtered = (allMatches || []).filter(m => {
+      const sortedMatches = sortMatchesByTimeAndLeague(allMatches || []);
+      const filtered = sortedMatches.filter(m => {
         if (currentFilter === "ALL") return true;
         if (currentFilter === "IN_PLAY") return m.status === "IN_PLAY" || m.status === "PAUSED";
         return m.status === currentFilter;
@@ -757,9 +817,17 @@
       renderMatchList();
       renderDetailPanel();
 
-      if (userTriggered && window.innerWidth < 1024) {
+      if (userTriggered) {
         const panel = document.getElementById("detailPanel");
-        if (panel) panel.scrollTop = 0;
+        if (panel) {
+          panel.scrollTo({ top: 0, behavior: "smooth" });
+          if (window.innerWidth >= 1024) {
+            const rect = panel.getBoundingClientRect();
+            if (rect.top < 0) {
+              panel.scrollIntoView({ behavior: "smooth", block: "start" });
+            }
+          }
+        }
       }
     }
 
