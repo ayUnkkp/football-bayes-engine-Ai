@@ -4416,10 +4416,22 @@ async def evaluate_backtest():
     for m in finished_matches:
         snaps = existing_snaps.get(m["match_id"]) or []
         auto_snaps = get_auto_snapshots(snaps)
+        kickoff_raw = m.get("match_date")
+        try:
+            kickoff_dt = datetime.fromisoformat(str(kickoff_raw).replace("Z", "+00:00"))
+            if kickoff_dt.tzinfo is None:
+                kickoff_dt = kickoff_dt.replace(tzinfo=timezone.utc)
+            kickoff_dt = kickoff_dt.astimezone(timezone.utc)
+        except (TypeError, ValueError):
+            kickoff_dt = None
+
         prematch_snaps = [
             s for s in auto_snaps
-            if int(s.get("minute") or 0) == 0
+            if kickoff_dt is not None
+            and int(s.get("minute") or 0) == 0
             and any(k in str(s.get("stage_label") or "") for k in ("赛前", "初盘", "首发", "6小时"))
+            and s.get("created_at")
+            and _parse_iso_utc(s.get("created_at")) < kickoff_dt
         ]
         if not prematch_snaps:
             continue
