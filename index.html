@@ -573,12 +573,10 @@
           }
         }
 
-        // 估算 8+ 尾项（总进球 >= 8 或 任意单队 >= 8 的尾部概率）
         let computedTail = 0;
         if (hasExplicitTail) {
           computedTail = Math.max(0, Number(explicitTailRaw));
         } else {
-          // 近似计算 0..7 之外的尾部质量
           const approxOutside = Math.max(0.002, Math.min(0.15, (1 - Math.min(0.998, sum0to7)) * 1.15));
           computedTail = approxOutside;
         }
@@ -1627,7 +1625,7 @@
 
           ${prematchMatrixSectionHTML}
 
-          <div class="p-4 sm:p-5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-4">
+          <div class="p-3.5 sm:p-5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-3.5 sm:space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 class="text-sm font-bold text-white">${isFin ? "全流程胜算走势与关键节点解说" : "胜平负走势折线与实时战况解说"}</h3>
@@ -1637,7 +1635,7 @@
               </div>
             </div>
 
-            <div class="h-56 sm:h-64 w-full bg-slate-950/50 rounded-xl p-2.5 sm:p-3 border border-slate-800/80">
+            <div class="h-52 sm:h-64 w-full bg-slate-950/50 rounded-xl p-2 sm:p-3 border border-slate-800/80 overflow-hidden">
               <canvas id="probTrendChart"></canvas>
             </div>
 
@@ -1673,6 +1671,7 @@
         probChartInstance = null;
       }
 
+      const isMobile = window.innerWidth < 640;
       const isLight = currentTheme === "light";
       const tickColor = isLight ? "#475569" : "#94a3b8";
       const gridColor = isLight ? "rgba(148, 163, 184, 0.25)" : "rgba(51, 65, 85, 0.28)";
@@ -1734,7 +1733,22 @@
         },
       };
 
+      // X 轴使用紧凑短标签，防止超长斜向文字把左侧 Y 轴顶偏
       const labels = snaps.map((s, idx) => {
+        const meta = getMeta(s);
+        const isPre = isPrematchSnapshot(s);
+        const star = (ev && ev.maxSwingIdx === idx) ? "★" : "";
+        if (!isPre) {
+          const minStr = meta.clock_label && meta.clock_label !== "赛前"
+            ? meta.clock_label
+            : (Number(s.minute || 0) > 0 ? `${s.minute}'` : fmtTimeShort(s.created_at));
+          return `${star}${minStr}`;
+        }
+        return `${star}${fmtTimeShort(s.created_at)}`;
+      });
+
+      // 完整阶段说明保留在 Tooltip 顶部标题中
+      const fullTitles = snaps.map((s, idx) => {
         const meta = getMeta(s);
         const t = fmtTimeShort(s.created_at);
         const clkPart = meta.clock_label ? ` ${meta.clock_label}` : (Number(s.minute || 0) > 0 ? ` ${s.minute}'` : "");
@@ -1747,8 +1761,8 @@
       const pointRadii = snaps.map((s, idx) => {
         const meta = getMeta(s);
         const hasConcreteEvent = Array.isArray(meta.new_events) && meta.new_events.length > 0;
-        if (ev && ev.maxSwingIdx === idx) return 6;
-        if ((ev && ev.turningIndices && ev.turningIndices.has(idx)) || hasConcreteEvent) return 4.5;
+        if (ev && ev.maxSwingIdx === idx) return 5.5;
+        if ((ev && ev.turningIndices && ev.turningIndices.has(idx)) || hasConcreteEvent) return 4;
         return 2.5;
       });
 
@@ -1773,11 +1787,11 @@
               borderColor: isLight ? "#0284c7" : "#38bdf8",
               backgroundColor: gradHome,
               fill: true,
-              borderWidth: 2.4,
+              borderWidth: 2.2,
               tension: 0.38,
               cubicInterpolationMode: "monotone",
               pointRadius: pointRadii,
-              pointHoverRadius: 6.5,
+              pointHoverRadius: 6,
             },
             {
               label: "平局 (%)",
@@ -1785,11 +1799,11 @@
               borderColor: isLight ? "#64748b" : "#94a3b8",
               backgroundColor: "rgba(148, 163, 184, 0.06)",
               fill: false,
-              borderWidth: 2,
+              borderWidth: 1.9,
               tension: 0.38,
               cubicInterpolationMode: "monotone",
               pointRadius: pointRadii,
-              pointHoverRadius: 6,
+              pointHoverRadius: 5.5,
             },
             {
               label: `${m.away_team} 胜 (%)`,
@@ -1797,21 +1811,32 @@
               borderColor: isLight ? "#d97706" : "#fbbf24",
               backgroundColor: gradAway,
               fill: true,
-              borderWidth: 2.4,
+              borderWidth: 2.2,
               tension: 0.38,
               cubicInterpolationMode: "monotone",
               pointRadius: pointRadii,
-              pointHoverRadius: 6.5,
+              pointHoverRadius: 6,
             },
           ],
         },
         options: {
           responsive: true,
           maintainAspectRatio: false,
+          layout: {
+            padding: { left: 0, right: isMobile ? 4 : 8, top: 2, bottom: 0 },
+          },
           interaction: { mode: "index", intersect: false },
           animation: { duration: 450, easing: "easeOutQuart" },
           plugins: {
-            legend: { labels: { color: legendColor, font: { size: 11 }, usePointStyle: true, boxWidth: 8 } },
+            legend: {
+              labels: {
+                color: legendColor,
+                font: { size: isMobile ? 10 : 11 },
+                usePointStyle: true,
+                boxWidth: 7,
+                padding: isMobile ? 8 : 12,
+              },
+            },
             tooltip: {
               backgroundColor: "rgba(15, 23, 42, 0.96)",
               titleColor: "#f8fafc",
@@ -1820,6 +1845,11 @@
               borderWidth: 1,
               padding: 10,
               callbacks: {
+                title(items) {
+                  if (!items || !items.length) return "";
+                  const idx = items[0].dataIndex;
+                  return fullTitles[idx] || items[0].label || "";
+                },
                 afterBody(items) {
                   if (!items || !items.length) return [];
                   const idx = items[0].dataIndex;
@@ -1827,7 +1857,7 @@
                   if (!snap) return [];
                   const meta = getMeta(snap);
                   const dyn = extractMatchDynamics(snap);
-                  const wrapLen = window.innerWidth < 640 ? 20 : 28;
+                  const wrapLen = isMobile ? 20 : 28;
                   const wrapText = (prefix, txt) => {
                     const chunks = String(txt).match(new RegExp(`.{1,${wrapLen}}`, "g")) || [txt];
                     return chunks.map((seg, i) => (i === 0 ? `${prefix}${seg}` : `   ${seg}`));
@@ -1857,13 +1887,26 @@
           },
           scales: {
             x: {
-              ticks: { color: tickColor, maxRotation: 22, autoSkip: true, maxTicksLimit: 7, font: { size: 10 } },
+              ticks: {
+                color: tickColor,
+                maxRotation: 0,
+                minRotation: 0,
+                autoSkip: true,
+                maxTicksLimit: isMobile ? 5 : 8,
+                padding: 4,
+                font: { size: 10 },
+              },
               grid: { color: gridColor },
             },
             y: {
               min: 0,
               max: 100,
-              ticks: { color: tickColor, callback: v => `${v}%`, font: { size: 11 } },
+              ticks: {
+                color: tickColor,
+                callback: v => `${v}%`,
+                padding: 4,
+                font: { size: isMobile ? 10 : 11 },
+              },
               grid: { color: gridColor },
             },
           },
