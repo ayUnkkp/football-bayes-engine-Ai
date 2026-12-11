@@ -1465,7 +1465,7 @@
         const baseMinute = matchMinute
           ? Number(matchMinute[1]) + Number(matchMinute[2] || 0)
           : Math.max(0, Number(latest.minute || 0));
-        const snapshotTime = new Date(latest.created_at || kickoff).getTime();
+        const snapshotTime = Math.max(new Date(latest.created_at || kickoff).getTime(), kickoff.getTime());
         const secondsSinceSnapshot = Number.isFinite(snapshotTime)
           ? Math.max(0, Math.floor((now - snapshotTime) / 1000))
           : 0;
