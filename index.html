@@ -2086,7 +2086,6 @@
         // 在自动刷新、布局重算期间可能短暂回退为全量范围，不能用它覆盖用户缩放。
         if (!probChartViewState) {
           const oldScale = probChartInstance.scales?.x;
-          const oldLength = probChartInstance.data?.labels?.length || 0;
           if (oldScale && Number.isFinite(Number(oldScale.min)) && Number.isFinite(Number(oldScale.max))) {
             const oldMin = Number(oldScale.min);
             const oldMax = Number(oldScale.max);
@@ -2305,7 +2304,7 @@
         }
         const meta = getMeta(s);
         const clockText = String(meta.clock_label || "");
-        const clockMatch = clockText.match(/(\d{1,3})(?:\+(\d{1,2}))?['′]/);
+        const clockMatch = clockText.match(/(\d{1,3})(?:\+(\d{1,2}))?\s*['′]?/);
         const clockMinute = clockMatch
           ? Number(clockMatch[1]) + Number(clockMatch[2] || 0)
           : null;
