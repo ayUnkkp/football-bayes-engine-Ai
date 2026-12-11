@@ -935,8 +935,10 @@ def compute_incremental_proxy_xg(
     late_factor = clamp(1.0 - max(0.0, (float(minute) - 75.0) / 150.0), 0.90, 1.0)
 
     # Shot-process proxy only: scored goals are excluded to avoid target leakage.
-    d_pxg_h = (pen_goals_h * 0.76 + eff_sot_h * 0.105 + d_nonsot_h * 0.018) * late_factor
-    d_pxg_a = (pen_goals_a * 0.76 + eff_sot_a * 0.105 + d_nonsot_a * 0.018) * late_factor
+    # Penalty-goal events are not used as attempts: missed penalties are not
+    # consistently exposed, so adding only scored penalties would bias the proxy.
+    d_pxg_h = (eff_sot_h * 0.105 + d_nonsot_h * 0.018) * late_factor
+    d_pxg_a = (eff_sot_a * 0.105 + d_nonsot_a * 0.018) * late_factor
 
     d_pxg_h = round(clamp(d_pxg_h, 0.0, 2.2), 3)
     d_pxg_a = round(clamp(d_pxg_a, 0.0, 2.2), 3)
