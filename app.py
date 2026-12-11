@@ -14,7 +14,7 @@ import httpx
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="DFIS Football Narrative Engine", version="3.2.8")
+app = FastAPI(title="DFIS Football Narrative Engine", version="3.3.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -61,6 +61,9 @@ ESPN_HEADERS = {
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 GEMINI_PRIMARY_MODEL = "gemini-3.8-flash"
 GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+
+LEAGUE_AVG_HOME_GOALS = 1.48
+LEAGUE_AVG_AWAY_GOALS = 1.18
 
 
 def supa_headers() -> Dict[str, str]:
@@ -760,7 +763,6 @@ async def fetch_team_recent_form(
                 if gf is None or ga is None:
                     continue
 
-                # 用 ESPN 官方 winner 布尔值二次校验，确保本队进球/失球顺序绝对准确
                 if my_c.get("winner") is True and gf < ga:
                     gf, ga = ga, gf
                 elif opp_c.get("winner") is True and gf > ga:
@@ -1338,6 +1340,158 @@ async def evaluate_substitutions_mod_with_ai(
         return fallback_mod()
 
 
+def get_snap_meta(snap: Optional[dict]) -> Dict[str, Any]:
+    if not snap:
+        return {}
+    return (snap.get("top_scores") or {}).get("_dfis_meta") or {}
+
+
+def get_auto_snapshots(snaps: List[dict]) -> List[dict]:
+    return [s for s in snaps if not get_snap_meta(s).get("is_manual_force")]
+
+
+def _get_prematch_expected_goals(
+    match_row: Dict[str, Any],
+    snaps: List[Dict[str, Any]],
+) -> Tuple[float, float]:
+    """提取该场比赛最早的赛前自动快照预期进球，若无快照则使用默认基准"""
+    auto_snaps = get_auto_snapshots(snaps)
+    pre_snaps = [
+        s for s in auto_snaps
+        if int(s.get("minute") or 0) == 0
+        and any(k in str(s.get("stage_label") or "") for k in ("赛前", "首发"))
+    ]
+    base_snap = pre_snaps[0] if pre_snaps else (auto_snaps[0] if auto_snaps else None)
+    if base_snap:
+        meta = get_snap_meta(base_snap)
+        lh = float(meta.get("lam_h") or 0)
+        la = float(meta.get("lam_a") or 0)
+        if lh > 0.1 and la > 0.1:
+            return lh, la
+    return LEAGUE_AVG_HOME_GOALS, LEAGUE_AVG_AWAY_GOALS
+
+
+def compute_updated_ratings_pair(
+    home_team: str,
+    away_team: str,
+    league_cn: str,
+    exp_h: float,
+    exp_a: float,
+    actual_h: int,
+    actual_a: int,
+    ratings_map: Dict[str, Dict[str, Any]],
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """根据预期进球与实际比分的残差，增量更新主客队攻防系数"""
+    h_rec = dict(ratings_map.get(home_team) or {
+        "team_name": home_team,
+        "league": league_cn,
+        "attack_strength": 1.0,
+        "defense_weakness": 1.0,
+        "matches_learned": 0,
+    })
+    a_rec = dict(ratings_map.get(away_team) or {
+        "team_name": away_team,
+        "league": league_cn,
+        "attack_strength": 1.0,
+        "defense_weakness": 1.0,
+        "matches_learned": 0,
+    })
+
+    h_n = int(h_rec.get("matches_learned") or 0)
+    a_n = int(a_rec.get("matches_learned") or 0)
+
+    lr_h = 0.10 if h_n < 5 else (0.07 if h_n < 15 else 0.045)
+    lr_a = 0.10 if a_n < 5 else (0.07 if a_n < 15 else 0.045)
+
+    err_h = clamp(float(actual_h) - float(exp_h), -2.5, 2.5)
+    err_a = clamp(float(actual_a) - float(exp_a), -2.5, 2.5)
+
+    norm_err_h = err_h / max(0.8, float(exp_h))
+    norm_err_a = err_a / max(0.8, float(exp_a))
+
+    new_h_atk = clamp(float(h_rec["attack_strength"]) * (1.0 + 0.5 * lr_h * norm_err_h), 0.55, 1.85)
+    new_a_def = clamp(float(a_rec["defense_weakness"]) * (1.0 + 0.5 * lr_a * norm_err_h), 0.55, 1.85)
+
+    new_a_atk = clamp(float(a_rec["attack_strength"]) * (1.0 + 0.5 * lr_a * norm_err_a), 0.55, 1.85)
+    new_h_def = clamp(float(h_rec["defense_weakness"]) * (1.0 + 0.5 * lr_h * norm_err_a), 0.55, 1.85)
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    h_rec.update({
+        "league": league_cn or h_rec.get("league"),
+        "attack_strength": round(new_h_atk, 4),
+        "defense_weakness": round(new_h_def, 4),
+        "matches_learned": h_n + 1,
+        "updated_at": now_iso,
+    })
+    a_rec.update({
+        "league": league_cn or a_rec.get("league"),
+        "attack_strength": round(new_a_atk, 4),
+        "defense_weakness": round(new_a_def, 4),
+        "matches_learned": a_n + 1,
+        "updated_at": now_iso,
+    })
+
+    ratings_map[home_team] = h_rec
+    ratings_map[away_team] = a_rec
+    return h_rec, a_rec
+
+
+async def persist_learned_match(
+    client: httpx.AsyncClient,
+    match_row: Dict[str, Any],
+    snaps: List[Dict[str, Any]],
+    ratings_map: Dict[str, Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """将单场完赛学习结果写回 team_ratings，并把 matches_history.is_learned 置为 True"""
+    if match_row.get("status") != "FINISHED" or match_row.get("is_learned"):
+        return None
+
+    home_team = str(match_row.get("home_team") or "").strip()
+    away_team = str(match_row.get("away_team") or "").strip()
+    if not home_team or not away_team:
+        return None
+
+    exp_h, exp_a = _get_prematch_expected_goals(match_row, snaps)
+    act_h = int(match_row.get("home_score") or 0)
+    act_a = int(match_row.get("away_score") or 0)
+
+    h_rec, a_rec = compute_updated_ratings_pair(
+        home_team=home_team,
+        away_team=away_team,
+        league_cn=str(match_row.get("league") or ""),
+        exp_h=exp_h,
+        exp_a=exp_a,
+        actual_h=act_h,
+        actual_a=act_a,
+        ratings_map=ratings_map,
+    )
+
+    upsert_headers = dict(supa_headers())
+    upsert_headers["Prefer"] = "resolution=merge-duplicates,return=representation"
+
+    await asyncio.gather(
+        client.post(
+            f"{SUPABASE_URL}/rest/v1/team_ratings?on_conflict=team_name",
+            headers=upsert_headers,
+            json=[h_rec, a_rec],
+        ),
+        client.patch(
+            f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_row['match_id']}",
+            headers=supa_headers(),
+            json={"is_learned": True},
+        ),
+    )
+    match_row["is_learned"] = True
+
+    return {
+        "match_id": match_row["match_id"],
+        "match": f"{home_team} {act_h}-{act_a} {away_team}",
+        "expected": f"{exp_h:.2f}-{exp_a:.2f}",
+        "home_rating": f"攻{h_rec['attack_strength']}/守{h_rec['defense_weakness']} (n={h_rec['matches_learned']})",
+        "away_rating": f"攻{a_rec['attack_strength']}/守{a_rec['defense_weakness']} (n={a_rec['matches_learned']})",
+    }
+
+
 def estimate_base_lambdas(
     comp: Dict[str, Any],
     home_comp: Dict[str, Any],
@@ -1346,9 +1500,10 @@ def estimate_base_lambdas(
     away_team: str = "",
     home_form: Optional[Dict[str, Any]] = None,
     away_form: Optional[Dict[str, Any]] = None,
+    ratings_map: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Tuple[float, float]:
-    lam_h = 1.48
-    lam_a = 1.18
+    lam_h = LEAGUE_AVG_HOME_GOALS
+    lam_a = LEAGUE_AVG_AWAY_GOALS
 
     def record_win_rate(c_obj: Dict[str, Any]) -> Optional[float]:
         recs = c_obj.get("records") or []
@@ -1389,6 +1544,19 @@ def estimate_base_lambdas(
         a_seed = int(hashlib.md5(away_team.encode("utf-8")).hexdigest()[:6], 16) / 0xFFFFFF if away_team else 0.5
         lam_h += (h_seed - 0.5) * 0.22
         lam_a += (a_seed - 0.5) * 0.20
+
+    # 融合数据库自学习战力系数 (team_ratings)
+    if ratings_map and home_team in ratings_map and away_team in ratings_map:
+        hr = ratings_map[home_team]
+        ar = ratings_map[away_team]
+        h_n = int(hr.get("matches_learned") or 0)
+        a_n = int(ar.get("matches_learned") or 0)
+        if h_n > 0 and a_n > 0:
+            learned_h = LEAGUE_AVG_HOME_GOALS * float(hr["attack_strength"]) * float(ar["defense_weakness"])
+            learned_a = LEAGUE_AVG_AWAY_GOALS * float(ar["attack_strength"]) * float(hr["defense_weakness"])
+            w_learn = min(0.65, (min(h_n, a_n) / 10.0) * 0.65)
+            lam_h = (1.0 - w_learn) * lam_h + w_learn * learned_h
+            lam_a = (1.0 - w_learn) * lam_a + w_learn * learned_a
 
     return round(clamp(lam_h, 0.45, 3.5), 3), round(clamp(lam_a, 0.35, 3.2), 3)
 
@@ -1479,14 +1647,20 @@ def compute_full_live_bayesian_lambdas(
     return lam_h_rem, lam_a_rem, meta_extra
 
 
-async def fetch_existing_data(client: httpx.AsyncClient) -> Tuple[Dict[str, dict], Dict[str, List[dict]]]:
-    m_res, s_res = await asyncio.gather(
+async def fetch_existing_data(
+    client: httpx.AsyncClient,
+) -> Tuple[Dict[str, dict], Dict[str, List[dict]], Dict[str, dict]]:
+    m_res, s_res, r_res = await asyncio.gather(
         client.get(
             f"{SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=300",
             headers=supa_headers(),
         ),
         client.get(
             f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.asc&limit=3000",
+            headers=supa_headers(),
+        ),
+        client.get(
+            f"{SUPABASE_URL}/rest/v1/team_ratings?select=*&limit=1000",
             headers=supa_headers(),
         ),
     )
@@ -1500,17 +1674,12 @@ async def fetch_existing_data(client: httpx.AsyncClient) -> Tuple[Dict[str, dict
         for row in s_res.json():
             snaps_map.setdefault(row["match_id"], []).append(row)
 
-    return matches_map, snaps_map
+    ratings_map: Dict[str, dict] = {}
+    if r_res.status_code == 200:
+        for row in r_res.json():
+            ratings_map[row["team_name"]] = row
 
-
-def get_snap_meta(snap: Optional[dict]) -> Dict[str, Any]:
-    if not snap:
-        return {}
-    return (snap.get("top_scores") or {}).get("_dfis_meta") or {}
-
-
-def get_auto_snapshots(snaps: List[dict]) -> List[dict]:
-    return [s for s in snaps if not get_snap_meta(s).get("is_manual_force")]
+    return matches_map, snaps_map, ratings_map
 
 
 async def execute_single_match_update(
@@ -1525,6 +1694,7 @@ async def execute_single_match_update(
     override_mode: Optional[str] = None,
     prefetched_summary: Optional[Dict[str, Any]] = None,
     target_db_match_id: Optional[str] = None,
+    ratings_map: Optional[Dict[str, dict]] = None,
 ) -> Optional[Dict[str, Any]]:
     raw_id = str(ev.get("id") or "")
     match_id = target_db_match_id or (raw_id if raw_id.startswith("espn_") else f"espn_{raw_id}")
@@ -1587,6 +1757,7 @@ async def execute_single_match_update(
             "ai_home_mod": 1.0,
             "ai_away_mod": 1.0,
             "total_goals_mod": 1.0,
+            "is_learned": False,
         }
         await client.post(
             f"{SUPABASE_URL}/rest/v1/matches_history",
@@ -1638,6 +1809,18 @@ async def execute_single_match_update(
                 narrative_mode = "FULLTIME"
 
     if not need_summary:
+        # 兜底：若比赛早已完赛但尚未计入 team_ratings，则顺手补学一次
+        if (
+            not is_manual_force
+            and norm_status == "FINISHED"
+            and ratings_map is not None
+            and prev_match
+            and not prev_match.get("is_learned")
+        ):
+            prev_match["status"] = "FINISHED"
+            prev_match["home_score"] = home_score
+            prev_match["away_score"] = away_score
+            await persist_learned_match(client, prev_match, match_snaps, ratings_map)
         return None
 
     async def get_summary_json() -> Dict[str, Any]:
@@ -1659,7 +1842,14 @@ async def execute_single_match_update(
     )
 
     base_h, base_a = estimate_base_lambdas(
-        comp, home_comp, away_comp, home_team, away_team, home_form, away_form
+        comp,
+        home_comp,
+        away_comp,
+        home_team,
+        away_team,
+        home_form,
+        away_form,
+        ratings_map=ratings_map,
     )
 
     box_stats = extract_all_boxscore_stats(summary_data, home_team_id)
@@ -1981,6 +2171,15 @@ async def execute_single_match_update(
         ),
     )
 
+    # 完赛后自动计算残差并更新 team_ratings
+    learned_summary = None
+    if norm_status == "FINISHED" and ratings_map is not None:
+        prev_match["status"] = "FINISHED"
+        prev_match["home_score"] = home_score
+        prev_match["away_score"] = away_score
+        all_match_snaps = list(match_snaps) + [snap_row]
+        learned_summary = await persist_learned_match(client, prev_match, all_match_snaps, ratings_map)
+
     return {
         "match_id": match_id,
         "match": f"{home_team} vs {away_team}",
@@ -2002,6 +2201,7 @@ async def execute_single_match_update(
         "away_rotation": away_rot["rotated_count"],
         "home_last_match": home_form.get("last_match_str"),
         "away_last_match": away_form.get("last_match_str"),
+        "learned_update": learned_summary,
         "short_summary": ai_short_summary,
     }
 
@@ -2065,10 +2265,43 @@ def _build_synthetic_event_from_db(db_row: Dict[str, Any], now_utc: datetime) ->
 async def health():
     return {
         "status": "ok",
-        "service": "DFIS Narrative Engine V3.2.8",
+        "service": "DFIS Narrative Engine V3.3.0 (Self-Learning)",
         "ai_enabled": bool(GEMINI_API_KEY),
         "primary_model": GEMINI_PRIMARY_MODEL,
         "time": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@app.get("/learn-bootstrap")
+@app.post("/learn-bootstrap")
+async def learn_bootstrap():
+    """按时间正序回放所有尚未学习的历史完赛记录，初始化更新 team_ratings"""
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        return {"status": "error", "error": "Missing SUPABASE_URL or SUPABASE_SERVICE_KEY"}
+
+    async with httpx.AsyncClient(timeout=90.0) as client:
+        existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client)
+
+        unlearned_finished = sorted(
+            [
+                m for m in existing_matches.values()
+                if m.get("status") == "FINISHED" and not m.get("is_learned")
+            ],
+            key=lambda x: str(x.get("match_date") or ""),
+        )
+
+        learned_logs: List[Dict[str, Any]] = []
+        for m_row in unlearned_finished:
+            snaps = existing_snaps.get(m_row["match_id"]) or []
+            res = await persist_learned_match(client, m_row, snaps, ratings_map)
+            if res:
+                learned_logs.append(res)
+
+    return {
+        "status": "ok",
+        "newly_learned_count": len(learned_logs),
+        "total_teams_in_ratings": len(ratings_map),
+        "details": learned_logs,
     }
 
 
@@ -2086,7 +2319,7 @@ async def force_match_update(
     raw_target_id = clean_req_id.replace("espn_", "").strip()
 
     async with httpx.AsyncClient(timeout=90.0) as client:
-        existing_matches, existing_snaps = await fetch_existing_data(client)
+        existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client)
 
         db_row: Optional[Dict[str, Any]] = None
         for candidate_id in dict.fromkeys([clean_req_id, f"espn_{raw_target_id}", raw_target_id]):
@@ -2167,6 +2400,7 @@ async def force_match_update(
                     override_mode=mode,
                     prefetched_summary=sum_json,
                     target_db_match_id=actual_db_match_id,
+                    ratings_map=ratings_map,
                 )
                 return {"status": "ok", "source": "espn_summary", "cooldown_untouched": True, "event": result}
 
@@ -2196,6 +2430,7 @@ async def force_match_update(
                                         is_manual_force=True,
                                         override_mode=mode,
                                         target_db_match_id=actual_db_match_id,
+                                        ratings_map=ratings_map,
                                     )
                                     return {"status": "ok", "source": "espn_scoreboard_match", "cooldown_untouched": True, "event": result}
                         except Exception:
@@ -2218,6 +2453,7 @@ async def force_match_update(
                 override_mode=mode,
                 prefetched_summary={},
                 target_db_match_id=actual_db_match_id,
+                ratings_map=ratings_map,
             )
             return {"status": "ok", "source": "db_record_fallback", "cooldown_untouched": True, "event": result}
 
@@ -2251,7 +2487,7 @@ async def run_tick():
     errors: List[str] = []
 
     async with httpx.AsyncClient(timeout=90.0) as client:
-        existing_matches, existing_snaps = await fetch_existing_data(client)
+        existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client)
 
         sem = asyncio.Semaphore(4)
 
@@ -2320,6 +2556,7 @@ async def run_tick():
                         existing_snaps=existing_snaps,
                         is_manual_force=False,
                         override_mode=None,
+                        ratings_map=ratings_map,
                     )
                     if triggered:
                         triggered_events.append(triggered)
