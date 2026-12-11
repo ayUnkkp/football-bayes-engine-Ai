@@ -301,6 +301,12 @@ async def run_sync(mode: str = "schedule", settings: Settings | None = None) -> 
     imported = 0
 
     if mode in {"schedule", "all"}:
+        # This one-time seed is independent of live schedule providers; run it
+        # first so an ESPN outage cannot prevent initial historical training data.
+        try:
+            await run_historical_seed(configured, db=db)
+        except Exception:
+            logger.exception("Football Charts historical seed failed")
         imported += await _sync_espn(
             configured, espn_ingestion, now, live_only=False,
             db=db, fallback_ingestion=api_ingestion,
@@ -323,10 +329,6 @@ async def run_sync(mode: str = "schedule", settings: Settings | None = None) -> 
                     logger.info("Skipping API-Football field enrichment: no ESPN-backed matches exist yet")
             except ApiFootballError:
                 logger.exception("API-Football ESPN-match enrichment failed")
-        try:
-            await run_historical_seed(configured, db=db)
-        except Exception:
-            logger.exception("Football Charts historical seed failed")
         try:
             imported, details = await run_history_collection(configured, db=db)
             logger.info("Historical backfill added fixtures=%s detail_rows=%s", imported, details)
