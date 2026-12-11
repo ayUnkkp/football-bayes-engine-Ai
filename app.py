@@ -3220,7 +3220,7 @@ async def fetch_existing_data(
             headers=supa_headers(),
         ),
         client.get(
-            f"{SUPABASE_URL}/rest/v1/match_feature_archive?select=*&order=match_date.desc&limit=10000",
+            f"{SUPABASE_URL}/rest/v1/team_feature_profiles?select=*&limit=1000",
             headers=supa_headers(),
         ),
     )
@@ -3239,52 +3239,24 @@ async def fetch_existing_data(
         for row in r_res.json():
             ratings_map[row["team_name"]] = row
 
-    # Build lightweight team feature profiles from immutable match archives.
-    # Only observed fields contribute; missing provider statistics are not zeroes.
+    # Read database-aggregated team profiles; raw match archives stay in storage
+    # and are not downloaded on every tick.
     feature_profiles: Dict[str, Dict[str, Any]] = {}
     if f_res.status_code == 200:
-        for archived in f_res.json():
-            fd = archived.get("feature_data") or {}
-            for side, team_key in (("home", "home_team"), ("away", "away_team")):
-                team = str(archived.get(team_key) or "").strip()
-                if not team:
-                    continue
-                p = feature_profiles.setdefault(team, {
-                    "matches": 0, "shots_sum": 0.0, "shots_n": 0,
-                    "sot_sum": 0.0, "sot_n": 0, "accuracy_sum": 0.0, "accuracy_n": 0,
-                    "goals_sum": 0.0, "goals_n": 0, "conceded_sum": 0.0, "conceded_n": 0,
-                    "possession_sum": 0.0, "possession_n": 0,
-                })
-                p["matches"] += 1
-                for field, sum_key, n_key in (
-                    (f"shots_{side[0]}", "shots_sum", "shots_n"),
-                    (f"sot_{side[0]}", "sot_sum", "sot_n"),
-                    (f"shot_accuracy_{side[0]}", "accuracy_sum", "accuracy_n"),
-                    (f"goals_{side[0]}", "goals_sum", "goals_n"),
-                    (f"possession_{side[0]}", "possession_sum", "possession_n"),
-                ):
-                    value = fd.get(field)
-                    if value is not None:
-                        try:
-                            p[sum_key] += float(value)
-                            p[n_key] += 1
-                        except (TypeError, ValueError):
-                            pass
-                conceded = fd.get(f"goals_{'a' if side == 'home' else 'h'}")
-                if conceded is not None:
-                    p["conceded_sum"] += float(conceded)
-                    p["conceded_n"] += 1
-    for p in feature_profiles.values():
-        for source, target, count_key in (
-            ("shots_sum", "avg_shots", "shots_n"),
-            ("sot_sum", "avg_sot", "sot_n"),
-            ("accuracy_sum", "avg_shot_accuracy", "accuracy_n"),
-            ("goals_sum", "avg_goals", "goals_n"),
-            ("conceded_sum", "avg_conceded", "conceded_n"),
-            ("possession_sum", "avg_possession", "possession_n"),
-        ):
-            n = p[count_key]
-            p[target] = round(p[source] / n, 4) if n else None
+        for row in f_res.json():
+            team = str(row.get("team_name") or "").strip()
+            if team:
+                feature_profiles[team] = {
+                    "matches": int(row.get("matches_count") or 0),
+                    "accuracy_n": int(row.get("accuracy_count") or 0),
+                    "avg_shots": row.get("avg_shots"),
+                    "avg_sot": row.get("avg_sot"),
+                    "avg_shot_accuracy": row.get("avg_shot_accuracy"),
+                    "avg_goals": row.get("avg_goals"),
+                    "avg_conceded": row.get("avg_conceded"),
+                    "avg_possession": row.get("avg_possession"),
+                    "avg_corners": row.get("avg_corners"),
+                }
     ratings_map["_feature_profiles"] = feature_profiles
 
     return matches_map, snaps_map, ratings_map
