@@ -3199,6 +3199,25 @@ def estimate_base_lambdas(
     profiles = (ratings_map or {}).get("_feature_profiles", {}) if ratings_map else {}
     hp = profiles.get(home_team, {})
     ap = profiles.get(away_team, {})
+    # Long-run scoring profile: blend team goal production and goals conceded
+    # toward competition priors. Keep its influence modest until the archive grows.
+    h_n = int(hp.get("matches") or 0)
+    a_n = int(ap.get("matches") or 0)
+    h_gf, h_ga = hp.get("avg_goals"), hp.get("avg_conceded")
+    a_gf, a_ga = ap.get("avg_goals"), ap.get("avg_conceded")
+    if h_n >= 3 and a_n >= 3 and None not in (h_gf, a_ga, a_gf, h_ga):
+        long_h = math.sqrt(
+            clamp(float(h_gf) / max(0.5, avg_h), 0.70, 1.35)
+            * clamp(float(a_ga) / max(0.5, avg_a), 0.70, 1.35)
+        )
+        long_a = math.sqrt(
+            clamp(float(a_gf) / max(0.5, avg_a), 0.70, 1.35)
+            * clamp(float(h_ga) / max(0.5, avg_h), 0.70, 1.35)
+        )
+        long_weight = 0.20 * min(h_n / (h_n + 10.0), a_n / (a_n + 10.0))
+        lam_h *= (1.0 - long_weight) + long_weight * long_h
+        lam_a *= (1.0 - long_weight) + long_weight * long_a
+
     def accuracy_adjustment(profile: Dict[str, Any]) -> float:
         n = int(profile.get("accuracy_n") or 0)
         observed = profile.get("avg_shot_accuracy")
