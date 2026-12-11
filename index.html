@@ -1782,7 +1782,12 @@
 
         const inPlayStatsHTML = isActiveMatch ? buildLiveStatsAndSubPanelHTML(m, latestMeta) : "";
         const dynamicsCardHTML = buildMatchDynamicsCardHTML(latest);
-        const lineupCardHTML = buildLineupPreviewCardHTML(m, latestMeta);
+        // 首发与替补深度前瞻仅属于赛前内容；开球后立即从详情页移除。
+        const lineupCardHTML = isScheduled ? buildLineupPreviewCardHTML(m, latestMeta) : "";
+        const isLineupPreviewArticle =
+          latestMeta.lineup_confirmed === true ||
+          String(latestMeta.lineup_confirmed || "").toLowerCase() === "true" ||
+          String(latestMeta.narrative_mode || "").toUpperCase() === "LINEUP";
 
         let topMetricsHTML = "";
         if (isFin) {
@@ -1818,7 +1823,9 @@
         else if (isPaused || latestMeta.narrative_mode === "HALFTIME") featureArticleTitle = "📰 中场长篇综述与下半场预测";
         else if (latestMeta.lineup_confirmed || latestMeta.narrative_mode === "LINEUP") featureArticleTitle = "📋 首发阵容与替补深度战术前瞻";
 
-        const featureArticleHTML = m.ai_summary ? `
+        const showFeatureArticle = Boolean(m.ai_summary) &&
+          !(isActiveMatch && isLineupPreviewArticle);
+        const featureArticleHTML = showFeatureArticle ? `
           <div class="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-sky-950/20 border border-slate-700/80 space-y-2.5">
             <div class="flex items-center justify-between border-b border-slate-800 pb-2">
               <h3 class="text-sm font-bold text-sky-300">${featureArticleTitle}</h3>
