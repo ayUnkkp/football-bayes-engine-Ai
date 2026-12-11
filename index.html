@@ -2115,7 +2115,7 @@
           const range = Math.max(2, viewMax - viewMin);
           const area = probChartInstance.chartArea;
           const areaWidth = Math.max(1, area?.width || chartCanvas.clientWidth);
-          const ratio = Math.max(0, Math.min(1, (midpoint.x - (area?.left || 0)) / areaWidth));
+          const ratio = Math.max(0, Math.min(1, (midpoint.x - (chartCanvas.getBoundingClientRect().left + (area?.left || 0))) / areaWidth));
           pinchStart = {
             distance: Math.max(1, distanceBetween(pair[0], pair[1])),
             midpointX: midpoint.x,
@@ -2170,7 +2170,7 @@
           const midpoint = midpointBetween(pair[0], pair[1]);
           const area = probChartInstance.chartArea;
           const areaWidth = Math.max(1, area?.width || chartCanvas.clientWidth);
-          const ratio = Math.max(0, Math.min(1, (midpoint.x - (area?.left || 0)) / areaWidth));
+          const ratio = Math.max(0, Math.min(1, (midpoint.x - (chartCanvas.getBoundingClientRect().left + (area?.left || 0))) / areaWidth));
           const range = Math.max(2, viewMax - viewMin);
           pinchStart = {
             distance: Math.max(1, distanceBetween(pair[0], pair[1])),
