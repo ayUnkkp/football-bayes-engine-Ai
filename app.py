@@ -3530,7 +3530,9 @@ async def execute_single_match_update(
     except ValueError:
         home_score, away_score = 0, 0
 
-    status_obj = comp.get("status") or ev.get("status") or {}
+    # ESPN event-level status is the authoritative live state; competition-level
+    # status can lag behind and remain PRE while the event has already kicked off.
+    status_obj = ev.get("status") or comp.get("status") or {}
     state_raw = str(((status_obj.get("type") or {}).get("state")) or "pre").lower()
     detail_raw = str(((status_obj.get("type") or {}).get("name")) or "").upper()
 
