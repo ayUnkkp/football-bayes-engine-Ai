@@ -269,19 +269,28 @@ def estimate_match_openness_and_uncertainty(
     af = away_form or {}
     st = box_stats or {}
 
-    hist_goals_list = [
-        float(x) for x in [hf.get("avg_gf"), hf.get("avg_ga"), af.get("avg_gf"), af.get("avg_ga")]
-        if x is not None
-    ]
-    avg_hist_tot = (sum(hist_goals_list) / len(hist_goals_list) * 2.0) if hist_goals_list else 2.65
-    goal_pace_term = clamp((avg_hist_tot - 2.0) / 2.2, 0.0, 1.0)
+    # Pre-match openness is driven by each side's attack and defensive vulnerability,
+    # not only a blended recent-goals average.
+    h_gf = float(hf.get("avg_gf") or 0.0)
+    h_ga = float(hf.get("avg_ga") or 0.0)
+    a_gf = float(af.get("avg_gf") or 0.0)
+    a_ga = float(af.get("avg_ga") or 0.0)
+    hist_total = h_gf + h_ga + a_gf + a_ga if (hf.get("has_data") and af.get("has_data")) else 2.65
+    goal_pace_term = clamp((hist_total - 2.35) / 2.4, 0.0, 1.0)
+    both_attack = clamp(((h_gf + a_gf) - 2.2) / 2.0, 0.0, 1.0)
+    both_defence_risk = clamp(((h_ga + a_ga) - 2.0) / 2.0, 0.0, 1.0)
+    one_sided_risk = clamp(max(h_gf - a_ga, a_gf - h_ga) / 2.0, 0.0, 1.0)
 
     shots_sum = float(st.get("shots_h") or 0) + float(st.get("shots_a") or 0)
     sot_sum = float(st.get("sot_h") or 0) + float(st.get("sot_a") or 0)
-    shot_tempo_term = clamp(shots_sum * 0.025 + sot_sum * 0.05, 0.0, 0.5) if (shots_sum + sot_sum) > 0 else 0.0
-
-    comp_open_term = 0.18 if prof["kind"] == "CUP" else (0.10 if prof["kind"] == "EURO" else 0.0)
-    openness = clamp(0.32 + 0.45 * goal_pace_term + shot_tempo_term + comp_open_term, 0.10, 0.95)
+    shot_tempo_term = clamp(shots_sum * 0.012 + sot_sum * 0.025, 0.0, 0.35) if (shots_sum + sot_sum) > 0 else 0.0
+    comp_open_term = 0.08 if prof["kind"] == "CUP" else (0.05 if prof["kind"] == "EURO" else 0.0)
+    openness = clamp(
+        0.18 + 0.24 * goal_pace_term + 0.20 * both_attack
+        + 0.22 * both_defence_risk + 0.10 * one_sided_risk
+        + shot_tempo_term + comp_open_term,
+        0.08, 0.95,
+    )
 
     h_n = int(((ratings_map or {}).get(home_team) or {}).get("matches_learned") or 0)
     a_n = int(((ratings_map or {}).get(away_team) or {}).get("matches_learned") or 0)
@@ -325,15 +334,53 @@ def _compute_env_coupling_gamma(
     return clamp(gamma, 0.05, 0.60)
 
 
-def _build_env_states(gamma: float) -> List[Tuple[float, float]]:
-    raw_states = [
-        (0.22, max(0.45, 1.0 - 0.55 * gamma)),
-        (0.56, 1.0),
-        (0.22, 1.0 + 0.55 * gamma),
+def _build_match_env_states(
+    lam_h: float,
+    lam_a: float,
+    gamma: float,
+    openness_score: float,
+) -> List[Tuple[float, float, float, str]]:
+    """
+    Five-state pre-match score environment mixture.
+    Each state changes home/away scoring independently. Multipliers are
+    normalized so the weighted expected goals remain equal to input lambdas.
+    """
+    lh = max(0.05, float(lam_h))
+    la = max(0.05, float(lam_a))
+    total = lh + la
+    imbalance = (lh - la) / max(0.25, total)
+    open_c = clamp(openness_score, 0.0, 1.0)
+    g = clamp(gamma, 0.05, 0.60)
+
+    # Smooth evidence scores; no hard "big score" bonus.
+    scores = {
+        "LOW": 1.10 - 1.35 * open_c + 0.25 * (2.5 - total),
+        "BALANCED": 0.70 - 1.10 * abs(imbalance) - 0.25 * abs(open_c - 0.48),
+        "OPEN_BOTH": -0.15 + 1.55 * open_c + 0.30 * min(total - 2.4, 1.5),
+        "HOME_DOMINANT": -0.35 + 2.20 * max(0.0, imbalance) + 0.18 * max(0.0, lh - 1.7),
+        "AWAY_DOMINANT": -0.35 + 2.20 * max(0.0, -imbalance) + 0.18 * max(0.0, la - 1.7),
+    }
+    temperature = 0.75 + 0.45 * g
+    exp_scores = {k: math.exp(clamp(v / temperature, -8.0, 8.0)) for k, v in scores.items()}
+    denom = sum(exp_scores.values()) or 1.0
+    weights = {k: v / denom for k, v in exp_scores.items()}
+
+    # Environment-specific changes in scoring rates.
+    profiles = {
+        "LOW": (0.84, 0.84),
+        "BALANCED": (1.00, 1.00),
+        "OPEN_BOTH": (1.13, 1.13),
+        "HOME_DOMINANT": (1.20, 0.86),
+        "AWAY_DOMINANT": (0.86, 1.20),
+    }
+    # Normalize each side separately to preserve its unconditional mean lambda.
+    mean_h = sum(weights[k] * profiles[k][0] for k in profiles)
+    mean_a = sum(weights[k] * profiles[k][1] for k in profiles)
+    return [
+        (weights[k], profiles[k][0] / max(0.01, mean_h),
+         profiles[k][1] / max(0.01, mean_a), k)
+        for k in profiles
     ]
-    w_sum = sum(w for w, _ in raw_states)
-    g_mean = sum(w * g for w, g in raw_states) / w_sum
-    return [(w / w_sum, g / g_mean) for w, g in raw_states]
 
 
 def _build_normalized_joint_mass(
@@ -359,14 +406,19 @@ def _build_normalized_joint_mass(
         openness_score=openness_score,
         is_live=is_live,
     )
-    env_states = _build_env_states(gamma)
+    env_states = _build_match_env_states(
+        lam_h=lam_h_rem,
+        lam_a=lam_a_rem,
+        gamma=gamma,
+        openness_score=openness_score,
+    )
 
     entries: List[Tuple[int, int, int, int, float]] = []
     raw_sum = 0.0
 
-    for w_env, g_mult in env_states:
-        lh_g = max(0.001, float(lam_h_rem) * g_mult)
-        la_g = max(0.001, float(lam_a_rem) * g_mult)
+    for w_env, mult_h, mult_a, env_name in env_states:
+        lh_g = max(0.001, float(lam_h_rem) * mult_h)
+        la_g = max(0.001, float(lam_a_rem) * mult_a)
 
         ph_list = [_negbin_pmf(dh, lh_g, r_h) for dh in range(max_add + 1)]
         pa_list = [_negbin_pmf(da, la_g, r_a) for da in range(max_add + 1)]
@@ -3004,7 +3056,9 @@ def estimate_base_lambdas(
             lam_h = (1.0 - w_learn) * lam_h + w_learn * learned_h
             lam_a = (1.0 - w_learn) * lam_a + w_learn * learned_a
 
-    return round(clamp(lam_h, 0.38, 4.20), 3), round(clamp(lam_a, 0.30, 3.80), 3)
+    # Wider but still bounded scoring range: avoid suppressing genuinely elite
+    # attacks or persistently weak defences while protecting against noisy samples.
+    return round(clamp(lam_h, 0.25, 5.20), 3), round(clamp(lam_a, 0.20, 4.80), 3)
 
 
 async def fetch_existing_data(
