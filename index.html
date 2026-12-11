@@ -1749,8 +1749,9 @@
       const eventAxisMarkerPlugin = {
         id: "dfisEventAxisMarkers",
         afterDraw(chart) {
-          const { ctx, chartArea, scales } = chart;
-          if (!chartArea || !scales?.x) return;
+          const { ctx, chartArea } = chart;
+          const pointElements = chart.getDatasetMeta(0)?.data || [];
+          if (!chartArea || pointElements.length === 0) return;
 
           const iconForEvent = (evItem) => {
             if (evItem.type === "goal") return { icon: "⚽", color: "#059669" };
@@ -1762,27 +1763,63 @@
             return null;
           };
 
+          const minuteOf = (snap) => {
+            const direct = Number(snap?.minute);
+            if (Number.isFinite(direct) && direct > 0) return direct;
+            const label = String(getMeta(snap).clock_label || "");
+            const match = label.match(/(\d{1,3})(?:\+\d+)?['′]/);
+            return match ? Number(match[1]) : null;
+          };
+
+          const markerGroups = new Map();
+          const addMarker = (idx, marker) => {
+            if (!marker) return;
+            if (!markerGroups.has(idx)) markerGroups.set(idx, []);
+            markerGroups.get(idx).push(marker);
+          };
+
+          snaps.forEach((snap, sourceIdx) => {
+            const meta = getMeta(snap);
+            const events = Array.isArray(meta.new_events) ? meta.new_events : [];
+
+            events.forEach((evItem) => {
+              const marker = iconForEvent(evItem);
+              if (!marker) return;
+              const minuteMatch = String(evItem.text_cn || "").match(/(\d{1,3})(?:\+\d+)?['′]/);
+              let targetIdx = sourceIdx;
+
+              if (minuteMatch) {
+                const eventMinute = Number(minuteMatch[1]);
+                let bestDistance = Infinity;
+                snaps.forEach((candidate, candidateIdx) => {
+                  const candidateMinute = minuteOf(candidate);
+                  if (candidateMinute === null) return;
+                  const distance = Math.abs(candidateMinute - eventMinute);
+                  if (distance < bestDistance) {
+                    bestDistance = distance;
+                    targetIdx = candidateIdx;
+                  }
+                });
+              }
+              addMarker(targetIdx, marker);
+            });
+
+            if (meta.narrative_mode === "HALFTIME") addMarker(sourceIdx, { icon: "⏸️", color: "#d97706" });
+            else if (meta.narrative_mode === "FULLTIME") addMarker(sourceIdx, { icon: "🏁", color: "#059669" });
+            else if (meta.narrative_mode === "LINEUP") addMarker(sourceIdx, { icon: "📋", color: "#6366f1" });
+            else if (meta.narrative_mode === "PREMATCH_INTEL") addMarker(sourceIdx, { icon: "📡", color: "#0891b2" });
+            if (ev && ev.maxSwingIdx === sourceIdx) addMarker(sourceIdx, { icon: "⭐", color: "#d97706" });
+          });
+
           ctx.save();
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
           ctx.font = '12px "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
 
-          snaps.forEach((snap, idx) => {
-            const meta = getMeta(snap);
-            if (!Array.isArray(meta.new_events) || meta.new_events.length === 0) return;
-            const markers = Array.isArray(meta.new_events)
-              ? meta.new_events.map(iconForEvent).filter(Boolean)
-              : [];
-
-            if (meta.narrative_mode === "HALFTIME") markers.push({ icon: "⏸️", color: "#d97706" });
-            else if (meta.narrative_mode === "FULLTIME") markers.push({ icon: "🏁", color: "#059669" });
-            else if (meta.narrative_mode === "LINEUP") markers.push({ icon: "📋", color: "#6366f1" });
-            else if (meta.narrative_mode === "PREMATCH_INTEL") markers.push({ icon: "📡", color: "#0891b2" });
-
-            if (ev && ev.maxSwingIdx === idx) markers.push({ icon: "⭐", color: "#d97706" });
-            if (markers.length === 0) return;
-
-            const x = scales.x.getPixelForValue(idx);
+          markerGroups.forEach((markers, idx) => {
+            const point = pointElements[idx];
+            if (!point) return;
+            const x = point.x;
             const y = chartArea.bottom + 34;
             const visibleMarkers = markers.slice(0, 4);
             const spacing = 17;
@@ -1868,8 +1905,8 @@
               borderWidth: 2.2,
               tension: 0.48,
               cubicInterpolationMode: "monotone",
-              pointRadius: pointRadii,
-              pointHoverRadius: 6,
+              pointRadius: isMobile ? 0 : pointRadii,
+              pointHoverRadius: isMobile ? 0 : 6,
             },
             {
               label: "平局 (%)",
@@ -1880,8 +1917,8 @@
               borderWidth: 1.9,
               tension: 0.48,
               cubicInterpolationMode: "monotone",
-              pointRadius: pointRadii,
-              pointHoverRadius: 5.5,
+              pointRadius: isMobile ? 0 : pointRadii,
+              pointHoverRadius: isMobile ? 0 : 5.5,
             },
             {
               label: `${m.away_team} 胜 (%)`,
@@ -1892,8 +1929,8 @@
               borderWidth: 2.2,
               tension: 0.48,
               cubicInterpolationMode: "monotone",
-              pointRadius: pointRadii,
-              pointHoverRadius: 6,
+              pointRadius: isMobile ? 0 : pointRadii,
+              pointHoverRadius: isMobile ? 0 : 6,
             },
           ],
         },
@@ -1901,7 +1938,7 @@
           responsive: true,
           maintainAspectRatio: false,
           layout: {
-            padding: { left: 0, right: isMobile ? 4 : 8, top: 2, bottom: 30 },
+            padding: { left: 0, right: isMobile ? 4 : 8, top: 2, bottom: isMobile ? 46 : 30 },
           },
           interaction: { mode: "index", intersect: false },
           animation: { duration: 450, easing: "easeOutQuart" },
