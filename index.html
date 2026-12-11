@@ -1210,6 +1210,54 @@
       const tailFullDisp = fmtFinePct(tail8Plus, false);
       const tailCompactDisp = fmtFinePct(tail8Plus, true);
 
+      const reality = getMeta(snap).realistic_score || null;
+      const realisticScoreHTML = reality &&
+        Number.isInteger(Number(reality.home_goals)) &&
+        Number.isInteger(Number(reality.away_goals))
+        ? (() => {
+            const directionText = reality.preferred_outcome === "HOME"
+              ? "主胜方向"
+              : (reality.preferred_outcome === "AWAY" ? "客胜方向" : "平局方向");
+            const sameAsTop = reality.same_as_model_top === true;
+            const scoreProbability = Number(reality.matrix_probability || 0);
+            const topProbability = Number(reality.model_top_probability || 0);
+            const gap = Number(reality.direction_gap || 0);
+            return `
+              <section class="rounded-xl border border-emerald-500/35 bg-gradient-to-r from-emerald-950/35 via-slate-950/80 to-slate-900/90 p-3 sm:p-4 space-y-2.5">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="text-xs sm:text-sm font-bold text-emerald-300">DFIS 现实判断比分</div>
+                  <span class="px-2 py-0.5 rounded-full text-[10px] border border-emerald-500/35 bg-emerald-500/10 text-emerald-300">场景建议 · 非独立概率</span>
+                </div>
+                <div class="flex flex-wrap items-end justify-between gap-3">
+                  <div class="flex items-baseline gap-2">
+                    <span class="text-3xl sm:text-4xl font-black font-mono tracking-tight text-white tabular-nums">${Number(reality.home_goals)} : ${Number(reality.away_goals)}</span>
+                    <span class="text-[11px] text-emerald-300">${directionText}</span>
+                  </div>
+                  <div class="text-right">
+                    <div class="text-[10px] text-slate-400">该比分在数学矩阵中的概率</div>
+                    <div class="text-sm font-bold text-emerald-200">${fmtFinePct(scoreProbability, false)}</div>
+                  </div>
+                </div>
+                <div class="grid grid-cols-2 gap-2 text-[10px] sm:text-[11px]">
+                  <div class="rounded-lg bg-slate-950/65 border border-slate-800 p-2">
+                    <div class="text-slate-500">进球预期中心 λ</div>
+                    <div class="text-slate-200 font-semibold tabular-nums">${Number(reality.lambda_home || 0).toFixed(2)} : ${Number(reality.lambda_away || 0).toFixed(2)}</div>
+                  </div>
+                  <div class="rounded-lg bg-slate-950/65 border border-slate-800 p-2">
+                    <div class="text-slate-500">方向领先第二项</div>
+                    <div class="text-slate-200 font-semibold tabular-nums">${(gap * 100).toFixed(1)} 个百分点 · ${reality.direction_confidence || "方向接近"}</div>
+                  </div>
+                </div>
+                <div class="text-[10px] sm:text-[11px] text-slate-400 leading-relaxed">
+                  数学矩阵 Top 1：<span class="text-slate-200 font-semibold">${reality.model_top_score || "--"}</span>
+                  （${fmtFinePct(topProbability, false)}）·
+                  ${sameAsTop ? "与现实判断一致" : "与现实判断不同"}。
+                  选择规则：先参考胜平负方向，再贴近双方 λ 的总进球与净胜球中枢；精确矩阵概率用于同档候选排序。不会修改上方任何概率。
+                </div>
+              </section>
+            `;
+          })()
+        : "";
       const matrixRowsHTML = goalsCols.map(hGoals => {
         const cells = goalsCols.map(aGoals => {
           const key = `${hGoals}-${aGoals}`;
@@ -1311,6 +1359,7 @@
           <div id="matrixCellReadout" class="text-[11px] text-slate-400 bg-slate-950/60 border border-slate-800/80 rounded-lg px-2.5 py-1.5 text-center">
             点击任意比分格子或 8+ 尾项可查看完整精度概率
           </div>
+          ${realisticScoreHTML}
         </div>
       `;
     }
