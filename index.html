@@ -1735,11 +1735,13 @@
 
             <div class="grid grid-cols-3 items-center text-center py-1.5 sm:py-2">
               <div class="text-base sm:text-xl font-bold text-white truncate px-1 sm:px-2">${m.home_team}</div>
-              <div>
-                <div class="text-2xl sm:text-3xl font-extrabold tracking-wider ${isActiveMatch ? "text-rose-400" : "text-white"}">${scoreDisplay}</div>
-                <div id="matchClockDisplay" class="mt-1 text-sm sm:text-base font-mono font-semibold text-emerald-300 tabular-nums">${getMatchClockText(m)}</div>
+              <div class="text-2xl sm:text-3xl font-extrabold tracking-wider ${isActiveMatch ? "text-rose-400" : "text-white"}">${scoreDisplay}</div>
+              <div class="text-base sm:text-xl font-bold text-white truncate px-1 sm:px-2">${m.away_team}</div>
+              <div class="col-span-3 mt-2">
+                <div id="matchClockDisplay" class="text-sm sm:text-base font-mono font-semibold text-emerald-300 tabular-nums">${getMatchClockText(m)}</div>
                 ${isFin && ev ? `<div class="text-[11px] text-emerald-300 mt-1">终场赛果：${ev.actualLabel}</div>` : ""}
               </div>
+            </div>
               <div class="text-base sm:text-xl font-bold text-white truncate px-1 sm:px-2">${m.away_team}</div>
             </div>
 
