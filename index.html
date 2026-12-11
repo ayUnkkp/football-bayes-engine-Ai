@@ -1162,28 +1162,38 @@
         : (uncPct >= 40 ? "bg-indigo-500/15 text-indigo-300 border-indigo-500/35" : "bg-emerald-500/15 text-emerald-300 border-emerald-500/35");
       const meta = getMeta(snap);
       const hasBayes = Boolean(meta.bayes_creation_model) && Number(snap?.minute || 0) > 0;
-      const bayesH = Number(meta.bayes_creation_multiplier_h ?? 1);
-      const bayesA = Number(meta.bayes_creation_multiplier_a ?? 1);
+      const bayesCreationH = Number(meta.bayes_creation_multiplier_h ?? 1);
+      const bayesCreationA = Number(meta.bayes_creation_multiplier_a ?? 1);
+      const bayesAttackH = Number(meta.bayes_attack_multiplier_h ?? bayesCreationH);
+      const bayesAttackA = Number(meta.bayes_attack_multiplier_a ?? bayesCreationA);
       const bayesRateH = Number(meta.bayes_creation_state_h?.posterior_rate_per_90 ?? 1);
       const bayesRateA = Number(meta.bayes_creation_state_a?.posterior_rate_per_90 ?? 1);
+      const finishRateH = Number(meta.bayes_finishing_state_h?.conversion_rate ?? 0.30);
+      const finishRateA = Number(meta.bayes_finishing_state_a?.conversion_rate ?? 0.30);
       const bayesHTML = hasBayes ? `
         <div class="mt-2.5 rounded-xl border border-violet-500/30 bg-violet-950/20 p-3 sm:p-3.5 space-y-2">
           <div class="flex items-center justify-between gap-2">
-            <span class="text-xs font-semibold text-violet-200">贝叶斯实时机会创造后验</span>
-            <span class="text-[10px] text-violet-300/80">加权 Gamma-Poisson</span>
+            <span class="text-xs font-semibold text-violet-200">贝叶斯实时进攻后验</span>
+            <span class="text-[10px] text-violet-300/80">机会创造 + 转化能力</span>
           </div>
           <div class="grid grid-cols-2 gap-2">
             <div class="rounded-lg bg-slate-950/65 border border-slate-800 p-2">
-              <div class="text-[10px] text-slate-400">主队后验强度 / 修正</div>
-              <div class="text-sm font-bold text-white tabular-nums">${bayesRateH.toFixed(2)} / 90 · ×${bayesH.toFixed(3)}</div>
+              <div class="text-[10px] text-slate-400">主队 · 创造强度</div>
+              <div class="text-sm font-bold text-white tabular-nums">${bayesRateH.toFixed(2)} / 90</div>
+              <div class="text-[10px] text-slate-400">转化率 ${(finishRateH * 100).toFixed(1)}%</div>
+              <div class="text-[10px] text-violet-200">创造修正 ×${bayesCreationH.toFixed(3)}</div>
+              <div class="text-[10px] text-emerald-200">综合修正 ×${bayesAttackH.toFixed(3)}</div>
             </div>
             <div class="rounded-lg bg-slate-950/65 border border-slate-800 p-2">
-              <div class="text-[10px] text-slate-400">客队后验强度 / 修正</div>
-              <div class="text-sm font-bold text-white tabular-nums">${bayesRateA.toFixed(2)} / 90 · ×${bayesA.toFixed(3)}</div>
+              <div class="text-[10px] text-slate-400">客队 · 创造强度</div>
+              <div class="text-sm font-bold text-white tabular-nums">${bayesRateA.toFixed(2)} / 90</div>
+              <div class="text-[10px] text-slate-400">转化率 ${(finishRateA * 100).toFixed(1)}%</div>
+              <div class="text-[10px] text-violet-200">创造修正 ×${bayesCreationA.toFixed(3)}</div>
+              <div class="text-[10px] text-emerald-200">综合修正 ×${bayesAttackA.toFixed(3)}</div>
             </div>
           </div>
           <div class="text-[10px] leading-relaxed text-slate-400">
-            根据新增代理 xG 与比赛时间更新后验；修正进入未来进球危险率，比分事件单独处理，不把进球重复计入机会创造。代理 xG 非官方逐次射门 xG。
+            进球不重复计入机会创造，而是作为独立的射正转化证据；缺失的射门数据不会被当成零机会。综合修正以创造能力为主、转化能力为辅。代理 xG 并非官方逐次射门 xG。
           </div>
         </div>
       ` : "";
