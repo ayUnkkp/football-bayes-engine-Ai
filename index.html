@@ -2067,19 +2067,22 @@
       const canvas = document.getElementById("probTrendChart");
       if (!canvas) return;
       if (probChartInstance) {
-        const oldScale = probChartInstance.scales?.x;
-        const oldLength = probChartInstance.data?.labels?.length || 0;
-        if (oldScale && Number.isFinite(Number(oldScale.min)) && Number.isFinite(Number(oldScale.max))) {
-          const oldMin = Number(oldScale.min);
-          const oldMax = Number(oldScale.max);
-          const wasFollowingLatest = oldMax >= oldLength - 1.5;
-          probChartViewState = {
-            min: oldMin,
-            max: oldMax,
-            range: Math.max(2, oldMax - oldMin),
-            followLatest: wasFollowingLatest,
-            oldLength,
-          };
+        // 以用户交互时主动保存的视窗状态为准；Chart.js 的 scale.min/max
+        // 在自动刷新、布局重算期间可能短暂回退为全量范围，不能用它覆盖用户缩放。
+        if (!probChartViewState) {
+          const oldScale = probChartInstance.scales?.x;
+          const oldLength = probChartInstance.data?.labels?.length || 0;
+          if (oldScale && Number.isFinite(Number(oldScale.min)) && Number.isFinite(Number(oldScale.max))) {
+            const oldMin = Number(oldScale.min);
+            const oldMax = Number(oldScale.max);
+            probChartViewState = {
+              min: oldMin,
+              max: oldMax,
+              range: Math.max(2, oldMax - oldMin),
+              followLatest: oldMax >= oldLength - 1.5,
+              oldLength,
+            };
+          }
         }
         probChartInstance.destroy();
         probChartInstance = null;
