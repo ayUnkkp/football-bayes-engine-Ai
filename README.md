@@ -1,163 +1,1340 @@
-AI make
-# DFIS Football Narrative Engine（DFIS 足球战况推演与叙事引擎）
+# DFIS 足球动态预测与比赛分析系统
 
-基于 **FastAPI + ESPN 赛事数据 + Gemini 联网情报与战术解说 + 泊松/Dixon-Coles 胜负与比分分布模型 + Supabase 持久化** 的足球比赛实时分析与叙事系统。
+> Dynamic Football Intelligence System
+>
+> 本文档以当前 main 分支代码为准，只公开已经存在于代码、数据库迁移和前端中的算法与功能。未实现、未验证或依赖外部部署的能力会明确标注，不把规划写成现成功能。
 
-支持从**赛前伤停与发布会情报校准**、**官方首发与跨场轮换对比**，到**滚球实时动态更新**、**中场深度综述**，以及**赛后复盘与历史准确率对比**的全周期自动化驱动与手动强制刷新。
+## 目录
 
----
-
-## 核心特性
-
-* **全阶段叙事与战况推演**
-  * **赛前情报校准（`PREMATCH_INTEL`）**：结合伤停动态、赛程背景与联网检索情报解读备战态势，并支持通过 `===MOD===` 输出量化的主客队及总进球战力修正系数。
-  * **首发与轮换分析（`LINEUP`）**：对比本场首发/替补名单与上一场首发阵容，统计留用人数、轮换人数及进出球员，评估阵容磨合与体能影响。
-  * **滚球实时解读（`LIVE_TICK`）**：跟踪进球、红黄牌、换人/伤退、控球、射门/射正、角球、扑救等箱型数据，动态更新剩余时间胜平负概率与比分分布矩阵。
-  * **中场综述与下半场前瞻（`HALFTIME`）**：总结上半场节奏与技术统计，结合替补席后手评估下半场走势。
-  * **赛后深度复盘（`FULLTIME`）**：回顾全场转折点、关键球员表现与赛果合理性。
-* **可调权重四因子底盘估算**
-  * 融合**积分榜排名/积分差**、`matches_history` **近期完赛战绩走势**、**主客场属性**以及**伤停/交锋因素**计算基础进球期望，并做权重归一化与上下限裁剪（`clamp`），避免单一字段异常导致初盘失真。
-* **容错与降级机制**
-  * Gemini 联网检索（`google_search`）请求超时或异常时，支持自动降级为直连推理重试，并在无法获取模型输出时回退到结构化兜底文案，同时记录 `ai_status` 便于排查。
-* **定时巡检与单场强制刷新**
-  * 提供 `/tick` 定时巡检接口与 `/force-match/{match_id}` 单场强制刷新接口（支持指定 `mode`）。
-
----
-
-## 项目结构
-
-```text
-.
-├── app.py          # FastAPI 后端服务、概率矩阵计算、AI 叙事生成与巡检调度
-├── index.html      # 前端展示页面（赛况时间轴、胜算走势与比分分布等）
-└── README.md       # 项目说明文档
-
-```
-
-> 注：实际运行依赖 Supabase 中的 `matches_history` 与 `prediction_snapshots` 数据表（具体字段见下方说明）。
+1. 系统定位
+2. 已实现功能清单
+3. 架构与数据流
+4. 数据来源
+5. 赛前进球期望 λ
+6. 负二项比分分布
+7. Dixon–Coles 修正
+8. 五态环境混合模型
+9. 滚球动态危险率
+10. 阵容、轮换与球员代理评分
+11. 比赛状态、控场、开放度和不确定性
+12. 代理 xG、大小球和 BTTS
+13. Gemini AI 分析
+14. 赛后球队评级学习
+15. 比赛档案与球队长期特征
+16. 前端功能
+17. /tick 自动巡检和自动学习条件
+18. 数据库结构与迁移
+19. 环境变量和部署
+20. API 文档
+21. 回测与验证
+22. 限制、未实现项目与排错
 
 ---
 
-## 环境变量配置
+# 1. 系统定位
 
-运行后端前需配置以下环境变量：
+DFIS 由三个协作部分组成：
 
-| 变量名 | 必填 | 说明 |
-| --- | --- | --- |
-| `SUPABASE_URL` | 是 | Supabase 项目 URL（例如 `https://xxxx.supabase.co`） |
-| `SUPABASE_SERVICE_KEY` | 推荐 | Supabase Service Role Key（若未设置，会回退读取 `SUPABASE_KEY`） |
-| `SUPABASE_KEY` | 否 | Supabase API Key（当未设置 `SUPABASE_SERVICE_KEY` 时使用） |
-| `GEMINI_API_KEY` | 推荐 | Google Gemini API Key，用于生成战术解读、情报分析与战力微调；为空时使用兜底逻辑 |
+| 子系统 | 职责 | 技术 |
+|---|---|---|
+| 概率引擎 | λ、比分矩阵、胜平负、大小球、BTTS、滚球概率 | Python 数学函数 |
+| AI 分析引擎 | 赛前情报、阵容解读、比赛叙事和赛后复盘 | Gemini API |
+| 数据与学习引擎 | 保存比赛、快照、档案、球队评级 | Supabase / PostgreSQL |
 
-### 本地示例（`.env` 或 shell）
+**AI 负责解释、情报补充和有限的赛前修正；本地 Python 模型负责概率计算。** AI 的文字结论不是概率计算本身。赛前 AI 可输出限定范围内的量化修正系数，后端再重新计算 λ 和概率；滚球概率主要由本地动态模型计算。
 
-```bash
-export SUPABASE_URL="[https://your-project.supabase.co](https://your-project.supabase.co)"
-export SUPABASE_SERVICE_KEY="your-service-role-key"
-export GEMINI_API_KEY="your-gemini-api-key"
+DFIS 的目标是让每次预测都能追溯到输入数据、公式和参数，而不是把一个数字包装成黑箱结论。
 
-```
+## 1.1 预测阶段
+
+- 赛前初始分析。
+- 赛前 6 小时情报更新。
+- 赛前伤停和备战情报分析。
+- 官方首发、替补与轮换分析。
+- 比赛中关键事件更新。
+- 中场复盘。
+- 比赛结束后的复盘。
+- 历史快照、球队评级学习和比赛特征归档。
+
+## 1.2 必须区分的概念
+
+- λ 是预期进球，不是实际比分，也不是胜率。
+- 代理 xG 是 DFIS 根据射门统计估算的指标，不是 ESPN 官方 xG。
+- 球队评级是攻防乘数，不是球员能力数据库。
+- 学习成功表示参数写入成功，不代表准确率已经提高。
+- /tick 是巡检 API，不是自动运行的定时器。必须由外部调度器定期请求。
 
 ---
 
-## 本地启动与调试
+# 2. 已实现功能清单
 
-### 1. 安装依赖
+| 功能 | 当前状态 | 说明 |
+|---|---|---|
+| ESPN 赛事读取 | 已实现 | 后端请求代码配置的赛事 scoreboard 和比赛详情 |
+| 赛前 λ | 已实现 | 联赛基准、近期状态、球队评级、档案 GF/GA 和射正率 |
+| 负二项比分分布 | 已实现 | 允许方差大于均值 |
+| Dixon–Coles | 已实现 | 赛前低比分四格修正 |
+| 五态环境混合 | 已实现 | 五类环境概率加权 |
+| 8×8 波胆矩阵 | 已实现 | 0–7 球矩阵，8+ 单独统计 |
+| 1X2 概率 | 已实现 | 从比分联合分布求和 |
+| 大小球 / BTTS | 已实现 | 从比分联合分布求和 |
+| 滚球危险率递推 | 已实现 | 0.5 分钟步长 |
+| 红牌状态影响 | 已实现 | 少打一方/多打一方的危险率特征 |
+| 首发和轮换 | 已实现 | 使用首发、替补及历史快照 |
+| AI 文字分析 | 已实现 | 依赖 Gemini Key 和外部服务可用性 |
+| 赛后评级学习 | 已实现 | 实际进球误差 + 小权重射正过程信号 |
+| 比赛档案 | 已实现 | match_feature_archive |
+| 球队长期统计视图 | 已实现 | team_feature_profiles |
+| 历史数据分页读取 | 已实现 | 后端分页函数 |
+| 前端概率走势和时间轴 | 已实现 | 使用保存的 prediction_snapshots |
+| 外部定时任务 | 仓库未包含 | 需要 Render Cron Job 或外部 cron |
+| 逐场学习账本 | 未完整实现 | 当前主要依赖 is_learned 标记 |
+| 自动超参数寻优 | 未实现 | 参数目前为代码中的固定启发式值 |
+| 样本外准确率提升证明 | 未完成 | 需要严格回测 |
 
-```bash
+---
+
+# 3. 架构与数据流
+
+~~~text
+ESPN 赛事数据
+      |
+      v
+FastAPI / app.py
+      |
+      +---- 比赛状态、比分、时钟
+      +---- 技术统计、首发、替补
+      +---- 进球、红黄牌、换人等事件
+      |
+      v
+本地特征构建
+      |
+      +--------------------+
+      |                    |
+      v                    v
+本地概率引擎            Gemini AI
+λ / 比分矩阵            文字分析
+1X2 / O-U / BTTS        赛前量化修正
+滚球危险率              换人辅助分析
+      |                    |
+      +---------+----------+
+                |
+                v
+       Supabase 持久化
+       matches_history
+       prediction_snapshots
+       team_ratings
+       match_feature_archive
+       team_feature_profiles
+                |
+                v
+         下一场读取球队状态
+~~~
+
+单场更新的大致顺序：
+
+1. 读取 ESPN 比赛状态和可用数据。
+2. 读取 Supabase 比赛、快照、评级和球队特征汇总。
+3. 计算近期状态和赛事基准。
+4. 估计基础 λ。
+5. 使用球队评级、长期 GF/GA 和射正率修正 λ。
+6. 根据阵容、比分、开放度和不确定性构造比赛状态。
+7. 赛前计算比分联合分布；滚球先计算剩余危险率，再计算最终比分分布。
+8. 调用 Gemini 生成阶段性文字分析。
+9. 保存快照、概率、事件、统计和模型元数据。
+10. 完赛时尝试归档比赛并更新球队评级。
+
+---
+
+# 4. 数据来源
+
+## 4.1 ESPN 赛事数据
+
+代码配置的主要赛事包括：
+
+- 英超、西甲、意甲、德甲、法甲
+- 欧冠、欧联
+
+额外赛事搜索配置包括：
+
+- 欧协联
+- 英格兰足总杯、英格兰联赛杯
+- 西班牙国王杯
+- 意大利杯
+- 德国杯
+- 法国杯
+
+赛事配置不代表每场比赛都有完整数据。不同赛事的阵容、技术统计和事件覆盖率可能不同。
+
+## 4.2 技术统计字段
+
+后端会提取可用的：
+
+- 控球率
+- 射门、射正
+- 角球
+- 扑救
+- 犯规
+- 黄牌、红牌
+- 越位
+- 首发、替补名单
+
+字段缺失时，不应把缺失误解成观测值 0。特征派生函数会保留 None 等缺失状态。
+
+## 4.3 数据可信度
+
+代码定义的可信度类别：
+
+| 标签 | 含义 |
+|---|---|
+| observed | 数据源直接观测 |
+| estimated | 根据现有数据估算 |
+| missing | 没有可用数据 |
+| low_confidence | 有数据但可信度较低 |
+
+射门、射正等来自数据源时属于观测数据；代理 xG 属于估算数据。
+
+---
+
+# 5. 赛前进球期望 λ
+
+核心函数：estimate_base_lambdas()
+
+- λH：主队预期进球。
+- λA：客队预期进球。
+- λTotal = λH + λA。
+
+当前模型组合联赛基准、近期 GF/GA、球队动态评级、档案长期 GF/GA 和历史射正率。
+
+## 5.1 联赛基准
+
+代码为英超、西甲、意甲、德甲、法甲、欧冠、欧联及部分杯赛配置 avg_h、avg_a、赛事类型和离散程度。未知赛事使用 DEFAULT_COMP_PROFILE。
+
+这些数值是代码内配置的基准，并非每次请求都从全联赛实时重新拟合的均值。
+
+## 5.2 近期进攻和防守状态
+
+当双方均有近期状态时，读取：
+
+- h_gf：主队近期平均进球
+- h_ga：主队近期平均失球
+- a_gf：客队近期平均进球
+- a_ga：客队近期平均失球
+
+相对强度：
+
+~~~text
+h_atk_rel = clamp(h_gf / avg_h, 0.65, 1.50)
+a_def_rel = clamp(a_ga / avg_a, 0.65, 1.50)
+a_atk_rel = clamp(a_gf / avg_a, 0.65, 1.50)
+h_def_rel = clamp(h_ga / avg_h, 0.65, 1.50)
+~~~
+
+状态期望：
+
+~~~text
+form_lambda_h = avg_h × sqrt(h_atk_rel × a_def_rel)
+form_lambda_a = avg_a × sqrt(a_atk_rel × h_def_rel)
+~~~
+
+与联赛基准混合：
+
+~~~text
+普通联赛 w_form = 0.55
+杯赛     w_form = 0.45
+
+lambda_h = (1 - w_form) × avg_h + w_form × form_lambda_h
+lambda_a = (1 - w_form) × avg_a + w_form × form_lambda_a
+~~~
+
+杯赛会先把近期 GF/GA 向赛事基准均值收缩，减少跨赛事环境差异造成的极端值影响。
+
+## 5.3 动态球队评级
+
+team_ratings 保存：
+
+- attack_strength：进攻乘数，1.0 为中性。
+- defense_weakness：防守失球倾向乘数，1.0 为中性；越高表示更容易让对手进球。
+- matches_learned：累计学习场次。
+- updated_at：更新时间。
+
+评级对应的期望进球：
+
+~~~text
+learned_lambda_h = avg_h × home_attack × away_defense_weakness
+learned_lambda_a = avg_a × away_attack × home_defense_weakness
+~~~
+
+学习权重：
+
+~~~text
+w_learn = min(max_w, min(home_n, away_n) / 10 × max_w)
+
+普通联赛 max_w = 0.65
+杯赛     max_w = 0.55
+~~~
+
+双方样本越多，球队评级参与程度越高；样本少时仍更多依赖联赛基准和近期状态。
+
+## 5.4 长期进球与失球档案
+
+team_feature_profiles 提供球队平均进球和平均失球。双方档案样本都至少 3 场且数据齐全时才启用。
+
+~~~text
+long_h = sqrt(
+  clamp(home_avg_goals / avg_h, 0.70, 1.35)
+  × clamp(away_avg_conceded / avg_a, 0.70, 1.35)
+)
+
+long_a = sqrt(
+  clamp(away_avg_goals / avg_a, 0.70, 1.35)
+  × clamp(home_avg_conceded / avg_h, 0.70, 1.35)
+)
+
+long_weight = 0.20 × min(
+  home_n / (home_n + 10),
+  away_n / (away_n + 10)
+)
+~~~
+
+长期档案最多以 20% 权重参与修正，并随样本量增加而增强。
+
+## 5.5 历史射正率修正
+
+射正率向 0.30 的中性先验收缩：
+
+~~~text
+reliability = n / (n + 12)
+shrunk_accuracy =
+  0.30 × (1 - reliability) + observed_accuracy × reliability
+
+accuracy_factor = clamp(
+  1 + (shrunk_accuracy - 0.30) × 0.22,
+  0.94,
+  1.06
+)
+~~~
+
+有效射正率样本至少 3 场才启用，最终乘数限制在 0.94–1.06。
+
+## 5.6 λ 边界
+
+最终主队 λ 限制在 0.25–5.20，客队 λ 限制在 0.20–4.80。该边界用于数值保护，不代表真实进球的硬范围。
+
+---
+
+# 6. 负二项比分分布
+
+函数：_negbin_pmf()
+
+使用参数 λ 和 r 的负二项概率质量函数：
+
+~~~text
+P(X=k) =
+ Γ(k+r) / (Γ(r) Γ(k+1))
+ × (r / (r+λ))^r
+ × (λ / (r+λ))^k
+~~~
+
+其中 k 是进球数，λ 是均值参数，r 控制离散程度。
+
+该参数化下：
+
+~~~text
+E[X]   = λ
+Var[X] = λ + λ²/r
+~~~
+
+r 越小，分布越分散；r 越大，分布越接近 Poisson。
+
+## 6.1 r 的动态计算
+
+先计算过度离散程度 phi：
+
+~~~text
+phi = clamp(
+  0.06
+  + competition_component
+  + pace_component
+  + openness_component
+  + uncertainty_component,
+  0.03,
+  0.95
+)
+
+r = clamp(1 / phi, 1.05, 25.0)
+~~~
+
+分量来自赛事基础离散程度、剩余进球节奏、开放度和不确定性。不同比赛不必使用完全相同的比分分布宽度。
+
+---
+
+# 7. Dixon–Coles 低比分修正
+
+函数：dc_tau()
+
+当前 rho = -0.10，只在赛前初始 0-0 联合分布中启用。
+
+| 比分 | tau 修正 |
+|---|---|
+| 0-0 | 1 - λH × λA × rho |
+| 0-1 | 1 + λH × rho |
+| 1-0 | 1 + λA × rho |
+| 1-1 | 1 - rho |
+| 其他 | 1 |
+
+修正因子下限为 0.1。修正后的所有联合质量统一归一化。
+
+---
+
+# 8. 五态比赛环境混合模型
+
+函数：
+
+- _compute_env_coupling_gamma()
+- _build_match_env_states()
+- _build_normalized_joint_mass()
+
+五种环境：
+
+| 环境 | 解释 |
+|---|---|
+| LOW | 低开放度、低比分环境 |
+| BALANCED | 相对均衡环境 |
+| OPEN_BOTH | 双方都更开放 |
+| HOME_DOMINANT | 主队进攻环境占优 |
+| AWAY_DOMINANT | 客队进攻环境占优 |
+
+模型根据主客 λ、总 λ、开放度和 gamma 构造环境分数，再通过指数归一化得到权重：
+
+~~~text
+weight_i = exp(score_i / temperature)
+           / sum(exp(score_j / temperature))
+~~~
+
+每种环境对主队和客队分别设置 λ 倍率。代码会对环境倍率做归一化，使环境混合后的无条件平均 λ 尽量保持输入 λ，而不是因为混合过程凭空增加平均进球期望。
+
+gamma 由总预期进球、赛事离散程度、开放度和滚球比分状态等因素决定，并限制在 0.05–0.60。
+
+---
+
+# 9. 滚球动态危险率模型
+
+核心函数：
+
+- compute_dynamic_hazard_lambdas()
+- _hazard_rate_at_minute()
+- classify_match_state()
+
+滚球不是简单按剩余时间比例缩小赛前 λ。模型按比赛状态动态计算主客队每分钟进球危险率，并用 0.5 分钟步长递推比分状态。
+
+## 9.1 危险率基本形式
+
+单方基础危险率：
+
+~~~text
+base_rate = base_lambda / 90
+~~~
+
+对数危险率：
+
+~~~text
+log(hazard) =
+  log(base_rate)
+  + beta_l × lineup_and_card_features
+  + beta_p × performance_features
+  + beta_s × score_state_features
+  + beta_t × tactical_features
+  + beta_f × fatigue_features
+  + lineup_adjustment
+  + substitution_adjustment
+~~~
+
+当前系数：
+
+| 系数 | 值 |
+|---|---:|
+| beta_l | 0.85 |
+| beta_p | 0.80 |
+| beta_s | 0.85 |
+| beta_t | 0.80 |
+| beta_f | 0.85 |
+
+危险率通过指数函数恢复为正值，并限制数值范围。
+
+## 9.2 比赛状态分类
+
+模型综合比分差、控球、射门、阵容强度、比赛分钟和控场指标，分类：
+
+- 平局、领先 1 球、领先 2 球以上、落后 1 球、落后 2 球以上。
+- 主导、均衡或被动。
+- 高节奏、正常节奏或降速。
+- 高位压迫、中位防守或低位防守。
+- 体能状态。
+- 红牌人数状态。
+
+状态标签包括领先控场降速、末段全线压上、落后强攻、低位防守承压、体能消耗明显等。
+
+## 9.3 红牌修正
+
+红牌状态：
+
+- SELF_DOWN：当前视角球队少打一人。
+- OPP_DOWN：对手少打一人。
+- BOTH_DOWN：双方均有人被罚下。
+- NONE：没有识别到红牌。
+
+危险率特征：
+
+~~~text
+己方少打一人：l_feat = -0.34
+对方少打一人：l_feat = +0.18
+~~~
+
+该特征再乘 beta_l = 0.85 进入对数危险率，因此是乘法风险修正，不是直接减去固定百分点。
+
+当前没有完整的球员位置级红牌模型，也没有对被罚球员位置、阵型变化和具体战术反应进行完整模拟。
+
+## 9.4 比分、场面与体能
+
+当前危险率规则包括：
+
+- 落后 1 球时增加追分方进球特征。
+- 落后 2 球以上时也增加追分特征，但系数不同。
+- 大比分领先且控场降速时降低领先方危险率。
+- 领先但防守承压时调整进攻危险率。
+- 对方低位防守时压低进攻方危险率。
+- 对方末段全线压上时增加相应反击机会特征。
+- 比赛进入后段后逐步增加体能因素。
+- 阵容强度与 AI 换人系数进入危险率，但换人项权重较低并限幅。
+
+这些是当前代码内的启发式规则，不是在线训练得到的系数。
+
+## 9.5 0.5 分钟竞争危险率递推
+
+每个时间步：
+
+1. 根据当前比分和比赛状态计算主队危险率。
+2. 计算客队危险率。
+3. 以双方危险率决定该步进球事件的概率和方向。
+4. 把概率质量转移到新的比分状态。
+5. 根据新比分重新分类领先、落后或平局状态。
+6. 继续递推到预计比赛结束。
+7. 汇总得到主客队剩余进球期望 lambda_h_rem 和 lambda_a_rem。
+
+常规 90 分钟结束前保留 1.5 分钟平均补时预期；进入补时后按当前时钟估算剩余时间，并有上限。
+
+剩余 λ 再输入比分分布模型，得到当前最终比分概率矩阵和胜平负概率。
+
+**一致性限制：** 危险率状态递推与最终负二项比分矩阵是相连但不同的计算步骤，不保证所有情况下完全等价，需要通过历史滚球快照检验。
+
+---
+
+# 10. 阵容、轮换与球员代理评分
+
+## 10.1 轮换识别
+
+compute_team_lineup_rotation() 会从历史比赛快照中寻找球队此前首发，统计常用首发、当前首发重合、轮换人数、进入和离开首发的球员。历史样本不足时，可信度降低。
+
+## 10.2 PlayerProfile 字段
+
+当前内部球员代理档案包含：
+
+- attack：进攻
+- defense：防守
+- creation：创造
+- finishing：终结
+- progression：推进
+- fitness：体能
+- position_fit：位置适配
+- core_tier：常用主力层级
+
+默认基础能力值为 0.72，体能和位置适配等字段有默认值。球队评级也会参与代理评分构造。
+
+进攻角色的评分权重：
+
+~~~text
+0.34 × attack
++ 0.32 × finishing
++ 0.22 × creation
++ 0.12 × progression
+~~~
+
+防守角色：
+
+~~~text
+0.52 × defense
++ 0.24 × progression
++ 0.14 × creation
++ 0.10 × attack
+~~~
+
+评分还会乘以体能、位置适配和核心层级修正，最终限制在 0.35–1.45。
+
+这些是系统内部启发式阵容指标，不是官方球员评分，也不是完整球员能力数据库。
+
+## 10.3 阵容强度
+
+系统根据首发、替补、换人事件和历史常用首发估算：
+
+- 总体阵容强度
+- 进攻指数
+- 创造指数
+- 终结指数
+- 防守指数
+- 推进指数
+- 平均体能
+- 常用主力首发人数
+- 相对基线的变化
+
+阵容修正进入 λ 时使用对数尺度，并按数据可信度缩放和限幅。
+
+## 10.4 AI 换人评估
+
+新换人事件可交由 Gemini 辅助评价。修正系数限制在 0.90–1.10，并以低权重进入危险率，避免与本地阵容指标重复放大。
+
+---
+
+# 11. 比赛状态、控场、开放度与不确定性
+
+## 11.1 控场质量
+
+estimate_leading_team_control_quality() 使用射门、射正率、控球、角球、扑救、代理 xG 和比分差，估计：
+
+- D_t：防守承压程度
+- C_t：反击威胁
+- Q_t：对手机会质量
+- SPD：比分与场面表现偏离
+- is_fragile_lead：是否属于脆弱领先
+
+这些是 DFIS 派生特征，不是数据源直接提供的官方统计。
+
+## 11.2 开放度
+
+estimate_match_openness_and_uncertainty() 使用双方近期 GF/GA、进攻水平、防守风险、射门节奏、射正率和赛事类型，形成 0–1 区间开放度。
+
+开放度参与五态环境权重和负二项离散参数计算。
+
+## 11.3 不确定性
+
+当前不确定性组合考虑：
+
+- 球队评级样本数不足。
+- 首发轮换规模。
+- 可识别伤停数量。
+- 红牌状态。
+- 杯赛环境。
+
+结果限制在 0.08–0.95。它是内部风险特征，不是经过严格校准的概率置信区间。
+
+---
+
+# 12. 代理 xG、大小球和 BTTS
+
+## 12.1 代理 xG
+
+compute_incremental_proxy_xg() 根据新增射门和射正统计增量估算：
+
+~~~text
+proxy_xG_increment =
+  effective_shots_on_target × 0.105
+  + non_shots_on_target × 0.018
+~~~
+
+随后乘以轻微比赛时间因子，限制单次增量和累计值。
+
+当前实现不把角球直接当作 xG，也不使用实际进球数反向抬高代理 xG，以减少目标泄漏。点球机会质量还不是完整的独立模型。
+
+必须标记为 DFIS proxy xG，不能称为 ESPN 官方 xG。
+
+## 12.2 大小球
+
+由比分联合分布求和：
+
+~~~text
+P(Over 2.5) = sum P(h,a), where h+a >= 3
+P(Under 2.5) = 1 - P(Over 2.5)
+~~~
+
+当前实现包含 0.5、1.5、2.5、3.5、4.5 等总进球门槛。
+
+## 12.3 双方进球 BTTS
+
+~~~text
+P(BTTS Yes) = sum P(h,a), h >= 1 and a >= 1
+P(BTTS No)  = 1 - P(BTTS Yes)
+~~~
+
+滚球阶段还会计算从当前比分到终场的剩余进球相关概率。
+
+---
+
+# 13. Gemini AI 分析
+
+## 13.1 AI 负责什么
+
+Gemini 用于生成：
+
+- 赛前基本面分析
+- 伤停和备战情报分析
+- 首发与轮换解读
+- 中场复盘
+- 比赛关键事件解读
+- 换人影响辅助分析
+- 赛后复盘
+
+AI 接收后端提供的球队、比赛、事件、技术统计、近期状态、阵容和当前概率，再输出文字内容。
+
+## 13.2 结构化输出
+
+后端解析四个区块：
+
+| 区块 | 内容 |
+|---|---|
+| ===LONG=== | 详细分析 |
+| ===SHORT=== | 简短摘要 |
+| ===SUB=== | 换人点评 |
+| ===MOD=== | 量化修正参数 |
+
+MOD 可包含 home_mod、away_mod、total_goals_mod。只在赛前初始、赛前 6 小时、赛前情报和首发等指定阶段读取并应用。之后由本地代码重新计算概率。
+
+## 13.3 降级机制
+
+代码配置 Gemini 主模型和备用模型，并包含重试和兜底路径。联网搜索异常时可能尝试非联网调用；模型仍不可用时可能回退到结构化兜底内容。
+
+ai_enabled 只代表环境中配置了 API Key，不保证每一次调用成功。具体快照应检查 _dfis_meta.ai_status。
+
+联网情报不能被理解为抓取了所有新闻、发布会和伤停信息。信息覆盖依赖第三方服务、当次搜索结果和数据可用性。
+
+---
+
+# 14. 赛后球队评级学习
+
+核心函数：
+
+- persist_learned_match()
+- compute_updated_ratings_pair()
+- _continuous_learning_rate()
+
+## 14.1 学习前提
+
+需要：
+
+1. 比赛状态为 FINISHED。
+2. 能读取主客队名称。
+3. 能找到有效赛前 λ 快照。
+4. 能读取最终比分。
+5. 射门和射正过程数据是可选项。
+
+如果没有有效赛前 λ，当前评级学习函数会跳过；比赛档案归档仍可单独尝试。
+
+## 14.2 学习率
+
+~~~text
+lr(n) = 0.035 + (0.11 - 0.035) / (1 + n / 8)
+~~~
+
+n 为该队此前学习场次。样本少时学习率较高，样本增加后单场影响逐渐降低。范围约为 0.035–0.11。
+
+这是一种启发式连续学习率，不是神经网络训练，也不是贝叶斯后验更新。
+
+## 14.3 进球误差
+
+主客队分别计算：
+
+~~~text
+variance = expected + dispersion × expected²
+z = (actual - expected) / sqrt(variance)
+~~~
+
+z 限制在 -2.5 到 +2.5，降低极端比分的单场冲击。
+
+## 14.4 射门过程辅助信号
+
+射门数至少 5 时计算：
+
+~~~text
+accuracy = shots_on_target / shots
+reliability = clamp(shots / (shots + 20), 0, 0.5)
+
+process_signal =
+  clamp((accuracy - 0.30) / 0.20, -1.5, 1.5)
+  × reliability
+~~~
+
+最终：
+
+~~~text
+z_final = clamp(
+  0.85 × goal_error_z + 0.15 × process_signal,
+  -2.5,
+  2.5
+)
+~~~
+
+过程信号只占 15%，并按射门样本量收缩，不能取代实际进球误差。
+
+## 14.5 攻防评级更新
+
+主队进攻：
+
+~~~text
+new_home_attack =
+  old_home_attack × (1 + 0.55 × lr_home × z_home)
+~~~
+
+客队防守失球倾向：
+
+~~~text
+new_away_defense_weakness =
+  old_away_defense_weakness × (1 + 0.45 × lr_away × z_home)
+~~~
+
+客队进攻：
+
+~~~text
+new_away_attack =
+  old_away_attack × (1 + 0.55 × lr_away × z_away)
+~~~
+
+主队防守失球倾向：
+
+~~~text
+new_home_defense_weakness =
+  old_home_defense_weakness × (1 + 0.45 × lr_home × z_away)
+~~~
+
+评级限制在 0.55–1.85。
+
+注意 defense_weakness 越高，表示失球倾向越高，而不是防守越强。
+
+## 14.6 赛事和红牌学习权重
+
+普通联赛学习权重为 1.0；欧战低于 1.0；杯赛采用更低权重，杯赛初始权重为 0.45。
+
+若检测到红牌，学习影响再乘 0.50，降低红牌对常态球队实力估计的干扰。
+
+## 14.7 持久化顺序
+
+1. 检查 FINISHED。
+2. 尝试保存 match_feature_archive。
+3. 若 is_learned 已为 true，不重复更新评级。
+4. 读取赛前 λ 和终场比分。
+5. 计算双方新评级。
+6. upsert team_ratings。
+7. 更新 matches_history.is_learned = true。
+8. 成功后更新本次运行内存中的评级映射。
+
+当前主要依赖 is_learned 防止重复学习，还没有单独的逐场学习 ledger，也没有覆盖所有部分成功场景的完整数据库事务。遇到网络中断、人工修复或重复执行 Bootstrap 时，应先检查数据库，不要假设重复运行绝对安全。
+
+---
+
+# 15. 比赛档案与球队长期特征
+
+## 15.1 match_feature_archive
+
+每场比赛以 match_id 为主键，使用 upsert 保存：
+
+- 比赛日期、联赛、主客队
+- 主客队射门、射正、射正率
+- 主客队控球、角球
+- 主客队进球
+- 代理 xG
+- 红牌信息
+- 可用的赛前 λ
+- 可用的赛前胜平负概率
+- 来源标记和更新时间
+
+原始档案保留在数据库，不需要每次巡检都下载全部比赛。
+
+## 15.2 team_feature_profiles
+
+这是从档案表聚合出的数据库视图，按球队统计：
+
+- matches_count
+- accuracy_count
+- avg_shots
+- avg_sot
+- avg_shot_accuracy
+- avg_goals
+- avg_conceded
+- avg_possession
+- avg_corners
+
+后端读取汇总视图，把长期档案作为下一场 λ 的辅助特征。
+
+## 15.3 缺失值
+
+如果没有最终技术统计，对应字段保持 NULL 或缺失，不伪造为 0。
+
+## 15.4 不同数据表的作用
+
+| 对象 | 用途 |
+|---|---|
+| matches_history | 比赛主记录、赛果、状态、AI 修正系数、学习标记 |
+| prediction_snapshots | 各阶段概率、比分矩阵、时间、模型元数据 |
+| team_ratings | 球队动态攻防乘数 |
+| match_feature_archive | 每场完赛比赛的特征档案 |
+| team_feature_profiles | 从档案汇总出的球队长期统计视图 |
+
+---
+
+# 16. 前端功能
+
+当前 index.html 页面包括：
+
+- 比赛列表和比赛状态。
+- 单场比赛详情。
+- 主胜、平局、客胜概率。
+- 预期进球 λ 和进球市场数据。
+- 8×8 比分矩阵和 8+ 尾部信息。
+- 胜平负概率走势图。
+- 比赛事件时间轴。
+- 当前比分与比赛时钟。
+- 控球、射门、射正、角球、犯规、越位、扑救、黄牌、红牌等数据（数据源提供时显示）。
+- 首发、替补、阵容强度和轮换信息。
+- AI 赛前、赛中、中场和赛后分析。
+- 历史交锋模块。
+- 概率走势图缩放、拖动、双指缩放和展开。
+- 普通刷新与手动强制刷新状态的视觉区分。
+
+## 16.1 历史交锋范围
+
+历史交锋模块只从 DFIS 自己已保存的比赛记录中筛选双方此前完赛比赛，统计主队胜、平、客队胜并展示最近记录。它不是完整的外部历史交锋数据库；没有记录时显示空状态。
+
+## 16.2 页面刷新与后台巡检不是一回事
+
+页面每分钟重新读取数据库并更新显示，不等于后端每分钟执行 /tick。页面刷新本身不会自动触发 ESPN 采集、Gemini 分析或赛后学习。
+
+---
+
+# 17. /tick 自动巡检和自动学习条件
+
+## 17.1 /tick 的工作
+
+调用 GET /tick 或 POST /tick 时：
+
+1. 读取 Supabase 已有比赛、快照、评级和球队特征。
+2. 查询当前日期及未来两天的日期窗口。
+3. 并发读取配置联赛的 ESPN scoreboard。
+4. 遍历赛事并执行单场更新。
+5. 根据赛前、首发、中场、关键事件、阶段性滚球和完赛状态判断是否更新。
+6. 保存预测快照和比赛主记录。
+7. 识别到 FINISHED 时调用归档和评级学习函数。
+
+## 17.2 自动赛后学习的条件
+
+赛后学习调用链已经写在单场更新代码中。若 ESPN 返回完赛状态，且该比赛进入完赛更新路径，代码会调用 persist_learned_match()。
+
+但必须同时满足：
+
+- 后端服务运行正常。
+- 外部调度器持续请求 /tick。
+- ESPN scoreboard 能返回该比赛。
+- 赛事状态被正确识别为 FINISHED。
+- 该场有可用赛前 λ 快照。
+- Supabase 表结构、RLS 和 service role 权限正确。
+- 评级写入和 is_learned 标记成功。
+
+## 17.3 本仓库没有内置定时器
+
+本仓库只提供 /tick 接口，没有在 app.py 中创建常驻后台定时循环，也不会自动创建 Render Cron Job。
+
+需要在 Render Cron Job、外部 cron 服务或其他调度平台中配置周期请求，例如每分钟访问：
+
+~~~text
+https://YOUR-RENDER-SERVICE.onrender.com/tick
+~~~
+
+先手动调用确认 JSON：
+
+- status
+- matches_scanned
+- triggered_count
+- events
+- errors
+
+不能只凭 HTTP 200 判断巡检成功，还要看响应 JSON 和后端日志。
+
+## 17.4 赛后到下一场的路径
+
+~~~text
+外部定时器
+   |
+   v
+请求 /tick
+   |
+   v
+ESPN 返回 FINISHED
+   |
+   v
+保存终场快照
+   |
+   v
+persist_match_feature_archive()
+   |
+   v
+persist_learned_match()
+   |
+   +--> 读取赛前 λ 和终场比分
+   +--> 更新主客队攻防评级
+   +--> upsert team_ratings
+   +--> matches_history.is_learned = true
+   |
+   v
+下一次巡检重新读取球队评级
+   |
+   v
+下一场 estimate_base_lambdas() 使用新评级
+~~~
+
+因此，代码已经具备赛后自动学习调用链；实际持续自动运行取决于外部调度器、数据源和数据库权限。
+
+---
+
+# 18. 数据库结构与迁移
+
+新增迁移文件：
+
+supabase/migrations/20261211_match_feature_archive.sql
+
+执行该迁移会创建：
+
+- public.match_feature_archive
+- public.team_feature_profiles
+- 日期、主队、客队索引
+- service_role 对档案表的写权限和视图读取权限
+
+档案表核心结构：
+
+~~~sql
+CREATE TABLE IF NOT EXISTS public.match_feature_archive (
+  match_id text PRIMARY KEY,
+  match_date timestamptz,
+  league text,
+  home_team text NOT NULL,
+  away_team text NOT NULL,
+  feature_data jsonb NOT NULL DEFAULT '{}'::jsonb,
+  source text NOT NULL DEFAULT 'DFIS_final_snapshot',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+~~~
+
+完整 SQL 以仓库迁移文件为准。
+
+## 18.1 team_ratings 权限
+
+后端需要 service role 读取、插入和更新 team_ratings。曾出现过 403 权限问题，可按实际数据库策略检查并执行：
+
+~~~sql
+GRANT SELECT, INSERT, UPDATE
+ON TABLE public.team_ratings
+TO service_role;
+~~~
+
+不要把 service role key 放入前端或公开仓库。
+
+## 18.2 Bootstrap 历史补档
+
+POST /learn-bootstrap 用于历史完赛比赛的档案补齐和未学习比赛的评级补学。
+
+它会：
+
+1. 读取后端当前加载到的完赛比赛。
+2. 尝试为这些比赛补建档案。
+3. 找出尚未标记学习的完赛比赛。
+4. 按比赛日期排序处理。
+5. 更新球队评级并标记学习状态。
+6. 返回成功数、失败数、归档数和详情。
+
+Bootstrap 是历史初始化/补齐工具，不是定时器。不要每分钟反复调用。当前历史加载存在数量边界，不能据此声称整个数据库无限历史均已扫描。应通过 SQL 核验实际行数。
+
+---
+
+# 19. 环境变量和部署
+
+## 19.1 环境变量
+
+| 变量 | 必填 | 说明 |
+|---|---|---|
+| SUPABASE_URL | 是 | Supabase 项目 URL |
+| SUPABASE_SERVICE_KEY | 强烈建议 | Supabase service role key |
+| SUPABASE_KEY | 备用 | 未配置 service key 时使用 |
+| GEMINI_API_KEY | AI 功能需要 | Gemini API Key；缺少时使用降级逻辑 |
+
+service role key 具有较高数据库权限，只能放在 Render 等后端环境变量中。禁止提交到 Git、放进 index.html 或浏览器端。
+
+## 19.2 本地安装
+
+~~~bash
 pip install fastapi uvicorn httpx
+~~~
 
-```
+## 19.3 启动
 
-### 2. 启动服务
-
-```bash
+~~~bash
 uvicorn app:app --reload --host 0.0.0.0 --port 8000
+~~~
 
-```
+- 健康检查：http://127.0.0.1:8000/health
+- API 文档：http://127.0.0.1:8000/docs
 
-服务启动后可访问：
+## 19.4 Render
 
-* 健康检查：`http://127.0.0.1:8000/health`
-* 交互式接口文档：`http://127.0.0.1:8000/docs`
+Web Service 启动命令：
+
+~~~bash
+uvicorn app:app --host 0.0.0.0 --port $PORT
+~~~
+
+在 Render 环境变量中配置 Supabase 和 Gemini 凭证。部署成功后检查 /health、/docs，并手动调用 /tick。
+
+若要持续巡检，需要另行创建 Cron Job 或外部定时任务；Web Service 部署不会自动创建 Cron Job。
 
 ---
 
-## API 接口说明
+# 20. API 文档
 
-### 1. 健康检查
+## 20.1 健康检查
 
-* `GET /` 或 `GET /health`
-* 返回服务状态、`ai_enabled` 标识与当前 UTC 时间。
+GET / 或 GET /health
 
-### 2. 批量巡检更新
+返回服务状态、AI 是否启用、版本和 UTC 时间等信息。健康检查正常不代表 ESPN、Gemini 和 Supabase 的每项外部服务都正常。
 
-* `GET /tick` 或 `POST /tick`
-* 扫描预设主流联赛在时间窗口内的赛事，按比赛状态与触发条件写入 `prediction_snapshots` 并更新 `matches_history`。
+## 20.2 批量巡检
 
-### 3. 单场强制刷新
+GET /tick 或 POST /tick
 
-* `GET /force-match/{match_id}` 或 `POST /force-match/{match_id}`
-* 可选查询参数 `mode`：`AUTO`、`PREMATCH_INTEL`、`LINEUP`、`HALFTIME`、`FULLTIME`、`LIVE_TICK`。
+主要返回：
+
+| 字段 | 含义 |
+|---|---|
+| status | 本次巡检状态 |
+| time | UTC 时间 |
+| matches_scanned | 扫描赛事数 |
+| triggered_count | 触发更新数 |
+| events | 各场更新结果 |
+| errors | 错误列表 |
+
+## 20.3 单场强制刷新
+
+GET /force-match/{match_id} 或 POST /force-match/{match_id}
+
+mode 支持：
+
+| mode | 用途 |
+|---|---|
+| AUTO | 按比赛状态自动选择 |
+| PREMATCH_INITIAL | 赛前初始分析 |
+| PREMATCH_6H | 赛前 6 小时情报 |
+| PREMATCH_INTEL | 赛前情报与伤停 |
+| LINEUP | 官方首发分析 |
+| HALFTIME | 中场复盘 |
+| FULLTIME | 赛后复盘 |
+| LIVE_TICK | 滚球分析 |
 
 示例：
 
-```bash
-curl -X POST "[http://127.0.0.1:8000/force-match/espn_123456?mode=PREMATCH_INTEL](http://127.0.0.1:8000/force-match/espn_123456?mode=PREMATCH_INTEL)"
+~~~bash
+curl -X POST "https://YOUR-SERVICE.onrender.com/force-match/espn_123456?mode=PREMATCH_INTEL"
+~~~
 
-```
+强制刷新会生成手动触发快照，不等于自动调度，也不应默认纳入严格自动预测样本。
+
+## 20.4 历史补学
+
+POST /learn-bootstrap
+
+返回字段包括：
+
+- newly_learned_count
+- failed_learning_count
+- archived_finished_matches
+- archive_errors
+- total_teams_in_ratings
+- details
+
+不要为了日常检查反复执行 Bootstrap。优先使用只读 SQL 核验数据库。
+
+## 20.5 回测评估
+
+GET /evaluate-backtest 或 POST /evaluate-backtest
+
+当前接口计算已加载完赛比赛和快照中的评估指标，涉及 Brier、Log Loss、进球误差 MAE、概率校准分桶，以及部分滚球/换人评估数据。
+
+结果受当前加载的历史样本、快照质量和样本口径影响，不自动构成严格的时间切分样本外测试。
 
 ---
 
-## 数据库表结构约定（Supabase）
+# 21. 回测与验证
 
-后端通过 Supabase REST API 操作以下两张核心表：
+不能因为模型在某几场比赛中命中，或球队评级已经更新，就宣称模型准确率提高。
 
-1. **`matches_history`**
-* 存储比赛基础信息（`match_id`、`league`、`home_team`、`away_team`、`match_date`、`status`、`home_score`、`away_score`）、战力修正系数（`ai_home_mod`、`ai_away_mod`、`total_goals_mod`）以及总结文本（`ai_summary`）。
+## 21.1 当前评估指标
 
+- Brier Score
+- Log Loss
+- 进球期望 MAE
+- 概率校准分桶
+- 胜平负分项校准
+- 部分滚球预测评估
+- 部分换人影响评估
 
-2. **`prediction_snapshots`**
-* 存储各时间节点/触发事件下的胜平负概率（`prob_home`、`prob_draw`、`prob_away`）、分钟数（`minute`）、阶段标签（`stage_label`）以及包含比分矩阵与 `_dfis_meta` 元数据的 `top_scores`。
+多分类 Brier：
 
+~~~text
+Brier = (1/N) × Σ_i Σ_k (p_ik - y_ik)^2
+~~~
 
+Log Loss：
+
+~~~text
+LogLoss = -(1/N) × Σ_i log(p_i,actual)
+~~~
+
+MAE：
+
+~~~text
+MAE = (1/N) × Σ_i |prediction_i - actual_i|
+~~~
+
+## 21.2 正确的样本外验证
+
+1. 按比赛时间排序。
+2. 只用时间 T 之前的比赛更新球队评级。
+3. 使用 T 时点可获得的数据预测 T 之后的比赛。
+4. 不允许赛后数据进入赛前特征。
+5. 固定测试比赛集合比较不同模型版本。
+6. 分联赛、赛季、主客场、样本量和比赛阶段报告误差。
+7. 同时看 Brier、Log Loss、MAE 和校准，不只看命中率。
+
+## 21.3 当前不能声称的结论
+
+目前不能仅凭代码实现或 Bootstrap 成功就声称：
+
+- 胜平负命中率已经提高。
+- 波胆命中率已经提高。
+- λ 已经更接近真实进球。
+- 红牌模型已经通过历史验证。
+- 五态混合模型优于单一分布。
+- AI 情报修正具有稳定正收益。
+
+这些都需要独立样本外实验支持。
 
 ---
 
+# 22. 限制、未实现项目与排错
 
-## DFIS 比赛特征档案与持续学习
+## 22.1 已知限制
 
-新增迁移：`supabase/migrations/20261211_match_feature_archive.sql`。部署前请在 Supabase SQL Editor 执行该文件，创建：
+1. **定时器：** 仓库提供 /tick，但没有内置常驻调度器。
+2. **学习账本：** 当前主要依赖 matches_history.is_learned，没有逐场 ledger 和完整事务恢复机制。
+3. **Bootstrap 加载边界：** 只处理后端当前加载到的比赛与快照，不保证无上限扫描整个数据库。
+4. **数据覆盖：** ESPN 对不同赛事和字段的覆盖不一致。
+5. **官方 xG：** 当前是代理 xG。
+6. **球员能力：** PlayerProfile 是启发式代理评分，不是完整球员能力数据库。
+7. **红牌：** 没有完整位置级和阵型级模拟。
+8. **点球：** 不是完整机会质量模型。
+9. **比分分布：** 负二项、环境混合和 Dixon–Coles 参数仍需样本外校准。
+10. **滚球一致性：** 危险率递推与最终比分矩阵需要专门一致性测试。
+11. **AI 情报：** 搜索和新闻依赖第三方服务，不能保证覆盖全部公开信息。
+12. **回测口径：** 当前接口不是完整研究级回测框架，必须防止时间泄漏。
+13. **自动调参：** 当前没有自动寻优流程。
+14. **数据库权限：** RLS、GRANT 或 schema 不匹配可能导致写入失败。
+15. **准确率：** 任何模型升级都必须在样本外数据中验证。
 
-* `match_feature_archive`：每场完赛比赛一条记录，按 `match_id` 幂等 upsert，保存最终快照中的射门、射正、控球、角球、进球、代理 xG、红牌，以及可用的赛前 λ 和胜平负概率。
-* `team_feature_profiles`：数据库视图，从比赛档案按球队汇总长期平均值。原始比赛档案留在数据库，后端每次巡检只读取球队汇总，不会每分钟下载全部历史比赛。
+## 22.2 尚未实现、不能当成现成功能的方向
 
-赛后通过学习流程归档比赛；`POST /learn-bootstrap` 会先为已有完赛比赛补建档案，再处理尚未学习的球队评级。若历史比赛没有最终统计快照，对应指标会保持 NULL，不会伪造为 0。
+- 自动结构化抓取所有教练发布会全文。
+- 完整伤病数据库和球员预计复出模型。
+- 逐球员真实能力、位置和战术角色数据库。
+- 逐场学习 ledger、事务化学习和回滚。
+- 自动识别并修复缺失历史比赛。
+- 全量联赛和历史赛季数据仓库。
+- 自动超参数寻优与模型版本比较平台。
+- 经校准的概率置信区间。
+- 完整天气、裁判、旅行疲劳和赛程密度特征模型。
+- 完整阵型识别和红牌后战术重建。
 
-赛前 λ 目前将球队历史射正率作为小幅、按有效样本量收缩的修正项；短期比分状态、长期攻防评级和联赛基准仍保留。历史射门样本不足时，射正率修正自动不生效。代理 xG 不等于官方 xG，且不作为官方数据展示。
+## 22.3 /health 正常但比赛没有更新
 
-**部署顺序：** 先执行 Supabase migration，再部署新版后端，最后调用一次 `POST /learn-bootstrap` 为已有完赛比赛补档。完成后新完赛比赛会持续进入档案。建议先观察日志和数据库行数，再进行历史回测；该升级本身不代表准确率已得到验证。
+检查：
 
-## 常见问题排查
+1. /tick 是否真的被调用。
+2. matches_scanned 是否大于 0。
+3. errors 是否包含 ESPN 请求失败。
+4. 目标比赛是否属于代码配置的赛事。
+5. ESPN 是否已更新比赛状态。
 
-1. **赛前解读出现较简短的模板内容**
-* 检查 `GEMINI_API_KEY` 是否已正确注入环境变量；查看返回结果或快照元数据中的 `ai_status`，确认是否为联网检索超时、限流或接口报错触发了兜底逻辑。
+## 22.4 AI 分析变短或退化
 
+检查 GEMINI_API_KEY、快照元数据中的 _dfis_meta.ai_status，以及 Gemini 是否限流、超时或接口异常。
 
-2. **初盘主客队胜率与预期存在偏差**
-* 检查底盘四因子权重（综合强弱、近期状态与赛程、主客场属性、交锋与伤停）及积分榜/历史完赛记录是否充足，并在赛前情报或首发公布阶段结合 `===MOD===` 进行校准。
+## 22.5 赛后没有学习
 
+检查：
 
-3. **强制刷新未拉取到最新比赛详情**
-* 确认 `match_id` 是否存在于 `matches_history` 或对应 ESPN 赛事 ID 是否在查询的联赛范围内。
+1. matches_history.status 是否为 FINISHED。
+2. matches_history.is_learned 是否为 true。
+3. 是否存在可用赛前 λ 快照。
+4. team_ratings 是否允许 service role SELECT、INSERT、UPDATE。
+5. Render 日志是否有持久化错误。
+6. /tick 是否扫描到该比赛。
 
+## 22.6 检查球队评级
 
+~~~sql
+SELECT COUNT(*) AS rated_teams,
+       SUM(matches_learned) AS total_team_match_updates
+FROM public.team_ratings;
 
-```
+SELECT team_name, league, attack_strength, defense_weakness,
+       matches_learned, updated_at
+FROM public.team_ratings
+ORDER BY matches_learned DESC, updated_at DESC
+LIMIT 30;
+~~~
 
-<ElicitationsGroup message="这份 README 已按当前代码能力整理好。接下来你可以按需继续完善文档或工程细节：">
-  <Elicitation label="补充 Supabase 建表 SQL 语句到 README 中" query="请帮我写出 matches_history 和 prediction_snapshots 在 Supabase 中的建表 SQL 语句，方便初始化数据库。"/>
-  <Elicitation label="写一份部署到 Render 或 Railway 的配置说明" query="请帮我补充一份将 FastAPI 后端和前端部署上线并配置定时调用 /tick 的说明。"/>
-</ElicitationsGroup>
+## 22.7 检查完赛学习标记
 
-```
+~~~sql
+SELECT COUNT(*) AS finished_matches,
+       COUNT(*) FILTER (WHERE is_learned = true) AS learned_matches,
+       COUNT(*) FILTER (
+         WHERE is_learned = false OR is_learned IS NULL
+       ) AS not_learned_matches
+FROM public.matches_history
+WHERE status = 'FINISHED';
+~~~
+
+## 22.8 检查比赛档案和球队汇总
+
+~~~sql
+SELECT COUNT(*) AS archived_matches
+FROM public.match_feature_archive;
+
+SELECT team_name, matches_count, accuracy_count,
+       avg_shots, avg_sot, avg_shot_accuracy,
+       avg_goals, avg_conceded
+FROM public.team_feature_profiles
+ORDER BY matches_count DESC
+LIMIT 30;
+~~~
+
+## 22.9 403 或写入失败
+
+检查 Render 环境变量中的 Supabase URL 和 service role key、RLS 策略、表级 GRANT、数据库字段名和类型是否与代码 payload 一致。
+
+---
+
+# DFIS 项目原则
+
+- 每个概率都应能追溯到输入和公式。
+- 观测数据、估算数据和缺失数据必须区分。
+- AI 文字不能冒充数学模型输出。
+- 历史学习成功不能冒充准确率提升。
+- 未实现功能必须明确标注，不包装成已上线能力。
+- 所有模型升级都应经过时间切分样本外验证。
+
+**预测是概率，不是承诺；持续学习是参数更新机制，不是准确率保证。**
