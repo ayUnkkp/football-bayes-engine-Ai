@@ -80,7 +80,7 @@ DFIS 的目标是让每次预测都能追溯到输入数据、公式和参数，
 | 1X2 概率 | 已实现 | 从比分联合分布求和 |
 | 大小球 / BTTS | 已实现 | 从比分联合分布求和 |
 | 滚球危险率递推 | 已实现 | 0.5 分钟步长 |
-| 滚球贝叶斯机会创造后验 | 已实现（保守代理版） | 加权 Gamma-Poisson 更新，状态写入每次预测快照 |
+| 滚球贝叶斯实时进攻后验 | 已实现（v2，待样本外验证） | Gamma-Poisson 机会创造 + Beta-Binomial 非点球射正转化；缺失射门数据不当作零机会 |
 | 红牌状态影响 | 已实现 | 少打一方/多打一方的危险率特征 |
 | 首发和轮换 | 已实现 | 使用首发、替补及历史快照 |
 | AI 文字分析 | 已实现 | 依赖 Gemini Key 和外部服务可用性 |
@@ -557,48 +557,83 @@ log(hazard) =
 
 这些是当前代码内的启发式规则，不是在线训练得到的系数。
 
-## 9.5 滚球贝叶斯机会创造更新
+## 9.5 滚球贝叶斯实时进攻后验
 
 函数：update_bayesian_creation_state()
 
-当前已接入保守版加权 Gamma-Poisson 后验，用于持续估计双方在本场比赛中的机会创造强度，并把后验状态保存在 prediction_snapshots 的 _dfis_meta 中。无需新增数据库表。
+当前 v2 将实时进攻证据拆成两个独立后验，避免把“创造机会少”和“射门转化率高”混成一个指标。两组状态都写入 prediction_snapshots 的 `_dfis_meta`，无需新增数据库表。
 
-先验对双方分别初始化：
+### A. 机会创造：加权 Gamma-Poisson
 
-~~~text
+双方分别使用：
+
+```text
 theta ~ Gamma(alpha0=2, beta0=2)
-prior_mean = alpha0 / beta0 = 1.0 proxy-xG / 90
-~~~
+prior_mean = 1.0 proxy-xG / 90
+```
 
-每次快照只处理相对上一快照新增的代理 xG 和新增比赛时间：
+每次快照只累计新增代理 xG；时间暴露量仅在该队射门数据可用时增加：
 
-~~~text
+```text
 alpha_t = alpha_(t-1) + reliability × delta_proxy_xG
-beta_t  = beta_(t-1)  + reliability × delta_minutes / 90
+beta_t  = beta_(t-1)  + reliability × observed_delta_minutes / 90
 
-posterior_rate = alpha_t / beta_t
-creation_ratio = posterior_rate / prior_mean
-~~~
+posterior_creation_rate = alpha_t / beta_t
+creation_multiplier = clamp(posterior_creation_rate / 1.0, 0.80, 1.25)
+```
 
-当前 reliability = 0.65。由于代理 xG 是根据射门/射正次数估算的连续指标，而不是官方逐次射门 xG 或严格的 Poisson 计数，代码采用加权似然贡献；这是一种保守近似，不能把它解释为已经用真实 xG 校准的标准模型。
+数据可靠度按双方分别判断：射门和射正都存在时为 0.65，只有其中一项时为 0.35，两项都缺失时为 0。**缺失数据不会被解释为零机会，也不会继续稀释后验。** 每队单独保存最近处理分钟，避免一方数据缺失影响另一方。
 
-后验比率限制在 0.80–1.25，再以 0.65 的对数权重进入危险率表现项。这样小样本不会令单次早期进球或少量射门造成极端 λ 变化。进球本身不加入机会创造后验：比分和剩余时间由比赛状态模型立即处理，机会创造后验只读取新增 proxy-xG，避免把同一个进球重复当成比分证据和创造证据。
+代理 xG 仍由射正、非射正射门的固定权重估算，不是官方逐次射门 xG，也没有经过真实 xG 数据校准。进球射门从创造代理中剔除，避免同一进球被重复计入创造证据。
 
-当前更新状态包含：
-- 双方 alpha、beta 和后验每90分钟 proxy-xG 强度。
-- 双方贝叶斯修正乘数。
-- 本次新增 proxy-xG、时间 exposure 和模型版本。
-- 上述状态随快照持久化，下一次轮询从上一快照继续更新；相同数据重复轮询不会重复累计。
+### B. 终结转化：Beta-Binomial
+
+非点球进球作为成功，非进球射正作为未转化尝试。先验为：
+
+```text
+p_finish ~ Beta(alpha0=3, beta0=7)
+prior_conversion_rate = 30%
+reliability = 0.35
+```
+
+根据累计非点球进球数和非点球射正数计算后验。点球进球不参与该转化率，避免把点球转化混入普通射门表现。比赛事件与统计数据可能不同步，因此模型保存累计计数：如果射正统计先到、进球事件后到，会重新分类成功/失败；如果进球事件先到、射正统计后到，也不会把同一脚射门重复计数。
+
+```text
+effective_sot = max(total_sot - total_penalty_goals, total_non_penalty_goals)
+successes = total_non_penalty_goals
+failures = max(0, effective_sot - successes)
+
+alpha_finish = 3 + 0.35 × successes
+beta_finish  = 7 + 0.35 × failures
+posterior_conversion = alpha_finish / (alpha_finish + beta_finish)
+
+finishing_multiplier =
+    clamp((posterior_conversion / 0.30)^0.35, 0.94, 1.06)
+```
+
+该指标只表示本场射正转化表现，不代表真实射门质量，也不能单独证明球队长期终结能力。
+
+### C. 进入未来进球危险率的综合修正
+
+创造能力仍占主导，终结转化只作为较小的独立修正：
+
+```text
+attack_multiplier =
+    exp(0.75 × ln(creation_multiplier)
+      + 0.25 × ln(finishing_multiplier))
+```
+
+综合修正进入滚球未来进球危险率；创造强度、创造修正、转化率和综合修正分别保存在快照中。已发生比分仍由比分状态模型单独处理，不会把进球再次加入机会创造后验。
 
 ### 当前边界
 
-1. 该后验估计的是本场比赛中双方观察到的机会创造强度，单场数据暂时不能完全区分球队自身攻击能力与对手防守质量。
-2. 当前 ESPN 数据链没有稳定的逐次射门真实 xG，因此没有启用独立的临门转化效率后验；否则会把粗糙 proxy 当成精确射门质量，产生虚假精度。
-3. 防守抵抗目前通过对手一侧的机会创造观测间接反映，尚未建立独立的防守潜变量。
-4. 后验是实时估计器，不代表已证明提升准确率。必须积累时间戳安全的历史快照，按比赛时间切分进行样本外回测，再校准先验强度、可靠度和危险率权重。
+1. 机会创造代理仍然粗糙，无法替代官方逐次射门 xG；射正转化率也不包含完整射门质量。
+2. 单场后验不能完全区分球队自身攻击能力与对手防守质量。
+3. 防守抵抗目前通过对手一侧的机会创造观测间接反映，尚未建立独立防守潜变量。
+4. v2 是结构和数据处理优化，不代表已经证明准确率提升。需要按比赛时间做样本外回测，比较 log loss、Brier、进球 MAE 和分概率区间校准，再决定是否保留当前先验和 75%/25% 权重。
 5. 该更新仅影响滚球危险率；不改变赛前 λ、赛后球队长期评级或已发生比分。
 
-## 9.5 0.5 分钟竞争危险率递推
+## 9.6 0.5 分钟竞争危险率递推
 
 每个时间步：
 
