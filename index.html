@@ -2094,8 +2094,11 @@
               min: oldMin,
               max: oldMax,
               range: Math.max(2, oldMax - oldMin),
-              followLatest: oldMax >= oldLength - 1.5,
-              oldLength,
+              followLatest: (() => {
+                const oldLastPoint = probChartInstance.data?.datasets?.[0]?.data?.slice(-1)?.[0];
+                const oldLatestX = Number(oldLastPoint?.x);
+                return Number.isFinite(oldLatestX) ? oldMax >= oldLatestX - 1.5 : oldMax >= oldScale.max - 1.5;
+              })(),
             };
           }
         }
@@ -2114,6 +2117,11 @@
       if (firstLiveIdx === -1 && snaps.length > 0 && (m.status === "IN_PLAY" || m.status === "PAUSED" || m.status === "FINISHED")) {
         firstLiveIdx = snaps.length > 1 ? 1 : 0;
       }
+      // Some legacy matches have no explicit in-play stage label. Match the phase split
+      // fallback above so their plotted coordinates use the same prematch/live boundary.
+      const plotPreFlags = preFlags.map((isPre, idx) =>
+        firstLiveIdx >= 0 && preFlags.every(Boolean) ? idx < firstLiveIdx : isPre
+      );
 
       const phaseBackgroundPlugin = {
         id: "dfisPhaseBackground",
@@ -2138,7 +2146,7 @@
 
           if (splitIdx >= 0) {
             const liveStartX = splitIdx > 0
-              ? (xAxis.getPixelForValue(splitIdx - 1) + xAxis.getPixelForValue(splitIdx)) / 2
+              ? (xAxis.getPixelForValue(chartXValues[splitIdx - 1]) + xAxis.getPixelForValue(chartXValues[splitIdx])) / 2
               : chartArea.left;
             ctx.fillStyle = isLight ? "rgba(217, 119, 6, 0.06)" : "rgba(251, 191, 36, 0.045)";
             ctx.fillRect(liveStartX, top, Math.max(0, chartArea.right - liveStartX), bottom - top);
@@ -2283,14 +2291,28 @@
       // Position by match minute, not snapshot index: one-minute polling late in the match
       // must not distort the horizontal time proportions.
       const liveStartX = 8;
-      const preCount = Math.max(1, preFlags.filter(Boolean).length);
+      const preCount = Math.max(1, plotPreFlags.filter(Boolean).length);
+      let lastLiveX = liveStartX;
       const chartXValues = snaps.map((s, idx) => {
-        if (preFlags[idx]) {
-          const preIndex = preFlags.slice(0, idx + 1).filter(Boolean).length;
+        if (plotPreFlags[idx]) {
+          const preIndex = plotPreFlags.slice(0, idx + 1).filter(Boolean).length;
           return 2 + (preIndex / (preCount + 1)) * 5;
         }
-        const minute = Number(s.minute || 0);
-        return liveStartX + (Number.isFinite(minute) && minute > 0 ? minute : idx);
+        const meta = getMeta(s);
+        const clockText = String(meta.clock_label || "");
+        const clockMatch = clockText.match(/(\d{1,3})(?:\+(\d{1,2}))?['′]/);
+        const clockMinute = clockMatch
+          ? Number(clockMatch[1]) + Number(clockMatch[2] || 0)
+          : null;
+        const directMinute = Number(s.minute);
+        const minute = clockMinute !== null
+          ? clockMinute
+          : (Number.isFinite(directMinute) && directMinute > 0 ? directMinute : null);
+        // Missing clock data must not fall back to snapshot index: polling frequency
+        // is not elapsed match time. Keep that point at the last known match minute.
+        const rawX = minute !== null ? liveStartX + minute : lastLiveX;
+        lastLiveX = Math.max(lastLiveX, rawX);
+        return lastLiveX;
       });
       const labels = snaps.map((s, idx) => {
         const meta = getMeta(s);
@@ -2479,8 +2501,9 @@
       const resetBtn = document.getElementById("probChartReset");
       const expandBtn = document.getElementById("probChartExpand");
 
-      const latestIndex = Math.max(0, chartXValues[chartXValues.length - 1] || 0);
-      let viewMin = 0;
+      const axisMin = Math.min(0, chartXValues[0] || 0);
+      const latestIndex = Math.max(axisMin, ...chartXValues);
+      let viewMin = axisMin;
       let viewMax = latestIndex;
       if (probChartViewState && snaps.length > 1) {
         const saved = probChartViewState;
@@ -2515,9 +2538,9 @@
         const currentRange = Math.max(2, viewMax - viewMin);
         const nextRange = Math.max(2, Math.min(latestIndex, currentRange * factor));
         const center = (viewMin + viewMax) / 2;
-        viewMin = Math.max(0, center - nextRange / 2);
+        viewMin = Math.max(axisMin, center - nextRange / 2);
         viewMax = Math.min(latestIndex, center + nextRange / 2);
-        if (viewMin === 0) viewMax = Math.min(latestIndex, nextRange);
+        if (viewMin === axisMin) viewMax = Math.min(latestIndex, axisMin + nextRange);
         if (viewMax >= latestIndex - 0.001) viewMin = Math.max(0, viewMax - nextRange);
         applyView();
       };
@@ -2590,22 +2613,22 @@
           const distance = Math.max(1, distanceBetween(pair[0], pair[1]));
           const midpoint = midpointBetween(pair[0], pair[1]);
           const areaWidth = Math.max(1, probChartInstance.chartArea?.width || chartCanvas.clientWidth);
-          const fullRange = Math.max(2, snaps.length - 1);
+          const fullRange = Math.max(2, latestIndex - axisMin);
           const initialRange = Math.max(2, pinchStart.max - pinchStart.min);
           const nextRange = Math.max(2, Math.min(fullRange, initialRange * pinchStart.distance / distance));
           const midpointShift = (pinchStart.midpointX - midpoint.x) / areaWidth * initialRange;
           const center = pinchStart.centerIndex + midpointShift;
-          viewMin = Math.max(0, Math.min(fullRange - nextRange, center - nextRange / 2));
-          viewMax = viewMin + nextRange;
+          viewMin = Math.max(axisMin, Math.min(latestIndex - nextRange, center - nextRange / 2));
+          viewMax = Math.min(latestIndex, viewMin + nextRange);
           applyView();
           return;
         }
 
-        if (!panStart || viewMax - viewMin >= snaps.length - 1) return;
+        if (!panStart || viewMax - viewMin >= latestIndex - axisMin) return;
         const areaWidth = Math.max(1, probChartInstance.chartArea?.width || chartCanvas.clientWidth);
         const shift = (panStart.x - event.clientX) / areaWidth * (panStart.max - panStart.min);
         const range = panStart.max - panStart.min;
-        viewMin = Math.max(0, Math.min(snaps.length - 1 - range, panStart.min + shift));
+        viewMin = Math.max(axisMin, Math.min(latestIndex - range, panStart.min + shift));
         viewMax = viewMin + range;
         applyView();
       });
