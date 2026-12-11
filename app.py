@@ -1,5 +1,6 @@
 import os
 import re
+import html
 import math
 import json
 import asyncio
@@ -13,7 +14,7 @@ import httpx
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="DFIS Football Narrative Engine", version="3.2.5")
+app = FastAPI(title="DFIS Football Narrative Engine", version="3.2.6")
 
 app.add_middleware(
     CORSMiddleware,
@@ -644,37 +645,50 @@ def compute_team_lineup_rotation(
     return result
 
 
+def _strip_html(raw: str) -> str:
+    txt = html.unescape(raw or "")
+    txt = re.sub(r"<[^>]+>", " ", txt)
+    return re.sub(r"\s+", " ", txt).strip()
+
+
 async def fetch_free_prematch_news(
     client: httpx.AsyncClient,
     home_team: str,
     away_team: str,
     league_slug: str = "",
 ) -> str:
-    """零成本获取赛前实时新闻：Google News RSS（近48小时）+ ESPN 联赛官方新闻接口"""
-    headlines: List[str] = []
+    """并发零成本获取赛前实时新闻标题+摘要：Google News RSS + ESPN 联赛新闻"""
 
-    try:
-        query = f'"{home_team}" OR "{away_team}" (injury OR lineup OR squad OR suspension OR preview) when:2d'
-        rss_url = f"https://news.google.com/rss/search?q={urllib.parse.quote(query)}&hl=en-US&gl=US&ceid=US:en"
-        resp = await client.get(
-            rss_url,
-            timeout=8.0,
-            headers={"User-Agent": ESPN_HEADERS["User-Agent"]},
-        )
-        if resp.status_code == 200 and resp.text:
-            root = ET.fromstring(resp.text)
-            for item in root.findall(".//item")[:6]:
-                title = (item.findtext("title") or "").strip()
-                pub_date = (item.findtext("pubDate") or "").strip()[:16]
-                if title:
-                    headlines.append(f"- [{pub_date}] {title}")
-    except Exception:
-        pass
+    async def get_rss() -> List[str]:
+        out: List[str] = []
+        try:
+            query = f'"{home_team}" OR "{away_team}" (injury OR lineup OR squad OR suspension OR preview OR manager) when:2d'
+            rss_url = f"https://news.google.com/rss/search?q={urllib.parse.quote(query)}&hl=en-US&gl=US&ceid=US:en"
+            resp = await client.get(
+                rss_url,
+                timeout=6.0,
+                headers={"User-Agent": ESPN_HEADERS["User-Agent"]},
+            )
+            if resp.status_code == 200 and resp.text:
+                root = ET.fromstring(resp.text)
+                for item in root.findall(".//item")[:8]:
+                    title = (item.findtext("title") or "").strip()
+                    pub_date = (item.findtext("pubDate") or "").strip()[:16]
+                    desc = _strip_html(item.findtext("description") or "")
+                    if title:
+                        snippet = f" | 摘要：{desc[:140]}" if desc and desc.lower() not in title.lower() else ""
+                        out.append(f"- [{pub_date}] {title}{snippet}")
+        except Exception:
+            pass
+        return out
 
-    if league_slug and league_slug != "db_fallback":
+    async def get_espn_news() -> List[str]:
+        out: List[str] = []
+        if not league_slug or league_slug == "db_fallback":
+            return out
         try:
             espn_news_url = f"{ESPN_BASE}/{league_slug}/news?limit=25"
-            n_resp = await client.get(espn_news_url, timeout=8.0, headers=ESPN_HEADERS)
+            n_resp = await client.get(espn_news_url, timeout=6.0, headers=ESPN_HEADERS)
             if n_resp.status_code == 200:
                 h_key = home_team.lower().split()[0]
                 a_key = away_team.lower().split()[0]
@@ -683,15 +697,22 @@ async def fetch_free_prematch_news(
                     desc = str(art.get("description") or "").strip()
                     combined = f"{hl} {desc}".lower()
                     if (len(h_key) >= 4 and h_key in combined) or (len(a_key) >= 4 and a_key in combined):
-                        entry = f"- [ESPN] {hl}" + (f"：{desc[:90]}" if desc else "")
-                        if entry not in headlines:
-                            headlines.append(entry)
-                    if len(headlines) >= 10:
+                        entry = f"- [ESPN] {hl}" + (f"：{desc[:150]}" if desc else "")
+                        if entry not in out:
+                            out.append(entry)
+                    if len(out) >= 6:
                         break
         except Exception:
             pass
+        return out
 
-    return "\n".join(headlines[:10]) if headlines else "暂未抓到额外外部新闻标题，请结合官方伤停名单与两队基本面分析。"
+    rss_items, espn_items = await asyncio.gather(get_rss(), get_espn_news())
+    merged: List[str] = []
+    for line in espn_items + rss_items:
+        if line not in merged:
+            merged.append(line)
+
+    return "\n".join(merged[:12]) if merged else "暂未抓到额外外部新闻标题，请结合官方伤停名单与两队基本面深度分析。"
 
 
 def parse_delimited_ai_output(raw_text: str) -> Tuple[str, str, str, Dict[str, float]]:
@@ -745,16 +766,16 @@ async def _call_gemini_once(
     payload: Dict[str, Any] = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
-            "temperature": 0.45,
+            "temperature": 0.55,
+            "maxOutputTokens": 2048,
         },
     }
     if use_search:
         payload["tools"] = [{"google_search": {}}]
 
-    # 主模型遇 503 高负载时自动重试并切换到轻量备用模型
+    # 主模型遇 503/429 仅短暂等待 0.5s 后立即切高速备用模型，大幅缩短延迟
     attempt_plan = [
-        (GEMINI_PRIMARY_MODEL, 2.0),
-        (GEMINI_PRIMARY_MODEL, 1.5),
+        (GEMINI_PRIMARY_MODEL, 0.5),
         (GEMINI_FALLBACK_MODEL, 0.0),
     ]
     last_err = "UNKNOWN"
@@ -896,7 +917,7 @@ async def generate_narrative_analysis_with_ai(
 
     common_ban_rule = (
         "【铁律：绝对说人话】在 ===LONG===、===SHORT===、===SUB=== 的正文里，严禁出现任何数学或统计建模术语（绝对不准出现“泊松”、“λ”、“lambda”、“期望进球”、“预期进球值”、“Dixon-Coles”、“参数”、“乘数”、“收敛”、“方差”、“概率分布”等词），"
-        "把概率升降用日常球迷聊球的方式表达。"
+        "把概率升降用日常资深球迷聊球、战术复盘的口吻自然展开，内容要充实具体，拒绝空洞套话。"
     )
 
     events_timeline_str = "\n".join(f"- {e['text_cn']}" for e in all_events) if all_events else "暂无关键事件记录"
@@ -936,11 +957,11 @@ async def generate_narrative_analysis_with_ai(
 - 当前战力系数：主队={cur_h_mod}，客队={cur_a_mod}，总进球倾向={cur_tot_mod}
 - {prob_context}
 
-请严格按以下格式输出（写一篇 380~580 字的深度首发战术前瞻，并在最后给出量化修正）：
+请严格按以下格式输出（写一篇 **600~850 字** 的深度首发战术前瞻，内容必须扎实详尽，并在最后给出量化修正）：
 ===LONG===
-【主队排兵与轮换意图】分析{home_team}这套首发排出了什么阵型打法，结合相比上一场的轮换幅度剖析核心进攻点与隐患。
-【客队应对与对位博弈】分析{away_team}的首发配置与轮换情况，双方在中场控制与边路攻防上会怎么互相限制。
-【板凳奇兵与下半场后手】点名双方替补席上真正能改变战局的球员，60分钟后谁的体能和换人空间更有优势，以及这套阵容对比如何影响两队本场的胜算格局。
+【主队排兵与轮换意图】深入分析{home_team}这套首发排出了什么阵型打法，结合相比上一场的轮换幅度剖析前场进攻组合、中场衔接与防线隐患。
+【客队应对与对位博弈】详细分析{away_team}的首发配置与轮换情况，双方在中场绞杀、边路推进与定位球攻防上会如何互相限制。
+【板凳奇兵与下半场后手】点名双方替补席上真正能改变战局的球员，60分钟后谁的体能储备和换人空间更有优势，以及这套阵容对比如何决定本场胜算格局。
 ===SHORT===
 写一句30字以内的看点摘要
 ===SUB===
@@ -971,10 +992,11 @@ async def generate_narrative_analysis_with_ai(
 - 当前战力系数：主队={cur_h_mod}，客队={cur_a_mod}，总进球倾向={cur_tot_mod}
 - {prob_context}
 
-请结合上述实时新闻里的伤病突发、核心球员复出情况、赛程密集度（如周中欧冠前后是否轮换），以及双方主帅的战术信号，按以下格式输出（220~350字）：
+请结合上述实时新闻里的伤病突发、核心球员复出情况、赛程密集度（如周中欧战前后是否轮换），以及两队本赛季打法特点，按以下格式输出一篇 **550~800 字** 的深度赛前前瞻（每段都要写透细节，不要简略）：
 ===LONG===
-【伤停与阵容动态】具体点名两队目前谁伤缺、谁停赛、谁刚刚伤愈复出，以及近期双线作战是否会导致某一方轮换。
-【主帅战术信号与胜算理由】结合双方主帅发布会表态、近期攻防状态与硬实力对比，讲清楚为什么目前两队的赢面呈现这样的格局。
+【伤停潮与最新阵容情报】结合实时新闻与伤停名单，具体点名两队目前谁伤缺、谁停赛、谁刚刚伤愈复出，以及近期多线作战是否迫使某一方轮换主力。
+【战术风格对撞与关键对位】分析{home_team}的主场进攻套路与{away_team}的客场应对策略，两队在中前场核心区域与防线薄弱环节上存在哪些决定性的对位博弈。
+【主帅信号与胜负手研判】结合双方主帅发布会态度、近期攻防效率与主客场走势，讲清楚为什么目前两队的赢面呈现这样的格局，以及比赛最可能朝着怎样的节奏发展。
 ===SHORT===
 写一句30字以内的具体赛前情报摘要
 ===SUB===
@@ -998,13 +1020,13 @@ async def generate_narrative_analysis_with_ai(
 - {away_team} 替补席可用后手：{a_bench}
 - {prob_context}
 
-请写一篇 550~850 字的【中场深度大文章】，严格按以下格式输出：
+请写一篇 **750~1100 字** 的【中场深度大文章】，严格按以下格式输出：
 ===LONG===
 【上半场深度综述：谁掌握了真正的节奏？】
-详细复盘前 45 分钟的比赛进程。
+结合控球、射正、关键事件与攻防转换效率，详细复盘前 45 分钟的比赛进程。
 
 【下半场前瞻与主帅变招预测】
-分析中场调整方向、替补席变化与下半场胜负走向。
+深度分析双方中场可能的战术调整方向、替补席后手人选与下半场胜负走向。
 ===SHORT===
 写一句30字以内的半场总结与下半场看点
 ===SUB===
@@ -1020,16 +1042,16 @@ async def generate_narrative_analysis_with_ai(
 {events_timeline_str}
 - 全场技术统计：{stats_str}
 
-请写一篇 650~950 字的【赛后深度复盘大文章】，严格按以下格式输出：
+请写一篇 **800~1150 字** 的【赛后深度复盘大文章】，严格按以下格式输出：
 ===LONG===
 【全场战局脉络与胜负手】
-全景回顾比赛转折点与胜负关键。
+全景回顾比赛转折点、关键节点与最终分出胜负（或握手言和）的核心原因。
 
 【战术博弈与关键人物点评】
-结合攻防表现与临场调度点评关键球员与得失。
+结合全场攻防表现、技术统计与主帅临场换人调度，点评关键球员的表现与得失。
 
 【赛果复盘与后续启示】
-总结赛果与对后续赛程的影响。
+总结这场赛果对两队积分形势、士气与后续赛程的深远影响。
 ===SHORT===
 写一句30字以内的终场战报标题摘要
 ===SUB===
@@ -1046,20 +1068,20 @@ async def generate_narrative_analysis_with_ai(
 - 胜算变化：
 {prob_context}
 
-请用自然、接地气的解说口吻写一段 90~170 字的即时解读，严格按以下格式输出：
+请用自然、有临场感的资深解说口吻写一段 **220~350 字** 的即时战况深度解读，严格按以下格式输出：
 ===LONG===
-直接说清楚刚才场上发生了什么、为什么两队的赢面会这样升降。
+分两小段展开：第一段还原刚刚场上发生的关键变化与攻防细节；第二段结合全场统计说明为什么两队的赢面和场上气势会这样升降，以及接下来十几分钟的看点。
 ===SHORT===
 写一句28字以内的口语化即时波动原因
 ===SUB===
-{"若新增事件里有换人或伤退，用60~100字大白话对比上下场两名球员的特点和这次换人的战术意图；若无换人则留空" if new_subs else ""}
+{"若新增事件里有换人或伤退，用90~140字大白话对比上下场两名球员的技术特点和这次换人的战术意图；若无换人则留空" if new_subs else ""}
 """
 
     raw_text, status_tag = await _call_gemini_once(
         client=client,
         prompt=prompt,
         use_search=use_search_tool,
-        timeout_sec=35.0,
+        timeout_sec=28.0,
     )
 
     if not raw_text:
@@ -1110,7 +1132,7 @@ async def evaluate_substitutions_mod_with_ai(
     try:
         resp = await client.post(
             f"{GEMINI_BASE}/{GEMINI_FALLBACK_MODEL}:generateContent?key={GEMINI_API_KEY}",
-            timeout=12.0,
+            timeout=10.0,
             headers={"Content-Type": "application/json"},
             json={
                 "contents": [{"parts": [{"text": prompt}]}],
@@ -1161,7 +1183,6 @@ def estimate_base_lambdas(
         lam_h *= (1.0 + 0.55 * diff)
         lam_a *= (1.0 - 0.50 * diff)
     else:
-        # 缺战绩记录时按队名做轻量确定性区分，避免所有杯赛/无战绩场次撞成同一数值
         h_seed = int(hashlib.md5(home_team.encode("utf-8")).hexdigest()[:6], 16) / 0xFFFFFF if home_team else 0.5
         a_seed = int(hashlib.md5(away_team.encode("utf-8")).hexdigest()[:6], 16) / 0xFFFFFF if away_team else 0.5
         lam_h += (h_seed - 0.5) * 0.22
@@ -1257,13 +1278,15 @@ def compute_full_live_bayesian_lambdas(
 
 
 async def fetch_existing_data(client: httpx.AsyncClient) -> Tuple[Dict[str, dict], Dict[str, List[dict]]]:
-    m_res = await client.get(
-        f"{SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=300",
-        headers=supa_headers(),
-    )
-    s_res = await client.get(
-        f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.asc&limit=3000",
-        headers=supa_headers(),
+    m_res, s_res = await asyncio.gather(
+        client.get(
+            f"{SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=300",
+            headers=supa_headers(),
+        ),
+        client.get(
+            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.asc&limit=3000",
+            headers=supa_headers(),
+        ),
     )
     matches_map: Dict[str, dict] = {}
     if m_res.status_code == 200:
@@ -1421,7 +1444,7 @@ async def execute_single_match_update(
     elif clean_espn_id.isdigit() and league_slug != "db_fallback":
         try:
             sum_url = f"{ESPN_BASE}/{league_slug}/summary?event={clean_espn_id}"
-            s_resp = await client.get(sum_url, timeout=12.0, headers=ESPN_HEADERS)
+            s_resp = await client.get(sum_url, timeout=8.0, headers=ESPN_HEADERS)
             summary_data = s_resp.json() if s_resp.status_code == 200 else {}
         except Exception:
             summary_data = {}
@@ -1718,11 +1741,6 @@ async def execute_single_match_update(
         "top_scores": top_scores_payload,
         "created_at": now_utc.isoformat(),
     }
-    await client.post(
-        f"{SUPABASE_URL}/rest/v1/prediction_snapshots",
-        headers=supa_headers(),
-        json=snap_row,
-    )
 
     patch_body: Dict[str, Any] = {
         "status": norm_status,
@@ -1735,10 +1753,18 @@ async def execute_single_match_update(
     if narrative_mode in ("LINEUP", "HALFTIME", "FULLTIME") or not prev_match.get("ai_summary") or is_manual_force:
         patch_body["ai_summary"] = ai_analysis_text
 
-    await client.patch(
-        f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_id}",
-        headers=supa_headers(),
-        json=patch_body,
+    # 并发写入快照与更新主表，进一步节省时间
+    await asyncio.gather(
+        client.post(
+            f"{SUPABASE_URL}/rest/v1/prediction_snapshots",
+            headers=supa_headers(),
+            json=snap_row,
+        ),
+        client.patch(
+            f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_id}",
+            headers=supa_headers(),
+            json=patch_body,
+        ),
     )
 
     return {
@@ -1820,7 +1846,7 @@ def _build_synthetic_event_from_db(db_row: Dict[str, Any], now_utc: datetime) ->
 async def health():
     return {
         "status": "ok",
-        "service": "DFIS Narrative Engine V3.2.5",
+        "service": "DFIS Narrative Engine V3.2.6",
         "ai_enabled": bool(GEMINI_API_KEY),
         "primary_model": GEMINI_PRIMARY_MODEL,
         "time": datetime.now(timezone.utc).isoformat(),
@@ -1882,47 +1908,59 @@ async def force_match_update(
             if item not in ordered_leagues:
                 ordered_leagues.append(item)
 
+        # 并发探测 summary 接口，命中即用，告别逐个联赛串行等待
         if raw_target_id.isdigit():
-            for league_slug, league_cn in ordered_leagues:
-                try:
-                    sum_url = f"{ESPN_BASE}/{league_slug}/summary?event={raw_target_id}"
-                    s_resp = await client.get(sum_url, timeout=10.0, headers=ESPN_HEADERS)
-                    if s_resp.status_code != 200:
-                        continue
-                    sum_json = s_resp.json()
-                    header_comps = ((sum_json.get("header") or {}).get("competitions")) or []
-                    if header_comps:
-                        synthetic_ev = {
-                            "id": raw_target_id,
-                            "date": header_comps[0].get("date") or (db_row.get("match_date") if db_row else now_utc.isoformat()),
-                            "competitions": header_comps,
-                        }
-                        result = await execute_single_match_update(
-                            client=client,
-                            now_utc=now_utc,
-                            league_slug=league_slug,
-                            league_cn=(db_row.get("league") if db_row and db_row.get("league") else league_cn),
-                            ev=synthetic_ev,
-                            existing_matches=existing_matches,
-                            existing_snaps=existing_snaps,
-                            is_manual_force=True,
-                            override_mode=mode,
-                            prefetched_summary=sum_json,
-                            target_db_match_id=actual_db_match_id,
-                        )
-                        return {"status": "ok", "source": "espn_summary", "cooldown_untouched": True, "event": result}
-                except Exception:
-                    continue
+            sem = asyncio.Semaphore(5)
+
+            async def probe_summary(l_slug: str, l_cn: str):
+                async with sem:
+                    try:
+                        sum_url = f"{ESPN_BASE}/{l_slug}/summary?event={raw_target_id}"
+                        s_resp = await client.get(sum_url, timeout=6.0, headers=ESPN_HEADERS)
+                        if s_resp.status_code == 200:
+                            s_json = s_resp.json()
+                            h_comps = ((s_json.get("header") or {}).get("competitions")) or []
+                            if h_comps:
+                                return l_slug, l_cn, s_json, h_comps
+                    except Exception:
+                        pass
+                    return None
+
+            probe_results = await asyncio.gather(
+                *[probe_summary(slug, cn) for slug, cn in ordered_leagues]
+            )
+            hit = next((r for r in probe_results if r is not None), None)
+            if hit:
+                league_slug, league_cn, sum_json, header_comps = hit
+                synthetic_ev = {
+                    "id": raw_target_id,
+                    "date": header_comps[0].get("date") or (db_row.get("match_date") if db_row else now_utc.isoformat()),
+                    "competitions": header_comps,
+                }
+                result = await execute_single_match_update(
+                    client=client,
+                    now_utc=now_utc,
+                    league_slug=league_slug,
+                    league_cn=(db_row.get("league") if db_row and db_row.get("league") else league_cn),
+                    ev=synthetic_ev,
+                    existing_matches=existing_matches,
+                    existing_snaps=existing_snaps,
+                    is_manual_force=True,
+                    override_mode=mode,
+                    prefetched_summary=sum_json,
+                    target_db_match_id=actual_db_match_id,
+                )
+                return {"status": "ok", "source": "espn_summary", "cooldown_untouched": True, "event": result}
 
         if db_row and db_row.get("match_date"):
             try:
                 m_dt = datetime.fromisoformat(str(db_row["match_date"]).replace("Z", "+00:00"))
                 single_days = [(m_dt + timedelta(days=d)).strftime("%Y%m%d") for d in (0, -1, 1)]
-                for league_slug, league_cn in ordered_leagues:
+                for league_slug, league_cn in ordered_leagues[:7]:
                     for d_str in single_days:
                         try:
                             sb_url = f"{ESPN_BASE}/{league_slug}/scoreboard?dates={d_str}"
-                            resp = await client.get(sb_url, timeout=10.0, headers=ESPN_HEADERS)
+                            resp = await client.get(sb_url, timeout=6.0, headers=ESPN_HEADERS)
                             if resp.status_code != 200:
                                 continue
                             for ev in (resp.json().get("events") or []):
@@ -1984,7 +2022,6 @@ async def run_tick():
             "errors": ["Missing SUPABASE_URL or SUPABASE_SERVICE_KEY"],
         }
 
-    # 单日查询（今天、明天、后天），配合请求节流防 ESPN 400 与 403
     day_tokens = [
         (now_utc + timedelta(days=offset)).strftime("%Y%m%d")
         for offset in (0, 1, 2)
@@ -1997,46 +2034,57 @@ async def run_tick():
     async with httpx.AsyncClient(timeout=90.0) as client:
         existing_matches, existing_snaps = await fetch_existing_data(client)
 
-        for league_slug, league_cn in LEAGUES:
-            events_by_id: Dict[str, Dict[str, Any]] = {}
-            league_ok = False
-            last_err = ""
+        # 使用 4 路并发信号量拉取 7 大联赛赛程，兼顾速度与防 403 限流
+        sem = asyncio.Semaphore(4)
 
-            for day_str in day_tokens:
-                try:
-                    sb_url = f"{ESPN_BASE}/{league_slug}/scoreboard?dates={day_str}"
-                    resp = await client.get(sb_url, timeout=12.0, headers=ESPN_HEADERS)
-                    if resp.status_code == 200:
-                        league_ok = True
-                        for ev in resp.json().get("events") or []:
-                            ev_id = str(ev.get("id") or "")
-                            if ev_id:
-                                events_by_id[ev_id] = ev
-                    else:
-                        last_err = f"{league_slug} scoreboard({day_str}) HTTP {resp.status_code}"
-                except Exception as exc:
-                    last_err = f"{league_slug} scoreboard({day_str}) err: {exc}"
+        async def fetch_league_events(league_slug: str, league_cn: str):
+            async with sem:
+                events_by_id: Dict[str, Dict[str, Any]] = {}
+                league_ok = False
+                last_err = ""
 
-                await asyncio.sleep(0.35)
+                for day_str in day_tokens:
+                    try:
+                        sb_url = f"{ESPN_BASE}/{league_slug}/scoreboard?dates={day_str}"
+                        resp = await client.get(sb_url, timeout=8.0, headers=ESPN_HEADERS)
+                        if resp.status_code == 200:
+                            league_ok = True
+                            for ev in resp.json().get("events") or []:
+                                ev_id = str(ev.get("id") or "")
+                                if ev_id:
+                                    events_by_id[ev_id] = ev
+                        else:
+                            last_err = f"{league_slug} scoreboard({day_str}) HTTP {resp.status_code}"
+                    except Exception as exc:
+                        last_err = f"{league_slug} scoreboard({day_str}) err: {exc}"
 
-            if not league_ok:
-                try:
-                    resp = await client.get(
-                        f"{ESPN_BASE}/{league_slug}/scoreboard",
-                        timeout=12.0,
-                        headers=ESPN_HEADERS,
-                    )
-                    if resp.status_code == 200:
-                        league_ok = True
-                        for ev in resp.json().get("events") or []:
-                            ev_id = str(ev.get("id") or "")
-                            if ev_id:
-                                events_by_id[ev_id] = ev
-                    else:
-                        last_err = f"{league_slug} scoreboard HTTP {resp.status_code}"
-                except Exception as exc:
-                    last_err = f"{league_slug} scoreboard err: {exc}"
+                    await asyncio.sleep(0.12)
 
+                if not league_ok:
+                    try:
+                        resp = await client.get(
+                            f"{ESPN_BASE}/{league_slug}/scoreboard",
+                            timeout=8.0,
+                            headers=ESPN_HEADERS,
+                        )
+                        if resp.status_code == 200:
+                            league_ok = True
+                            for ev in resp.json().get("events") or []:
+                                ev_id = str(ev.get("id") or "")
+                                if ev_id:
+                                    events_by_id[ev_id] = ev
+                        else:
+                            last_err = f"{league_slug} scoreboard HTTP {resp.status_code}"
+                    except Exception as exc:
+                        last_err = f"{league_slug} scoreboard err: {exc}"
+
+                return league_slug, league_cn, league_ok, events_by_id, last_err
+
+        league_results = await asyncio.gather(
+            *[fetch_league_events(slug, cn) for slug, cn in LEAGUES]
+        )
+
+        for league_slug, league_cn, league_ok, events_by_id, last_err in league_results:
             if not league_ok:
                 errors.append(last_err or f"{league_slug} scoreboard failed")
                 continue
