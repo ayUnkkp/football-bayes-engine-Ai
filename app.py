@@ -2885,6 +2885,7 @@ def compute_updated_ratings_pair(
     actual_a: int,
     ratings_map: Dict[str, Dict[str, Any]],
     has_red_card: bool = False,
+    process_features: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     prof = get_comp_profile("", league_cn)
     comp_learn_weight = float(prof.get("learn_w") or 1.0)
@@ -2921,6 +2922,27 @@ def compute_updated_ratings_pair(
 
     z_h = clamp((float(actual_h) - safe_exp_h) / math.sqrt(var_h), -2.5, 2.5)
     z_a = clamp((float(actual_a) - safe_exp_a) / math.sqrt(var_a), -2.5, 2.5)
+
+    # Optional shot-process evidence from the final provider snapshot. It is
+    # shrunk strongly for low shot counts and never substitutes for goal outcomes.
+    pf = process_features or {}
+    def process_signal(side: str) -> float:
+        shots = pf.get(f"shots_{side}")
+        sot = pf.get(f"sot_{side}")
+        try:
+            shots_f, sot_f = float(shots), float(sot)
+        except (TypeError, ValueError):
+            return 0.0
+        if shots_f < 5 or shots_f <= 0:
+            return 0.0
+        accuracy = clamp(sot_f / shots_f, 0.0, 1.0)
+        reliability = clamp(shots_f / (shots_f + 20.0), 0.0, 0.5)
+        return clamp((accuracy - 0.30) / 0.20, -1.5, 1.5) * reliability
+
+    proc_h = process_signal("h")
+    proc_a = process_signal("a")
+    z_h = clamp(0.85 * z_h + 0.15 * proc_h, -2.5, 2.5)
+    z_a = clamp(0.85 * z_a + 0.15 * proc_a, -2.5, 2.5)
 
     new_h_atk = clamp(float(h_rec["attack_strength"]) * (1.0 + 0.55 * lr_h * z_h), 0.55, 1.85)
     new_a_def = clamp(float(a_rec["defense_weakness"]) * (1.0 + 0.45 * lr_a * z_h), 0.55, 1.85)
@@ -2982,6 +3004,14 @@ async def persist_learned_match(
         actual_a=act_a,
         ratings_map=working_ratings,
         has_red_card=has_red,
+        process_features=(
+            {
+                "shots_h": get_snap_meta(snaps[-1]).get("shots_h"),
+                "shots_a": get_snap_meta(snaps[-1]).get("shots_a"),
+                "sot_h": get_snap_meta(snaps[-1]).get("sot_h"),
+                "sot_a": get_snap_meta(snaps[-1]).get("sot_a"),
+            } if snaps else None
+        ),
     )
 
     upsert_headers = dict(supa_headers())
