@@ -1489,7 +1489,7 @@
           : "";
 
         const timelineItemsHTML = snaps.length
-          ? snaps.map((s, idx) => {
+          ? snaps.map((s, idx) => ({ s, idx })).reverse().map(({ s, idx }) => {
               const prev = idx > 0 ? snaps[idx - 1] : null;
               const dH = prev ? (Number(s.prob_home || 0) - Number(prev.prob_home || 0)) : null;
               const dD = prev ? (Number(s.prob_draw || 0) - Number(prev.prob_draw || 0)) : null;
