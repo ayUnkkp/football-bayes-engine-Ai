@@ -799,6 +799,7 @@
         actualProb0, surpriseTag, surpriseBadgeClass, surpriseType,
         favoriteProb, underdogProb, favoriteGap, isUnderdogWin, isClearUnderdog,
         exactKey, exactProb0, exactRank0,
+        exactScoreHit: exactRank0 === 1,
         maxSwingIdx, maxSwingVal, turningIndices,
       };
     }
@@ -1523,11 +1524,15 @@
             <div class="flex items-center justify-between text-[11px] text-slate-400">
               <span>赛前主方向是否看准</span>
               <span class="px-1.5 py-0.5 rounded text-[10px] ${ev.hitInitial ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300"}">
-                ${ev.hitInitial ? "✓ 看准方向" : "✕ 赛果意外"}
+                ${ev.hitInitial ? "✓ 方向命中" : "✕ 方向未命中"}
               </span>
             </div>
             <div class="text-sm sm:text-base font-bold text-slate-100 pt-0.5">赛前更看好：${ev.pred0Label}</div>
-            <div class="text-[11px] text-slate-400 truncate" title="${exactScoreText}">波胆：${exactScoreText}</div>
+            <div class="flex items-center justify-between gap-2 text-[11px]">
+              <span class="text-slate-400 truncate" title="${exactScoreText}">实际波胆：${exactScoreText}</span>
+              <span class="shrink-0 ${ev.exactScoreHit ? "text-emerald-300" : "text-slate-400"}">${ev.exactScoreHit ? "✓ 最热门比分命中" : "未命中最热门比分"}</span>
+            </div>
+            <div class="text-[10px] text-slate-500">方向未命中不代表赛果意外；波胆命中与胜平负方向分别评价。</div>
           </div>
 
           <div class="p-3 sm:p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-1">
