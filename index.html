@@ -1621,34 +1621,19 @@
       return { title: "🎙️ 实时战况与胜算升降解读", boxCls: "bg-sky-950/30 border-sky-500/30", titleCls: "text-sky-300" };
     }
 
-    const matchClockStates = {};
-
     function getClockTargetSeconds(match, now = Date.now()) {
       const observedAt = new Date(match.clock_observed_at || 0).getTime();
       const officialSeconds = Number(match.clock_seconds);
       if (!Number.isFinite(officialSeconds) || !Number.isFinite(observedAt) || observedAt <= 0) return null;
-      // Display the provider clock as observed; do not add a synthetic one-minute lead.
+      // Advance from the latest provider observation only. A new provider anchor
+      // is authoritative and may legitimately be lower after halftime/period reset.
       return Math.max(0, officialSeconds + Math.max(0, (now - observedAt) / 1000));
     }
 
     function getLiveClockSeconds(match, now = Date.now()) {
-      const key = match.match_id;
       const target = getClockTargetSeconds(match, now);
-      let state = matchClockStates[key];
-      if (!state) {
-        const fallbackMinute = Number(match.clock_minute || 0);
-        const initial = target ?? fallbackMinute * 60;
-        state = matchClockStates[key] = { seconds: initial, lastAt: now, target: initial };
-      }
-      const elapsed = Math.max(0, (now - state.lastAt) / 1000);
-      state.lastAt = now;
-      if (target !== null) state.target = Math.max(state.target, target);
-
-      const error = state.target - state.seconds;
-      // 正常速度为 1 秒/秒；校准时最多 ±8%，确保显示连续且不倒退。
-      const correctionRate = Math.max(-0.08, Math.min(0.08, error * 0.025));
-      state.seconds = Math.max(state.seconds, state.seconds + elapsed * (1 + correctionRate));
-      return Math.floor(state.seconds);
+      if (target !== null) return Math.floor(target);
+      return Math.max(0, Number(match.clock_minute || 0) * 60);
     }
 
     function getPreMatchDateLabel(match, now = Date.now()) {
