@@ -4277,9 +4277,13 @@ async def learn_bootstrap():
             if res:
                 learned_logs.append(res)
 
+    successful_learnings = [x for x in learned_logs if x.get("status") != "error"]
+    failed_learnings = [x for x in learned_logs if x.get("status") == "error"]
+
     return {
         "status": "ok",
-        "newly_learned_count": len(learned_logs),
+        "newly_learned_count": len(successful_learnings),
+        "failed_learning_count": len(failed_learnings),
         "archived_finished_matches": sum(1 for x in archive_logs if x.get("archived")),
         "archive_errors": [x for x in archive_logs if not x.get("archived")],
         "total_teams_in_ratings": len(ratings_map),
