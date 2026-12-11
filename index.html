@@ -11,6 +11,18 @@
     .custom-scroll::-webkit-scrollbar-track { background: rgba(15, 23, 42, 0.45); border-radius: 9999px; }
     .custom-scroll::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.55); border-radius: 9999px; }
     .custom-scroll::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.85); }
+    .probability-chart-wrap { position: relative; z-index: 1; }
+    .probability-chart-canvas { position: relative; width: 100%; height: 340px; }
+    .chart-tool-btn { min-width: 30px; height: 28px; padding: 0 8px; border: 1px solid rgba(100,116,139,.55); border-radius: 8px; background: rgba(30,41,59,.8); color: #e2e8f0; font-size: 12px; line-height: 1; }
+    .chart-tool-btn:active { transform: scale(.96); }
+    .chart-tool-reset { min-width: 42px; }
+    .chart-tool-expand { min-width: 64px; }
+    .probability-chart-wrap.is-expanded { position: fixed; inset: 10px; z-index: 9999; display: flex; flex-direction: column; background: #080f20; border: 1px solid rgba(100,116,139,.7); box-shadow: 0 20px 70px rgba(0,0,0,.65); padding: 12px; }
+    .probability-chart-wrap.is-expanded .probability-chart-canvas { flex: 1; min-height: 0; height: auto; }
+    @media (max-width: 640px) {
+      .probability-chart-canvas { height: 360px; }
+      .probability-chart-wrap.is-expanded { inset: 6px; padding: 10px; }
+    }
 
     /* 明亮模式全局覆盖（保持原有深色 Tailwind 类名默认生效） */
     html.theme-light body { background-color: #f8fafc; color: #0f172a; }
@@ -1647,8 +1659,19 @@
               </div>
             </div>
 
-            <div class="h-60 sm:h-72 w-full bg-slate-950/50 rounded-xl p-2 sm:p-3 border border-slate-800/80 overflow-hidden">
-              <canvas id="probTrendChart"></canvas>
+            <div id="probabilityChartWrap" class="probability-chart-wrap w-full bg-slate-950/50 rounded-xl p-2 sm:p-3 border border-slate-800/80">
+              <div class="flex items-center justify-between gap-2 mb-2">
+                <div class="text-[11px] text-slate-400">走势图 · 可缩放 / 拖动</div>
+                <div class="flex items-center gap-1.5">
+                  <button type="button" id="probChartZoomOut" class="chart-tool-btn" aria-label="缩小">−</button>
+                  <button type="button" id="probChartZoomIn" class="chart-tool-btn" aria-label="放大">＋</button>
+                  <button type="button" id="probChartReset" class="chart-tool-btn chart-tool-reset">重置</button>
+                  <button type="button" id="probChartExpand" class="chart-tool-btn chart-tool-expand">⛶ 展开</button>
+                </div>
+              </div>
+              <div class="probability-chart-canvas">
+                <canvas id="probTrendChart"></canvas>
+              </div>
             </div>
 
             <div class="space-y-2.5">
@@ -1820,27 +1843,27 @@
             const point = pointElements[idx];
             if (!point) return;
             const x = point.x;
-            const y = chartArea.bottom + 34;
-            const visibleMarkers = markers.slice(0, 4);
-            const spacing = 17;
-            const startX = x - ((visibleMarkers.length - 1) * spacing) / 2;
+            const visibleMarkers = markers.slice(0, 3);
+            const rowGap = 18;
+            const firstY = chartArea.bottom + 18;
 
             visibleMarkers.forEach((marker, markerIdx) => {
-              const markerX = startX + markerIdx * spacing;
+              const markerY = firstY + markerIdx * rowGap;
               ctx.beginPath();
               ctx.fillStyle = isLight ? "rgba(255,255,255,0.96)" : "rgba(15,23,42,0.96)";
               ctx.strokeStyle = marker.color;
               ctx.lineWidth = 1.2;
-              ctx.arc(markerX, y, 8.5, 0, Math.PI * 2);
+              ctx.arc(x, markerY, 8.5, 0, Math.PI * 2);
               ctx.fill();
               ctx.stroke();
-              ctx.fillText(marker.icon, markerX, y + 0.3);
+              ctx.fillText(marker.icon, x, markerY + 0.3);
             });
 
             if (markers.length > visibleMarkers.length) {
+              const moreY = firstY + visibleMarkers.length * rowGap;
               ctx.font = '9px sans-serif';
               ctx.fillStyle = tickColor;
-              ctx.fillText(`+${markers.length - visibleMarkers.length}`, startX + visibleMarkers.length * spacing + 1, y);
+              ctx.fillText(`+${markers.length - visibleMarkers.length}`, x, moreY);
               ctx.font = '12px "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
             }
           });
@@ -1938,7 +1961,7 @@
           responsive: true,
           maintainAspectRatio: false,
           layout: {
-            padding: { left: 0, right: isMobile ? 4 : 8, top: 2, bottom: isMobile ? 46 : 30 },
+            padding: { left: 0, right: isMobile ? 4 : 8, top: 2, bottom: isMobile ? 96 : 30 },
           },
           interaction: { mode: "index", intersect: false },
           animation: { duration: 450, easing: "easeOutQuart" },
@@ -2026,6 +2049,67 @@
             },
           },
         },
+      });
+
+      const chartWrap = document.getElementById("probabilityChartWrap");
+      const zoomInBtn = document.getElementById("probChartZoomIn");
+      const zoomOutBtn = document.getElementById("probChartZoomOut");
+      const resetBtn = document.getElementById("probChartReset");
+      const expandBtn = document.getElementById("probChartExpand");
+
+      let viewMin = 0;
+      let viewMax = Math.max(0, snaps.length - 1);
+      const applyView = () => {
+        probChartInstance.options.scales.x.min = viewMin;
+        probChartInstance.options.scales.x.max = viewMax;
+        probChartInstance.update("none");
+      };
+      const zoomBy = (factor) => {
+        const currentRange = Math.max(2, viewMax - viewMin);
+        const nextRange = Math.max(2, Math.min(snaps.length - 1, currentRange * factor));
+        const center = (viewMin + viewMax) / 2;
+        viewMin = Math.max(0, center - nextRange / 2);
+        viewMax = Math.min(snaps.length - 1, center + nextRange / 2);
+        if (viewMin === 0) viewMax = Math.min(snaps.length - 1, nextRange);
+        if (viewMax === snaps.length - 1) viewMin = Math.max(0, viewMax - nextRange);
+        applyView();
+      };
+
+      zoomInBtn?.addEventListener("click", () => zoomBy(0.7));
+      zoomOutBtn?.addEventListener("click", () => zoomBy(1.4));
+      resetBtn?.addEventListener("click", () => {
+        viewMin = 0;
+        viewMax = Math.max(0, snaps.length - 1);
+        applyView();
+      });
+      expandBtn?.addEventListener("click", () => {
+        const expanded = chartWrap.classList.toggle("is-expanded");
+        expandBtn.textContent = expanded ? "收起" : "⛶ 展开";
+        document.body.style.overflow = expanded ? "hidden" : "";
+        probChartInstance.resize();
+      });
+
+      let dragStartX = null;
+      let dragStartMin = 0;
+      let dragStartMax = 0;
+      const chartCanvas = document.getElementById("probTrendChart");
+      chartCanvas?.addEventListener("pointerdown", (event) => {
+        if (event.pointerType === "mouse" && event.button !== 0) return;
+        dragStartX = event.clientX;
+        dragStartMin = viewMin;
+        dragStartMax = viewMax;
+        chartCanvas.setPointerCapture?.(event.pointerId);
+      });
+      chartCanvas?.addEventListener("pointerup", () => { dragStartX = null; });
+      chartCanvas?.addEventListener("pointercancel", () => { dragStartX = null; });
+      chartCanvas?.addEventListener("pointermove", (event) => {
+        if (dragStartX === null || viewMax - viewMin >= snaps.length - 1) return;
+        const areaWidth = Math.max(1, probChartInstance.chartArea?.width || chartCanvas.clientWidth);
+        const shift = (dragStartX - event.clientX) / areaWidth * (dragStartMax - dragStartMin);
+        const range = dragStartMax - dragStartMin;
+        viewMin = Math.max(0, Math.min(snaps.length - 1 - range, dragStartMin + shift));
+        viewMax = viewMin + range;
+        applyView();
       });
     }
 
