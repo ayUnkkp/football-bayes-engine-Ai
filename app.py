@@ -1108,8 +1108,11 @@ def compute_incremental_proxy_xg(
             elif side_k == "AWAY":
                 non_pen_goals_a += 1
 
-    eff_sot_h = max(0.0, d_sot_h - pen_goals_h)
-    eff_sot_a = max(0.0, d_sot_a - pen_goals_a)
+    # Remove every newly scored goal from the shot-on-target proxy.
+    # A goal changes the score state; it must not also masquerade as fresh
+    # chance-creation evidence in the Bayesian update.
+    eff_sot_h = max(0.0, d_sot_h - pen_goals_h - non_pen_goals_h)
+    eff_sot_a = max(0.0, d_sot_a - pen_goals_a - non_pen_goals_a)
 
     late_factor = clamp(1.0 - max(0.0, (float(minute) - 75.0) / 150.0), 0.90, 1.0)
 
