@@ -1604,8 +1604,8 @@
       const observedAt = new Date(match.clock_observed_at || 0).getTime();
       const officialSeconds = Number(match.clock_seconds);
       if (!Number.isFinite(officialSeconds) || !Number.isFinite(observedAt) || observedAt <= 0) return null;
-      const lagSeconds = 60;
-      return Math.max(0, officialSeconds + lagSeconds + Math.max(0, (now - observedAt) / 1000));
+      // Display the provider clock as observed; do not add a synthetic one-minute lead.
+      return Math.max(0, officialSeconds + Math.max(0, (now - observedAt) / 1000));
     }
 
     function getLiveClockSeconds(match, now = Date.now()) {
@@ -2602,7 +2602,8 @@
     }
 
     loadAllData(false);
-    setInterval(() => loadAllData(false), 60000);
+    // Refresh match status and scores more frequently than the previous 60-second interval.
+    setInterval(() => loadAllData(false), 15000);
     setInterval(updateMatchClockDisplay, 1000);
   </script>
 </body>
