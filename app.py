@@ -995,6 +995,16 @@ def parse_clock_info(status_obj: Dict[str, Any], norm_status: str) -> Tuple[int,
 
     period = int(status_obj.get("period") or 1)
     disp = str(status_obj.get("displayClock") or "").strip()
+
+    # ESPN may expose a period-relative mm:ss clock (e.g. 15:00 in period 2).
+    # Normalize it to match elapsed match time before the generic minute parser.
+    mmss = re.match(r"^(\d{1,3}):(\d{2})$", disp)
+    if mmss:
+        display_min = int(mmss.group(1))
+        if period == 2 and display_min < 45:
+            display_min += 45
+        return display_min, f"{display_min}'"
+
     m = re.match(r"^(\d+)(?:\+(\d+))?", disp)
     if m:
         base_min = int(m.group(1))
