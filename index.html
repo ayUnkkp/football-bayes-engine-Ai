@@ -171,6 +171,8 @@
     let showArchivedHistory = false;
     let mobileDetailOpen = false;
     let probChartInstance = null;
+    // 保存折线图的横轴视窗，详情面板轮询重绘时恢复用户缩放/拖动位置。
+    let probChartViewState = null;
     let isForceUpdating = false;
     let selectedForceMode = "AUTO";
     let currentTheme = localStorage.getItem("dfis_theme_mode") || "dark";
@@ -2065,6 +2067,20 @@
       const canvas = document.getElementById("probTrendChart");
       if (!canvas) return;
       if (probChartInstance) {
+        const oldScale = probChartInstance.scales?.x;
+        const oldLength = probChartInstance.data?.labels?.length || 0;
+        if (oldScale && Number.isFinite(Number(oldScale.min)) && Number.isFinite(Number(oldScale.max))) {
+          const oldMin = Number(oldScale.min);
+          const oldMax = Number(oldScale.max);
+          const wasFollowingLatest = oldMax >= oldLength - 1.5;
+          probChartViewState = {
+            min: oldMin,
+            max: oldMax,
+            range: Math.max(2, oldMax - oldMin),
+            followLatest: wasFollowingLatest,
+            oldLength,
+          };
+        }
         probChartInstance.destroy();
         probChartInstance = null;
       }
@@ -2426,13 +2442,37 @@
       const resetBtn = document.getElementById("probChartReset");
       const expandBtn = document.getElementById("probChartExpand");
 
+      const latestIndex = Math.max(0, snaps.length - 1);
       let viewMin = 0;
-      let viewMax = Math.max(0, snaps.length - 1);
+      let viewMax = latestIndex;
+      if (probChartViewState && snaps.length > 1) {
+        const saved = probChartViewState;
+        const range = Math.min(latestIndex, Math.max(2, saved.range || (saved.max - saved.min)));
+        if (saved.followLatest) {
+          // 用户原本看着最新节点时，新快照到来后保持相同缩放比例并跟随最新数据。
+          viewMax = latestIndex;
+          viewMin = Math.max(0, viewMax - range);
+        } else {
+          // 用户正在查看历史区间时，保留原来的缩放范围与横向位置。
+          viewMin = Math.max(0, Math.min(latestIndex - range, saved.min));
+          viewMax = Math.min(latestIndex, viewMin + range);
+        }
+      }
       const applyView = () => {
         probChartInstance.options.scales.x.min = viewMin;
         probChartInstance.options.scales.x.max = viewMax;
+        probChartViewState = {
+          min: viewMin,
+          max: viewMax,
+          range: Math.max(2, viewMax - viewMin),
+          followLatest: viewMax >= latestIndex - 1.5,
+          oldLength: snaps.length,
+        };
         probChartInstance.update("none");
       };
+      // 首次创建或轮询重绘后，立即恢复视窗；不改变用户上次选择的缩放级别。
+      probChartInstance.options.scales.x.min = viewMin;
+      probChartInstance.options.scales.x.max = viewMax;
       const zoomBy = (factor) => {
         const currentRange = Math.max(2, viewMax - viewMin);
         const nextRange = Math.max(2, Math.min(snaps.length - 1, currentRange * factor));
