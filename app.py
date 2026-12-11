@@ -6,7 +6,7 @@ import json
 import asyncio
 import urllib.parse
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, asdict, replace
 from datetime import datetime, timezone, timedelta
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
@@ -15,7 +15,7 @@ import httpx
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="DFIS Football Narrative Engine", version="3.7.1-dynamic-state-engine")
+app = FastAPI(title="DFIS Football Narrative Engine", version="3.7.2-formula-integrity")
 
 app.add_middleware(
     CORSMiddleware,
@@ -112,6 +112,10 @@ class PlayerProfile:
             raw = 0.38 * self.creation + 0.30 * self.progression + 0.20 * self.attack + 0.12 * self.defense
         elif role_mode == "defense":
             raw = 0.52 * self.defense + 0.24 * self.progression + 0.14 * self.creation + 0.10 * self.attack
+        elif role_mode == "finishing":
+            raw = 0.55 * self.finishing + 0.20 * self.attack + 0.15 * self.creation + 0.10 * self.progression
+        elif role_mode == "progression":
+            raw = 0.50 * self.progression + 0.30 * self.creation + 0.12 * self.attack + 0.08 * self.defense
         else:
             raw = (
                 0.22 * self.attack
@@ -989,6 +993,7 @@ def compute_team_lineup_rotation(
         "in_players": [],
         "out_players": [],
         "frequent_starters": [],
+        "frequent_starter_tags": [],
         "summary_text": "暂无上一场首发记录可对比",
     }
     if not team_name:
@@ -1018,6 +1023,7 @@ def compute_team_lineup_rotation(
     candidate_matches.sort(key=lambda x: x[0], reverse=True)
 
     starter_freq: Dict[str, int] = {}
+    starter_tag_freq: Dict[str, Dict[str, int]] = {}
     sampled_lineups = 0
 
     for _, prev_m in candidate_matches[:6]:
@@ -1039,6 +1045,8 @@ def compute_team_lineup_rotation(
                 pk = _clean_player_key(p_tag)
                 if pk:
                     starter_freq[pk] = starter_freq.get(pk, 0) + 1
+                    tag_counts = starter_tag_freq.setdefault(pk, {})
+                    tag_counts[str(p_tag).strip()] = tag_counts.get(str(p_tag).strip(), 0) + 1
 
             if not result["has_prev"]:
                 prev_opp = prev_m.get("away_team") if is_prev_home else prev_m.get("home_team")
@@ -1078,7 +1086,15 @@ def compute_team_lineup_rotation(
 
     if sampled_lineups >= 2:
         threshold = max(2, math.ceil(sampled_lineups * 0.6))
-        result["frequent_starters"] = [k for k, cnt in starter_freq.items() if cnt >= threshold]
+        frequent_keys = [
+            k for k, cnt in sorted(starter_freq.items(), key=lambda item: (-item[1], item[0]))
+            if cnt >= threshold
+        ]
+        result["frequent_starters"] = frequent_keys
+        result["frequent_starter_tags"] = [
+            max(starter_tag_freq.get(k, {k: 1}).items(), key=lambda item: item[1])[0]
+            for k in frequent_keys
+        ]
 
     return result
 
@@ -1135,6 +1151,17 @@ def build_player_profile(
     )
 
 
+def _event_clock_to_minute(clock_value: Any, default_minute: int) -> float:
+    """Convert ESPN clocks such as 67', 45+2' or 90+4' to elapsed minutes."""
+    raw = str(clock_value or "").strip()
+    match = re.search(r"(\d+)(?:\+(\d+))?", raw)
+    if not match:
+        return float(clamp(default_minute, 0, 110))
+    base_min = int(match.group(1))
+    extra_min = int(match.group(2) or 0)
+    return float(clamp(base_min + extra_min, 0, 110))
+
+
 def calculate_live_lineup_strength(
     starters: List[str],
     bench: List[str],
@@ -1145,6 +1172,7 @@ def calculate_live_lineup_strength(
     frequent_starters: Optional[List[str]] = None,
     team_rating: Optional[Dict[str, Any]] = None,
     prev_strength_index: Optional[float] = None,
+    frequent_starter_tags: Optional[List[str]] = None,
 ) -> LineupStrengthReport:
     freq_list = frequent_starters or []
     if not starters and not bench:
@@ -1162,15 +1190,28 @@ def calculate_live_lineup_strength(
     bench_profiles = [build_player_profile(p, freq_list, team_rating) for p in bench[:12]]
     bench_map = {_clean_player_key(p.name): p for p in bench_profiles}
 
-    full_xi: List[PlayerProfile] = list(starter_profiles)
-    if freq_list:
-        current_keys = {_clean_player_key(p.name) for p in full_xi}
-        for fk in freq_list:
-            if len(full_xi) >= 11:
-                break
-            if fk not in current_keys:
-                full_xi.append(build_player_profile(fk, freq_list, team_rating))
-                current_keys.add(fk)
+    # 以最近多场高频首发构造“正常主力 XI”，而不是把当前首发直接当作基准。
+    historical_tags = list(frequent_starter_tags or [])
+    if not historical_tags and freq_list:
+        historical_tags = list(freq_list)
+    full_xi: List[PlayerProfile] = []
+    full_keys = set()
+    for raw_tag in historical_tags:
+        key = _clean_player_key(raw_tag)
+        if key and key not in full_keys and len(full_xi) < 11:
+            full_xi.append(build_player_profile(raw_tag, freq_list, team_rating))
+            full_keys.add(key)
+
+    if full_xi:
+        # 历史样本不足 11 人时，用当前名单补齐；优先当前首发，再用替补席。
+        for raw_tag in list(starters[:11]) + list(bench[:12]):
+            key = _clean_player_key(raw_tag)
+            if key and key not in full_keys and len(full_xi) < 11:
+                full_xi.append(build_player_profile(raw_tag, freq_list, team_rating))
+                full_keys.add(key)
+    else:
+        # 没有足够历史阵容时不臆造“常规主力”，以当前首发为中性基准。
+        full_xi = list(starter_profiles)
 
     def _xi_score(xi: List[PlayerProfile], role_mode: str, apply_fitness: bool) -> float:
         if not xi:
@@ -1179,9 +1220,8 @@ def calculate_live_lineup_strength(
         weighted_sum = 0.0
         for p in xi:
             w = 1.15 if p.core_tier > 1.02 else 1.0
+            # composite_score 已经包含 fitness；此处不再重复乘一次体能，避免双重惩罚。
             s = p.composite_score(role_mode)
-            if apply_fitness:
-                s *= clamp(p.fitness, 0.72, 1.05)
             weighted_sum += w * s
             tot_w += w
         return weighted_sum / max(0.01, tot_w)
@@ -1190,23 +1230,30 @@ def calculate_live_lineup_strength(
     initial_xi_score = _xi_score(starter_profiles, "balanced", apply_fitness=False)
     prematch_lineup_factor = clamp(initial_xi_score / full_ref, 0.76, 1.08)
 
-    active_xi: List[PlayerProfile] = [
-        PlayerProfile(
+    active_xi: List[PlayerProfile] = []
+    for p in starter_profiles:
+        active = PlayerProfile(
             name=p.name, pos=p.pos, attack=p.attack, defense=p.defense,
             creation=p.creation, finishing=p.finishing, progression=p.progression,
             fitness=1.0, position_fit=p.position_fit, core_tier=p.core_tier,
         )
-        for p in starter_profiles
-    ]
+        active.entry_minute = 0.0
+        active_xi.append(active)
 
     key_in_count = 0
-    for ev in all_events:
+    unmatched_sub_count = 0
+    for ev in sorted(all_events, key=lambda item: _event_clock_to_minute(item.get("clock"), minute)):
         if ev.get("type") != "sub" or ev.get("side_key") != side_key:
             continue
-        out_k = _clean_player_key(str(ev.get("sub_out") or ""))
-        in_k = _clean_player_key(str(ev.get("sub_in") or ""))
-        in_raw = str(ev.get("sub_in") or "")
+        out_raw = str(ev.get("sub_out") or "").strip()
+        in_raw = str(ev.get("sub_in") or "").strip()
+        out_k = _clean_player_key(out_raw)
+        in_k = _clean_player_key(in_raw)
+        if not in_k:
+            unmatched_sub_count += 1
+            continue
 
+        event_minute = _event_clock_to_minute(ev.get("clock"), minute)
         incoming = bench_map.get(in_k) or build_player_profile(in_raw, freq_list, team_rating)
         is_key_in = (in_k in set(freq_list)) or (incoming.core_tier > 1.02)
         if is_key_in:
@@ -1223,20 +1270,23 @@ def calculate_live_lineup_strength(
             position_fit=incoming.position_fit,
             core_tier=max(incoming.core_tier, 1.05 if is_key_in else incoming.core_tier),
         )
+        fresh_incoming.entry_minute = event_minute
 
-        replaced = False
-        for idx, ap in enumerate(active_xi):
-            if out_k and _clean_player_key(ap.name) == out_k:
-                active_xi[idx] = fresh_incoming
-                replaced = True
-                break
-        if not replaced and active_xi:
-            min_idx = min(range(len(active_xi)), key=lambda i: active_xi[i].fitness)
-            active_xi[min_idx] = fresh_incoming
+        replaced_idx = next(
+            (idx for idx, ap in enumerate(active_xi)
+             if out_k and _clean_player_key(ap.name) == out_k),
+            None,
+        )
+        # 缺少或无法匹配下场球员时不猜测替换对象，避免把错误球员移出场。
+        if replaced_idx is None:
+            unmatched_sub_count += 1
+            continue
+        active_xi[replaced_idx] = fresh_incoming
 
-    eff_min = max(0, min(95, int(minute)))
+    eff_min = max(0.0, min(110.0, float(minute)))
     for ap in active_xi:
-        fatigue_drop = max(0.0, (eff_min - 35) / 55.0) * (0.14 if ap.core_tier > 1.02 else 0.11)
+        played_minutes = max(0.0, eff_min - float(getattr(ap, "entry_minute", 0.0)))
+        fatigue_drop = max(0.0, (played_minutes - 35.0) / 55.0) * (0.14 if ap.core_tier > 1.02 else 0.11)
         ap.fitness = clamp(1.0 - fatigue_drop, 0.76, 1.0)
 
     cur_bal = _xi_score(active_xi, "balanced", apply_fitness=True)
@@ -1247,12 +1297,17 @@ def calculate_live_lineup_strength(
 
     atk_idx = round(clamp(_xi_score(active_xi, "attack", True) / max(0.35, _xi_score(full_xi, "attack", False)), 0.75, 1.15), 3)
     cre_idx = round(clamp(_xi_score(active_xi, "creation", True) / max(0.35, _xi_score(full_xi, "creation", False)), 0.75, 1.15), 3)
-    fin_idx = round(clamp(_xi_score(active_xi, "attack", True) / max(0.35, _xi_score(full_xi, "attack", False)), 0.75, 1.15), 3)
+    fin_idx = round(clamp(_xi_score(active_xi, "finishing", True) / max(0.35, _xi_score(full_xi, "finishing", False)), 0.75, 1.15), 3)
     def_idx = round(clamp(_xi_score(active_xi, "defense", True) / max(0.35, _xi_score(full_xi, "defense", False)), 0.75, 1.15), 3)
-    prg_idx = round(clamp(_xi_score(active_xi, "creation", True) / max(0.35, _xi_score(full_xi, "creation", False)), 0.75, 1.15), 3)
+    prg_idx = round(clamp(_xi_score(active_xi, "progression", True) / max(0.35, _xi_score(full_xi, "progression", False)), 0.75, 1.15), 3)
     avg_fit = round(sum(p.fitness for p in active_xi) / max(1, len(active_xi)), 3)
 
-    conf = DataConfidence.OBSERVED.value if len(starters) >= 10 else DataConfidence.LOW_CONFIDENCE.value
+    if len(starters) >= 10 and historical_tags:
+        conf = DataConfidence.OBSERVED.value
+    elif len(starters) >= 10:
+        conf = DataConfidence.ESTIMATED.value
+    else:
+        conf = DataConfidence.LOW_CONFIDENCE.value
     return LineupStrengthReport(
         strength_index=live_strength_index,
         delta_from_baseline=delta_l,
@@ -1264,7 +1319,8 @@ def calculate_live_lineup_strength(
         avg_fitness=avg_fit,
         key_starters_in_count=key_in_count,
         confidence=conf,
-        note=f"首发{len(starters)}人/替补{len(bench)}人，核心登场{key_in_count}次，均体能{avg_fit:.2f}",
+        note=(f"首发{len(starters)}人/替补{len(bench)}人，常规主力基准{len(full_xi)}人，"
+              f"核心登场{key_in_count}次，未能匹配换人{unmatched_sub_count}次，均体能{avg_fit:.2f}"),
     )
 
 
@@ -1492,6 +1548,66 @@ def classify_match_state(
     )
 
 
+def _lineup_confidence_scale(report: Optional[LineupStrengthReport]) -> float:
+    if report is None:
+        return 0.0
+    return {
+        DataConfidence.OBSERVED.value: 0.55,
+        DataConfidence.ESTIMATED.value: 0.35,
+        DataConfidence.LOW_CONFIDENCE.value: 0.18,
+        DataConfidence.MISSING.value: 0.0,
+    }.get(str(report.confidence), 0.0)
+
+
+def _lineup_log_rate_adjustment(
+    lineup_self: Optional[LineupStrengthReport],
+    lineup_opp: Optional[LineupStrengthReport],
+) -> float:
+    """Attack/creation/finishing/progression boost minus opposing defensive-XI effect."""
+    if lineup_self is None and lineup_opp is None:
+        return 0.0
+    own = lineup_self or LineupStrengthReport(confidence=DataConfidence.MISSING.value)
+    opp = lineup_opp or LineupStrengthReport(confidence=DataConfidence.MISSING.value)
+    own_weights = (
+        (0.32, own.attack_index),
+        (0.24, own.creation_index),
+        (0.18, own.finishing_index),
+        (0.12, own.progression_index),
+    )
+    own_log = sum(weight * math.log(clamp(index, 0.75, 1.15)) for weight, index in own_weights)
+    opp_def_log = -0.30 * math.log(clamp(opp.defense_index, 0.75, 1.15))
+    adjustment = _lineup_confidence_scale(own) * own_log + _lineup_confidence_scale(opp) * opp_def_log
+    return clamp(adjustment, -0.16, 0.16)
+
+
+def _state_for_score_difference(
+    base_state: MatchStateVector,
+    score_diff_self: int,
+    minute: float,
+) -> MatchStateVector:
+    """Refresh score-dependent tags for a hypothetical future score state."""
+    if score_diff_self >= 2:
+        score_state = "LEADING_2PLUS"
+    elif score_diff_self == 1:
+        score_state = "LEADING_1"
+    elif score_diff_self <= -2:
+        score_state = "TRAILING_2PLUS"
+    elif score_diff_self == -1:
+        score_state = "TRAILING_1"
+    else:
+        score_state = "EVEN"
+
+    score_tags = {"领先控场降速", "末段全线压上", "偷袭领先", "落后强攻", "低位防守承压"}
+    tags = [tag for tag in base_state.tags if tag not in score_tags]
+    if score_diff_self >= 2 and base_state.dominance == "DOMINANT_SELF" and minute >= 55.0:
+        tags.append("领先控场降速")
+    if score_diff_self <= -1 and minute >= 75.0:
+        tags.append("末段全线压上")
+    if score_diff_self >= 1 and base_state.defensive_block == "LOW_BLOCK":
+        tags.append("低位防守承压")
+    return replace(base_state, score_state=score_state, tags=tags)
+
+
 def _hazard_rate_at_minute(
     base_lam_self: float,
     base_lam_opp: float,
@@ -1501,6 +1617,9 @@ def _hazard_rate_at_minute(
     state_opp: MatchStateVector,
     pxg_self: float,
     pxg_opp: float,
+    lineup_self: Optional[LineupStrengthReport] = None,
+    lineup_opp: Optional[LineupStrengthReport] = None,
+    substitution_mod_self: float = 1.0,
 ) -> float:
     base_rate = max(0.0005, float(base_lam_self) / 90.0)
     log_base = math.log(base_rate)
@@ -1544,8 +1663,15 @@ def _hazard_rate_at_minute(
         if state_self.score_state in ("TRAILING_1", "TRAILING_2PLUS") and u_min >= 75.0:
             fatigue_u += 0.10 * clamp((u_min - 75.0) / 15.0, 0.0, 1.0)
 
+    lineup_log = _lineup_log_rate_adjustment(lineup_self, lineup_opp)
+    # AI 换人系数作为低权重残差使用，并严格限幅，避免与本地 XI 指标重复放大。
+    sub_log = 0.30 * math.log(clamp(float(substitution_mod_self), 0.90, 1.10))
+
     beta_l, beta_p, beta_s, beta_t, beta_f = 0.85, 0.80, 0.85, 0.80, 0.85
-    log_h_u = log_base + beta_l * l_feat + beta_p * p_feat + beta_s * s_feat + beta_t * t_feat + beta_f * fatigue_u
+    log_h_u = (
+        log_base + beta_l * l_feat + beta_p * p_feat + beta_s * s_feat
+        + beta_t * t_feat + beta_f * fatigue_u + lineup_log + sub_log
+    )
     return math.exp(clamp(log_h_u, -8.0, -0.5))
 
 
@@ -1562,60 +1688,104 @@ def compute_dynamic_hazard_lambdas(
     state_a: MatchStateVector,
     proxy_xg_h: float = 0.0,
     proxy_xg_a: float = 0.0,
+    substitution_mod_h: float = 1.0,
+    substitution_mod_a: float = 1.0,
 ) -> Tuple[float, float, Dict[str, Any]]:
-    cur_m = float(clamp(minute, 0, 90))
-    if cur_m >= 90.0:
-        rem_frac_tail = 0.02
-        lam_h_rem = round(max(0.005, base_lam_h * rem_frac_tail * 0.5), 3)
-        lam_a_rem = round(max(0.005, base_lam_a * rem_frac_tail * 0.5), 3)
-        return lam_h_rem, lam_a_rem, {
-            "hazard_integral_h": lam_h_rem,
-            "hazard_integral_a": lam_a_rem,
+    # parse_clock_info 已把 90+N 转成绝对分钟；不再把所有补时统一钳制到 90。
+    cur_m = float(clamp(minute, 0, 110))
+    if cur_m < 90.0:
+        end_m = 91.5  # 常规时间后保留 1.5 分钟的平均补时期望
+    else:
+        end_m = min(111.5, cur_m + 1.5)  # 已进入补时后，按当前时钟继续估计剩余 1.5 分钟
+
+    if cur_m >= end_m:
+        return 0.0, 0.0, {
+            "hazard_integral_h": 0.0,
+            "hazard_integral_a": 0.0,
             "state_tags_h": state_h.tags,
             "state_tags_a": state_a.tags,
+            "score_transition_model": "minute_step_competing_hazards",
+            "score_transition_steps": 0,
         }
 
-    knots = sorted({cur_m, 60.0, 75.0, 90.0})
-    knots = [k for k in knots if cur_m <= k <= 90.0]
+    # 概率质量按当前净胜球差分布演化。每个 0.5 分钟步长内最多发生一次进球事件；
+    # 由主/客危险率决定转移方向，因此领先、落后和平局状态会随着模拟进球而更新。
+    step_size = 0.5
+    score_diff_dist: Dict[int, float] = {int(hs) - int(as_): 1.0}
+    expected_h = 0.0
+    expected_a = 0.0
+    steps = 0
+    t = cur_m
 
-    int_h = 0.0
-    int_a = 0.0
+    while t < end_m - 1e-9:
+        dt = min(step_size, end_m - t)
+        mid_u = t + 0.5 * dt
+        next_dist: Dict[int, float] = {}
 
-    for idx in range(len(knots) - 1):
-        a_k = knots[idx]
-        b_k = knots[idx + 1]
-        dt = max(0.0, b_k - a_k)
-        if dt <= 0.0:
-            continue
-        mid_u = 0.5 * (a_k + b_k)
-        h_rate_h = _hazard_rate_at_minute(
-            base_lam_self=base_lam_h,
-            base_lam_opp=base_lam_a,
-            u_min=mid_u,
-            cur_min=cur_m,
-            state_self=state_h,
-            state_opp=state_a,
-            pxg_self=proxy_xg_h,
-            pxg_opp=proxy_xg_a,
-        )
-        h_rate_a = _hazard_rate_at_minute(
-            base_lam_self=base_lam_a,
-            base_lam_opp=base_lam_h,
-            u_min=mid_u,
-            cur_min=cur_m,
-            state_self=state_a,
-            state_opp=state_h,
-            pxg_self=proxy_xg_a,
-            pxg_opp=proxy_xg_h,
-        )
-        int_h += h_rate_h * dt
-        int_a += h_rate_a * dt
+        for score_diff, state_prob in score_diff_dist.items():
+            if state_prob <= 1e-12:
+                continue
+            dyn_state_h = _state_for_score_difference(state_h, score_diff, mid_u)
+            dyn_state_a = _state_for_score_difference(state_a, -score_diff, mid_u)
 
-    injury_time_h = _hazard_rate_at_minute(base_lam_h, base_lam_a, 90.0, cur_m, state_h, state_a, proxy_xg_h, proxy_xg_a) * 1.5
-    injury_time_a = _hazard_rate_at_minute(base_lam_a, base_lam_h, 90.0, cur_m, state_a, state_h, proxy_xg_a, proxy_xg_h) * 1.5
+            rate_h = _hazard_rate_at_minute(
+                base_lam_self=base_lam_h,
+                base_lam_opp=base_lam_a,
+                u_min=mid_u,
+                cur_min=cur_m,
+                state_self=dyn_state_h,
+                state_opp=dyn_state_a,
+                pxg_self=proxy_xg_h,
+                pxg_opp=proxy_xg_a,
+                lineup_self=lineup_h,
+                lineup_opp=lineup_a,
+                substitution_mod_self=substitution_mod_h,
+            )
+            rate_a = _hazard_rate_at_minute(
+                base_lam_self=base_lam_a,
+                base_lam_opp=base_lam_h,
+                u_min=mid_u,
+                cur_min=cur_m,
+                state_self=dyn_state_a,
+                state_opp=dyn_state_h,
+                pxg_self=proxy_xg_a,
+                pxg_opp=proxy_xg_h,
+                lineup_self=lineup_a,
+                lineup_opp=lineup_h,
+                substitution_mod_self=substitution_mod_a,
+            )
 
-    lam_h_rem = round(clamp(int_h + injury_time_h, 0.01, 3.80), 3)
-    lam_a_rem = round(clamp(int_a + injury_time_a, 0.01, 3.80), 3)
+            total_rate = max(0.0, rate_h + rate_a)
+            if total_rate <= 0.0:
+                p_h_goal = p_a_goal = 0.0
+                p_no_goal = 1.0
+            else:
+                p_any_goal = -math.expm1(-total_rate * dt)
+                p_h_goal = p_any_goal * rate_h / total_rate
+                p_a_goal = p_any_goal * rate_a / total_rate
+                p_no_goal = max(0.0, 1.0 - p_h_goal - p_a_goal)
+
+            mass = state_prob
+            next_dist[score_diff] = next_dist.get(score_diff, 0.0) + mass * p_no_goal
+            next_dist[score_diff + 1] = next_dist.get(score_diff + 1, 0.0) + mass * p_h_goal
+            next_dist[score_diff - 1] = next_dist.get(score_diff - 1, 0.0) + mass * p_a_goal
+            expected_h += mass * p_h_goal
+            expected_a += mass * p_a_goal
+
+        # 浮点误差下重新归一，保持每一步概率质量为 1。
+        total_mass = sum(next_dist.values())
+        if total_mass > 0.0:
+            score_diff_dist = {k: v / total_mass for k, v in next_dist.items()}
+        else:
+            score_diff_dist = {int(hs) - int(as_): 1.0}
+        t += dt
+        steps += 1
+
+    lam_h_rem = round(clamp(expected_h, 0.0, 3.80), 3)
+    lam_a_rem = round(clamp(expected_a, 0.0, 3.80), 3)
+    p_home_lead = sum(p for diff, p in score_diff_dist.items() if diff > 0)
+    p_level = sum(p for diff, p in score_diff_dist.items() if diff == 0)
+    p_away_lead = sum(p for diff, p in score_diff_dist.items() if diff < 0)
 
     meta_extra = {
         "hazard_integral_h": lam_h_rem,
@@ -1624,14 +1794,33 @@ def compute_dynamic_hazard_lambdas(
         "lineup_strength_a": lineup_a.strength_index,
         "lineup_delta_h": lineup_h.delta_from_baseline,
         "lineup_delta_a": lineup_a.delta_from_baseline,
+        "lineup_attack_index_h": lineup_h.attack_index,
+        "lineup_attack_index_a": lineup_a.attack_index,
+        "lineup_creation_index_h": lineup_h.creation_index,
+        "lineup_creation_index_a": lineup_a.creation_index,
+        "lineup_finishing_index_h": lineup_h.finishing_index,
+        "lineup_finishing_index_a": lineup_a.finishing_index,
+        "lineup_defense_index_h": lineup_h.defense_index,
+        "lineup_defense_index_a": lineup_a.defense_index,
+        "lineup_progression_index_h": lineup_h.progression_index,
+        "lineup_progression_index_a": lineup_a.progression_index,
         "lineup_conf_h": lineup_h.confidence,
         "lineup_conf_a": lineup_a.confidence,
+        "substitution_mod_h": round(float(substitution_mod_h), 3),
+        "substitution_mod_a": round(float(substitution_mod_a), 3),
         "state_vector_h": asdict(state_h),
         "state_vector_a": asdict(state_a),
         "state_tags_h": state_h.tags,
         "state_tags_a": state_a.tags,
         "spd_h": state_h.spd,
         "spd_a": state_a.spd,
+        "score_transition_model": "minute_step_competing_hazards",
+        "score_transition_steps": steps,
+        "projected_score_state_probs": {
+            "home_leading": round(p_home_lead, 4),
+            "level": round(p_level, 4),
+            "away_leading": round(p_away_lead, 4),
+        },
     }
     return lam_h_rem, lam_a_rem, meta_extra
 
@@ -2573,22 +2762,23 @@ def get_auto_snapshots(snaps: List[dict]) -> List[dict]:
 def _get_prematch_expected_goals(
     match_row: Dict[str, Any],
     snaps: List[Dict[str, Any]],
-) -> Tuple[float, float]:
-    prof = get_comp_profile("", str(match_row.get("league") or ""))
+) -> Optional[Tuple[float, float]]:
+    """Return only a genuine minute-zero prematch forecast; never learn from a live lambda."""
     auto_snaps = get_auto_snapshots(snaps)
     pre_snaps = [
         s for s in auto_snaps
         if int(s.get("minute") or 0) == 0
         and any(k in str(s.get("stage_label") or "") for k in ("赛前", "初盘", "首发", "6小时"))
     ]
-    base_snap = pre_snaps[-1] if pre_snaps else (auto_snaps[0] if auto_snaps else None)
-    if base_snap:
-        meta = get_snap_meta(base_snap)
-        lh = float(meta.get("lam_h") or 0)
-        la = float(meta.get("lam_a") or 0)
-        if lh > 0.1 and la > 0.1:
-            return lh, la
-    return float(prof["avg_h"]), float(prof["avg_a"])
+    if not pre_snaps:
+        return None
+    base_snap = pre_snaps[-1]
+    meta = get_snap_meta(base_snap)
+    lh = float(meta.get("lam_h") or 0)
+    la = float(meta.get("lam_a") or 0)
+    if lh > 0.1 and la > 0.1 and math.isfinite(lh) and math.isfinite(la):
+        return lh, la
+    return None
 
 
 def _has_red_card_in_snaps(snaps: List[Dict[str, Any]]) -> bool:
@@ -2692,11 +2882,15 @@ async def persist_learned_match(
     if not home_team or not away_team:
         return None
 
-    exp_h, exp_a = _get_prematch_expected_goals(match_row, snaps)
+    prematch_expected = _get_prematch_expected_goals(match_row, snaps)
+    if prematch_expected is None:
+        return None
+    exp_h, exp_a = prematch_expected
     act_h = int(match_row.get("home_score") or 0)
     act_a = int(match_row.get("away_score") or 0)
     has_red = _has_red_card_in_snaps(snaps)
 
+    working_ratings = {k: dict(v) for k, v in ratings_map.items()}
     h_rec, a_rec = compute_updated_ratings_pair(
         home_team=home_team,
         away_team=away_team,
@@ -2705,25 +2899,34 @@ async def persist_learned_match(
         exp_a=exp_a,
         actual_h=act_h,
         actual_a=act_a,
-        ratings_map=ratings_map,
+        ratings_map=working_ratings,
         has_red_card=has_red,
     )
 
     upsert_headers = dict(supa_headers())
     upsert_headers["Prefer"] = "resolution=merge-duplicates,return=representation"
 
-    await asyncio.gather(
-        client.post(
+    try:
+        ratings_resp = await client.post(
             f"{SUPABASE_URL}/rest/v1/team_ratings?on_conflict=team_name",
             headers=upsert_headers,
             json=[h_rec, a_rec],
-        ),
-        client.patch(
+        )
+        ratings_resp.raise_for_status()
+        learned_resp = await client.patch(
             f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_row['match_id']}",
             headers=supa_headers(),
             json={"is_learned": True},
-        ),
-    )
+        )
+        learned_resp.raise_for_status()
+    except Exception as exc:
+        return {
+            "status": "error",
+            "match_id": match_row.get("match_id"),
+            "error": f"学习结果未完成持久化：{type(exc).__name__}: {exc}",
+        }
+    ratings_map[home_team] = h_rec
+    ratings_map[away_team] = a_rec
     match_row["is_learned"] = True
 
     return {
@@ -3147,6 +3350,7 @@ async def execute_single_match_update(
         rotated_count=home_rot["rotated_count"],
         frequent_starters=home_rot.get("frequent_starters"),
         team_rating=(ratings_map or {}).get(home_team),
+        frequent_starter_tags=home_rot.get("frequent_starter_tags"),
         prev_strength_index=prev_meta.get("lineup_strength_h"),
     )
     lineup_a = calculate_live_lineup_strength(
@@ -3158,6 +3362,7 @@ async def execute_single_match_update(
         rotated_count=away_rot["rotated_count"],
         frequent_starters=away_rot.get("frequent_starters"),
         team_rating=(ratings_map or {}).get(away_team),
+        frequent_starter_tags=away_rot.get("frequent_starter_tags"),
         prev_strength_index=prev_meta.get("lineup_strength_a"),
     )
 
@@ -3239,6 +3444,8 @@ async def execute_single_match_update(
         adj_a = round(base_a * cur_a_mod * cur_tot_mod, 3)
 
         if norm_status == "SCHEDULED":
+            adj_h = round(adj_h * math.exp(_lineup_log_rate_adjustment(lineup_h, lineup_a)), 3)
+            adj_a = round(adj_a * math.exp(_lineup_log_rate_adjustment(lineup_a, lineup_h)), 3)
             ph, pd, pa, mat, tail = compute_outcome_and_matrix(
                 adj_h, adj_a, 0, 0,
                 use_dc=True, base_disp=base_disp,
@@ -3280,6 +3487,8 @@ async def execute_single_match_update(
                 state_a=state_a,
                 proxy_xg_h=pxg_payload["proxy_xg_h"],
                 proxy_xg_a=pxg_payload["proxy_xg_a"],
+                substitution_mod_h=cum_sub_h,
+                substitution_mod_a=cum_sub_a,
             )
             extra["bench_mod_h"] = round(cum_sub_h, 3)
             extra["bench_mod_a"] = round(cum_sub_a, 3)
@@ -3382,6 +3591,8 @@ async def execute_single_match_update(
         "lam_h": lam_h,
         "lam_a": lam_a,
         "lam_total": round(lam_h + lam_a, 3),
+        "home_score": home_score,
+        "away_score": away_score,
         "ai_home_mod": h_mod,
         "ai_away_mod": a_mod,
         "total_goals_mod": tot_mod,
@@ -3569,7 +3780,7 @@ def _build_synthetic_event_from_db(db_row: Dict[str, Any], now_utc: datetime) ->
 async def health():
     return {
         "status": "ok",
-        "service": "DFIS Narrative Engine V3.7.1-dynamic-state-engine",
+        "service": "DFIS Narrative Engine V3.7.2-formula-integrity",
         "ai_enabled": bool(GEMINI_API_KEY),
         "primary_model": GEMINI_PRIMARY_MODEL,
         "time": datetime.now(timezone.utc).isoformat(),
@@ -3591,6 +3802,7 @@ async def evaluate_backtest():
     ]
 
     brier_list: List[float] = []
+    brier_standard_list: List[float] = []
     logloss_list: List[float] = []
     mae_list: List[float] = []
     comeback_brier_list: List[float] = []
@@ -3599,11 +3811,20 @@ async def evaluate_backtest():
     calib_buckets: Dict[str, List[Tuple[float, float]]] = {
         "0-20%": [], "20-40%": [], "40-60%": [], "60-80%": [], "80-100%": []
     }
+    outcome_calib: Dict[str, Dict[str, List[Tuple[float, float]]]] = {
+        outcome: {bucket: [] for bucket in calib_buckets}
+        for outcome in ("home", "draw", "away")
+    }
 
     for m in finished_matches:
         snaps = existing_snaps.get(m["match_id"]) or []
         auto_snaps = get_auto_snapshots(snaps)
-        if not auto_snaps:
+        prematch_snaps = [
+            s for s in auto_snaps
+            if int(s.get("minute") or 0) == 0
+            and any(k in str(s.get("stage_label") or "") for k in ("赛前", "初盘", "首发", "6小时"))
+        ]
+        if not prematch_snaps:
             continue
 
         hs = int(m.get("home_score") or 0)
@@ -3612,13 +3833,20 @@ async def evaluate_backtest():
         y_d = 1.0 if hs == as_ else 0.0
         y_a = 1.0 if as_ > hs else 0.0
 
-        first_snap = auto_snaps[0]
-        ph = clamp(float(first_snap.get("prob_home") or 0.33), 1e-6, 1.0 - 1e-6)
-        pd = clamp(float(first_snap.get("prob_draw") or 0.33), 1e-6, 1.0 - 1e-6)
-        pa = clamp(float(first_snap.get("prob_away") or 0.34), 1e-6, 1.0 - 1e-6)
+        first_snap = prematch_snaps[-1]
+        comeback_scored_for_match = False
+        raw_probs = [
+            clamp(float(first_snap.get("prob_home") or 0.0), 1e-6, 1.0),
+            clamp(float(first_snap.get("prob_draw") or 0.0), 1e-6, 1.0),
+            clamp(float(first_snap.get("prob_away") or 0.0), 1e-6, 1.0),
+        ]
+        prob_sum = sum(raw_probs)
+        ph, pd, pa = [p / prob_sum for p in raw_probs]
 
-        brier = ((ph - y_h) ** 2 + (pd - y_d) ** 2 + (pa - y_a) ** 2) / 3.0
-        brier_list.append(brier)
+        # Keep the existing mean-per-class scale for API compatibility; also expose standard multiclass sum (0 to 2).
+        brier_standard = (ph - y_h) ** 2 + (pd - y_d) ** 2 + (pa - y_a) ** 2
+        brier_list.append(brier_standard / 3.0)
+        brier_standard_list.append(brier_standard)
 
         actual_p = ph if y_h == 1.0 else (pd if y_d == 1.0 else pa)
         logloss_list.append(-math.log(clamp(actual_p, 1e-6, 1.0)))
@@ -3627,7 +3855,7 @@ async def evaluate_backtest():
         pred_tot = float(meta0.get("lam_total") or (float(meta0.get("lam_h") or 1.4) + float(meta0.get("lam_a") or 1.2)))
         mae_list.append(abs(pred_tot - float(hs + as_)))
 
-        for p_val, y_val in ((ph, y_h), (pd, y_d), (pa, y_a)):
+        for outcome, p_val, y_val in (("home", ph, y_h), ("draw", pd, y_d), ("away", pa, y_a)):
             pct = p_val * 100.0
             if pct < 20:
                 b_key = "0-20%"
@@ -3640,6 +3868,7 @@ async def evaluate_backtest():
             else:
                 b_key = "80-100%"
             calib_buckets[b_key].append((p_val, y_val))
+            outcome_calib[outcome][b_key].append((p_val, y_val))
 
         for idx, s in enumerate(auto_snaps):
             s_min = int(s.get("minute") or 0)
@@ -3647,11 +3876,18 @@ async def evaluate_backtest():
             s_ph = float(s.get("prob_home") or 0.0)
             s_pa = float(s.get("prob_away") or 0.0)
 
-            if s_min >= 30 and hs != as_:
-                if s_ph < 0.35 and y_h == 1.0:
-                    comeback_brier_list.append((s_ph - 1.0) ** 2)
-                elif s_ph < 0.35 and y_h == 0.0:
-                    comeback_brier_list.append((s_ph - 0.0) ** 2)
+            live_h = s_meta.get("home_score")
+            live_a = s_meta.get("away_score")
+            if not comeback_scored_for_match and s_min >= 30 and live_h is not None and live_a is not None:
+                live_diff = int(live_h) - int(live_a)
+                if live_diff < 0:
+                    # 主队当时落后：评分主队最终是否反超获胜的概率。
+                    comeback_brier_list.append((s_ph - (1.0 if hs > as_ else 0.0)) ** 2)
+                    comeback_scored_for_match = True
+                elif live_diff > 0:
+                    # 客队当时落后：评分客队最终是否反超获胜的概率。
+                    comeback_brier_list.append((s_pa - (1.0 if as_ > hs else 0.0)) ** 2)
+                    comeback_scored_for_match = True
 
             if idx > 0 and (s_meta.get("new_events") or []):
                 has_sub = any(ev.get("type") == "sub" for ev in (s_meta.get("new_events") or []))
@@ -3659,24 +3895,30 @@ async def evaluate_backtest():
                     prev_s = auto_snaps[idx - 1]
                     prev_err = ((float(prev_s.get("prob_home") or 0) - y_h) ** 2 + (float(prev_s.get("prob_away") or 0) - y_a) ** 2) / 2.0
                     curr_err = ((s_ph - y_h) ** 2 + (s_pa - y_a) ** 2) / 2.0
+                    # 仅为相邻快照误差变化，不代表换人的因果效果。
                     sub_impact_deltas.append(round(prev_err - curr_err, 5))
 
-            rot_h = int(meta0.get("home_rotation_count") or 0)
-            rot_a = int(meta0.get("away_rotation_count") or 0)
-            if s_min >= 45 and (rot_h >= 4 or rot_a >= 4):
-                if rot_h >= 4 and hs < as_ and s_ph > float(meta0.get("prob_home") or 0):
+            rot_h = int(s_meta.get("home_rotation_count") or 0)
+            rot_a = int(s_meta.get("away_rotation_count") or 0)
+            if s_min >= 45 and live_h is not None and live_a is not None:
+                live_diff = int(live_h) - int(live_a)
+                home_prematch = ph
+                away_prematch = pa
+                if rot_h >= 4 and live_diff < 0 and home_prematch > away_prematch:
                     special_trailing_after_rot.append({
                         "match_id": m["match_id"],
                         "match": f"{m.get('home_team')} vs {m.get('away_team')}",
+                        "live_score": f"{live_h}-{live_a}",
                         "final_score": f"{hs}-{as_}",
                         "side": "HOME",
                         "minute": s_min,
                         "home_won_or_drew": hs >= as_,
                     })
-                elif rot_a >= 4 and as_ < hs and s_pa > float(meta0.get("prob_away") or 0):
+                elif rot_a >= 4 and live_diff > 0 and away_prematch > home_prematch:
                     special_trailing_after_rot.append({
                         "match_id": m["match_id"],
                         "match": f"{m.get('home_team')} vs {m.get('away_team')}",
+                        "live_score": f"{live_h}-{live_a}",
                         "final_score": f"{hs}-{as_}",
                         "side": "AWAY",
                         "minute": s_min,
@@ -3691,16 +3933,31 @@ async def evaluate_backtest():
         }
         for k, v in calib_buckets.items()
     }
+    calibration_by_outcome = {
+        outcome: {
+            bucket: {
+                "count": len(values),
+                "avg_pred": round(sum(x[0] for x in values) / len(values), 3) if values else None,
+                "actual_freq": round(sum(x[1] for x in values) / len(values), 3) if values else None,
+            }
+            for bucket, values in buckets.items()
+        }
+        for outcome, buckets in outcome_calib.items()
+    }
 
     return {
         "status": "ok",
         "evaluated_finished_matches": len(brier_list),
         "brier_score": round(sum(brier_list) / len(brier_list), 4) if brier_list else None,
+        "brier_score_standard": round(sum(brier_standard_list) / len(brier_standard_list), 4) if brier_standard_list else None,
         "log_loss": round(sum(logloss_list) / len(logloss_list), 4) if logloss_list else None,
         "goal_mae": round(sum(mae_list) / len(mae_list), 4) if mae_list else None,
         "comeback_brier": round(sum(comeback_brier_list) / len(comeback_brier_list), 4) if comeback_brier_list else None,
         "substitution_impact_avg_error_reduction": round(sum(sub_impact_deltas) / len(sub_impact_deltas), 5) if sub_impact_deltas else None,
         "calibration": calibration_summary,
+        "calibration_by_outcome": calibration_by_outcome,
+        "comeback_brier_sample_count": len(comeback_brier_list),
+        "substitution_metric_note": "相邻快照误差变化，仅作描述性诊断，不代表换人的因果影响",
         "Strong_Team_Trailing_After_Rotation": {
             "count": len(special_trailing_after_rot),
             "samples": special_trailing_after_rot[:20],
