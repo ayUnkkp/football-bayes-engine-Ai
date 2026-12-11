@@ -1505,7 +1505,15 @@
       const minutes = Math.floor((totalSeconds % 3600) / 60);
       const seconds = totalSeconds % 60;
       if (diff <= 0) return "等待开球";
-      return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+      const today = new Date(now);
+      const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+      const kickoffStart = new Date(kickoff.getFullYear(), kickoff.getMonth(), kickoff.getDate());
+      const days = Math.round((kickoffStart - todayStart) / 86400000);
+      const timeText = `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+      if (days === 0) return `今天 · ${timeText}`;
+      if (days === 1) return `明天 · ${timeText}`;
+      const dateText = kickoff.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+      return `${dateText} · ${days}天后 · ${timeText}`;
     }
 
     function updateMatchClockDisplay() {
@@ -1521,7 +1529,7 @@
           ? "mt-1 text-sm sm:text-base font-semibold text-amber-300"
           : status === "FINISHED"
             ? "mt-1 text-sm sm:text-base font-semibold text-slate-400"
-            : "w-full text-center text-[clamp(1.2rem,4vw,2.75rem)] font-mono font-semibold text-emerald-300 tabular-nums leading-tight";
+            : "w-full text-center text-[clamp(0.9rem,3.2vw,1.5rem)] font-mono font-semibold text-emerald-300 tabular-nums leading-tight";
     }
 
     function renderDetailPanel() {
@@ -1733,16 +1741,29 @@
               </div>
             </div>
 
-            <div class="grid grid-cols-3 items-center text-center py-1.5 sm:py-2">
-              <div class="text-[clamp(1.2rem,4vw,3rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.home_team}</div>
-              <div class="text-[clamp(3rem,9vw,6.5rem)] font-extrabold tracking-wider leading-none ${isActiveMatch ? "text-rose-400" : "text-white"}">${scoreDisplay}</div>
-              <div class="text-[clamp(1.2rem,4vw,3rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.away_team}</div>
-              <div class="col-span-3 mt-3 text-center">
-                ${isScheduled ? '<div class="text-sm sm:text-base font-semibold text-emerald-300 mb-1">距离开赛</div>' : ""}
-                <div id="matchClockDisplay" class="w-full text-center text-[clamp(1.2rem,4vw,2.75rem)] font-mono font-semibold text-emerald-300 tabular-nums leading-tight">${getMatchClockText(m)}</div>
-                ${isFin && ev ? `<div class="text-[11px] text-emerald-300 mt-1">终场赛果：${ev.actualLabel}</div>` : ""}
+            ${isScheduled ? `
+              <div class="py-5 sm:py-7">
+                <div class="text-center text-[clamp(3rem,9vw,6rem)] font-light tracking-tight text-white tabular-nums leading-none">${new Date(m.match_date).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}</div>
+                <div class="grid grid-cols-3 items-center text-center mt-6 sm:mt-8">
+                  <div class="text-[clamp(1.15rem,4vw,2.5rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.home_team}</div>
+                  <div class="min-w-0">
+                    <div class="text-xs sm:text-sm font-semibold text-emerald-300 mb-1">距离开赛</div>
+                    <div id="matchClockDisplay" class="w-full text-center text-[clamp(0.9rem,3.2vw,1.5rem)] font-mono font-semibold text-emerald-300 tabular-nums leading-tight">${getMatchClockText(m)}</div>
+                  </div>
+                  <div class="text-[clamp(1.15rem,4vw,2.5rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.away_team}</div>
+                </div>
               </div>
-            </div>
+            ` : `
+              <div class="grid grid-cols-3 items-center text-center py-1.5 sm:py-2">
+                <div class="text-[clamp(1.2rem,4vw,3rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.home_team}</div>
+                <div class="text-[clamp(3rem,9vw,6.5rem)] font-extrabold tracking-wider leading-none ${isActiveMatch ? "text-rose-400" : "text-white"}">${scoreDisplay}</div>
+                <div class="text-[clamp(1.2rem,4vw,3rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.away_team}</div>
+                <div class="col-span-3 mt-3 text-center">
+                  <div id="matchClockDisplay" class="w-full text-center text-sm sm:text-base font-mono font-bold text-rose-300 tabular-nums">${getMatchClockText(m)}</div>
+                  ${isFin && ev ? `<div class="text-[11px] text-emerald-300 mt-1">终场赛果：${ev.actualLabel}</div>` : ""}
+                </div>
+              </div>
+            `}
 
             ${topMetricsHTML}
           </div>
