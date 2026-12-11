@@ -4196,7 +4196,8 @@ async def execute_single_match_update(
             )
             extra["bench_mod_h"] = round(cum_sub_h, 3)
             extra["bench_mod_a"] = round(cum_sub_a, 3)
-            scoreline_distribution = extra.get("scoreline_distribution") or {}
+            # The full distribution is consumed here; do not duplicate it inside every persisted snapshot.
+            scoreline_distribution = extra.pop("scoreline_distribution", None) or {}
             if scoreline_distribution:
                 ph, pd, pa, mat, tail = compute_outcome_from_live_scoreline_distribution(
                     scoreline_distribution
