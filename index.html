@@ -84,9 +84,9 @@
       <div>
         <h1 class="text-lg sm:text-xl font-bold tracking-tight text-white flex flex-wrap items-center gap-2">
           <span>DFIS 足球战况与胜算看板</span>
-          <span class="text-[11px] sm:text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">V3.2 战绩总览 + AI 战术解说</span>
+          <span class="text-[11px] sm:text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">V3.3 8×8 波胆 + 开放度与不确定性</span>
         </h1>
-        <p class="text-xs text-slate-400 mt-0.5">首发阵容深度拆解 · 实时战况人话解读 · 中场与赛后长篇战报</p>
+        <p class="text-xs text-slate-400 mt-0.5">首发阵容深度拆解 · 实时战况人话解读 · 8×8 波胆与 8+ 尾部概率 · 开放度与不确定性评分</p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <span id="lastSyncText" class="text-xs text-slate-400">尚未同步</span>
@@ -143,7 +143,7 @@
   <div id="calcModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/80 p-3 sm:p-4">
     <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full max-h-[86vh] overflow-y-auto custom-scroll p-4 sm:p-5 space-y-4">
       <div class="flex items-center justify-between border-b border-slate-800 pb-3">
-        <h3 class="text-sm sm:text-base font-bold text-white">底层数据与比分分布明细</h3>
+        <h3 class="text-sm sm:text-base font-bold text-white">底层数据、8×8 比分分布与指标明细</h3>
         <button type="button" onclick="closeCalcModal()" class="text-slate-300 hover:text-white text-xs sm:text-sm px-2.5 py-1 rounded-lg bg-slate-800 touch-manipulation">关闭 ✕</button>
       </div>
       <div id="calcModalBody" class="text-xs text-slate-300 space-y-3"></div>
@@ -205,16 +205,11 @@
       const isToday = valid && matchDayKey === todayKey;
       const isFutureDay = valid && matchDayKey > todayKey;
 
-      // 1. 滚球/中场最前
       if (st === "IN_PLAY" || st === "PAUSED") return 0;
-      // 2. 今天的比赛（未赛优先于今天已完赛）
       if (isToday && st !== "FINISHED") return 1;
       if (isToday && st === "FINISHED") return 2;
-      // 3. 未来日期的未赛场次
       if (isFutureDay && st !== "FINISHED") return 3;
-      // 4. 其他未完赛场次
       if (st !== "FINISHED") return 4;
-      // 5. 昨天及更早的已完赛场次沉底，避免压住今天的比赛
       return 5;
     }
 
@@ -236,7 +231,6 @@
         const dayA = getLocalDayKey(da);
         const dayB = getLocalDayKey(db);
         if (dayA !== dayB) {
-          // 历史已完赛按日期倒序（最近完赛在前），其余按日期升序
           return ba === 5 ? dayB.localeCompare(dayA) : dayA.localeCompare(dayB);
         }
 
@@ -450,6 +444,52 @@
       return tsObj._dfis_meta || {};
     }
 
+    function normalizeScore01(rawVal, fallbackVal = null) {
+      const candidate = (rawVal !== undefined && rawVal !== null && !Number.isNaN(Number(rawVal)))
+        ? Number(rawVal)
+        : (fallbackVal !== null ? Number(fallbackVal) : null);
+      if (candidate === null || Number.isNaN(candidate)) return null;
+      const ratio = candidate > 1.001 ? candidate / 100 : candidate;
+      return Math.max(0, Math.min(1, ratio));
+    }
+
+    function extractMatchDynamics(snap) {
+      const meta = getMeta(snap);
+      const rawScores = (snap && typeof snap.top_scores === "object" && snap.top_scores) ? snap.top_scores : {};
+
+      const pH = Number(snap?.prob_home || 0);
+      const pD = Number(snap?.prob_draw || 0);
+      const pA = Number(snap?.prob_away || 0);
+
+      // 推导开放度（0~1）：优先使用 meta.openness / openness_score / match_openness；缺省时结合非平局强度与期望进球估算
+      const lamH = Number(meta.lam_h ?? meta.expected_home_goals ?? 1.35);
+      const lamA = Number(meta.lam_a ?? meta.expected_away_goals ?? 1.20);
+      const expTotalGoals = Math.max(0, lamH + lamA);
+      const fallbackOpenness = Math.max(
+        0,
+        Math.min(1, 0.35 * (1 - pD) + 0.65 * Math.min(1, expTotalGoals / 4.2))
+      );
+
+      const openness = normalizeScore01(
+        meta.openness ?? meta.openness_score ?? meta.match_openness ?? rawScores.openness,
+        fallbackOpenness
+      );
+
+      // 推导不确定性（0~1）：优先使用 meta.uncertainty / uncertainty_score / entropy_score；缺省时基于三项胜平负离散度估算
+      const probs = [pH, pD, pA].filter(x => x > 0);
+      const entropy = probs.length
+        ? -probs.reduce((acc, p) => acc + p * Math.log(p), 0) / Math.log(3)
+        : 0.5;
+      const fallbackUncertainty = Math.max(0, Math.min(1, entropy));
+
+      const uncertainty = normalizeScore01(
+        meta.uncertainty ?? meta.uncertainty_score ?? meta.entropy_score ?? rawScores.uncertainty,
+        fallbackUncertainty
+      );
+
+      return { openness, uncertainty, expTotalGoals };
+    }
+
     function isPrematchSnapshot(snap) {
       const lbl = String(snap?.stage_label || "");
       const meta = getMeta(snap);
@@ -484,55 +524,86 @@
       return 1.0;
     }
 
-    function buildFull6x6ScoreMap(m, snap) {
+    // 构造 8x8 (0~7 球) 波胆矩阵 + 8+ 尾部概率
+    function buildFull8x8AndTail(m, snap) {
       const rawScores = (snap && typeof snap.top_scores === "object" && snap.top_scores) ? snap.top_scores : {};
       const meta = getMeta(snap);
+      const rawMatrix = (meta.matrix_8x8 && typeof meta.matrix_8x8 === "object")
+        ? meta.matrix_8x8
+        : ((meta.score_matrix_8x8 && typeof meta.score_matrix_8x8 === "object") ? meta.score_matrix_8x8 : {});
+
       const map = {};
       let missingCount = 0;
 
-      for (let h = 0; h <= 5; h++) {
-        for (let a = 0; a <= 5; a++) {
+      for (let h = 0; h <= 7; h++) {
+        for (let a = 0; a <= 7; a++) {
           const key = `${h}-${a}`;
-          if (typeof rawScores[key] === "number" && !Number.isNaN(rawScores[key])) {
-            map[key] = Number(rawScores[key]);
+          const vMeta = rawMatrix[key];
+          const vTop = rawScores[key];
+          if (typeof vMeta === "number" && !Number.isNaN(vMeta)) {
+            map[key] = Number(vMeta);
+          } else if (typeof vTop === "number" && !Number.isNaN(vTop)) {
+            map[key] = Number(vTop);
           } else {
             missingCount += 1;
           }
         }
       }
 
-      if (missingCount > 0) {
+      const explicitTailRaw = meta.tail_8_plus ?? meta.prob_8_plus ?? meta.other_8_plus ?? rawScores["8+"] ?? rawScores["other_8_plus"];
+      const hasExplicitTail = typeof explicitTailRaw === "number" && !Number.isNaN(explicitTailRaw);
+
+      if (missingCount > 0 || !hasExplicitTail) {
         const lamH = Number(meta.lam_h ?? 1.35);
         const lamA = Number(meta.lam_a ?? 1.20);
         const useDC = isPrematchSnapshot(snap);
         const raw = {};
-        let sumRaw = 0;
+        let sum0to7 = 0;
 
-        for (let h = 0; h <= 5; h++) {
-          for (let a = 0; a <= 5; a++) {
+        for (let h = 0; h <= 7; h++) {
+          for (let a = 0; a <= 7; a++) {
             const key = `${h}-${a}`;
             if (map[key] !== undefined) {
-              raw[key] = map[key];
+              raw[key] = Math.max(0, map[key]);
             } else {
               const tau = useDC ? dcTauJS(h, a, lamH, lamA) : 1.0;
               raw[key] = poissonProbJS(h, lamH) * poissonProbJS(a, lamA) * tau;
             }
-            sumRaw += raw[key];
+            sum0to7 += raw[key];
           }
         }
 
-        const scale = sumRaw > 0 ? (1.0 / sumRaw) : 1.0;
+        // 估算 8+ 尾项（总进球 >= 8 或 任意单队 >= 8 的尾部概率）
+        let computedTail = 0;
+        if (hasExplicitTail) {
+          computedTail = Math.max(0, Number(explicitTailRaw));
+        } else {
+          // 近似计算 0..7 之外的尾部质量
+          const approxOutside = Math.max(0.002, Math.min(0.15, (1 - Math.min(0.998, sum0to7)) * 1.15));
+          computedTail = approxOutside;
+        }
+
+        const totalMass = sum0to7 + computedTail;
+        const scale = totalMass > 0 ? (1.0 / totalMass) : 1.0;
+
         for (const k of Object.keys(raw)) {
           map[k] = Number((raw[k] * scale).toFixed(6));
         }
+        const tail8Plus = Number((computedTail * scale).toFixed(6));
+        return { matrix8x8: map, tail8Plus };
       }
 
-      return map;
+      return {
+        matrix8x8: map,
+        tail8Plus: Math.max(0, Number(explicitTailRaw)),
+      };
     }
 
     function getScoreEntries(m, snap) {
-      const fullMap = buildFull6x6ScoreMap(m, snap);
-      return Object.entries(fullMap).sort((a, b) => b[1] - a[1]);
+      const { matrix8x8, tail8Plus } = buildFull8x8AndTail(m, snap);
+      const entries = Object.entries(matrix8x8);
+      entries.push(["8+", tail8Plus]);
+      return entries.sort((a, b) => b[1] - a[1]);
     }
 
     function evaluateFinishedMatch(m, snaps) {
@@ -573,7 +644,8 @@
         surpriseBadgeClass = "bg-amber-500/20 text-amber-300 border-amber-500/40";
       }
 
-      const exactKey = `${hs}-${as}`;
+      const isOver7 = hs > 7 || as > 7;
+      const exactKey = isOver7 ? "8+" : `${hs}-${as}`;
       const entries0 = getScoreEntries(m, initialSnap);
       const exactIdx = entries0.findIndex(([k]) => k === exactKey);
       const exactProb0 = exactIdx >= 0 ? entries0[exactIdx][1] : null;
@@ -939,34 +1011,99 @@
       syncResponsiveContainers();
     }
 
-    function inspectMatrixCell(homeTeam, awayTeam, hGoals, aGoals, fullText) {
+    function inspectMatrixCell(homeTeam, awayTeam, label, fullText) {
       const readout = document.getElementById("matrixCellReadout");
       if (!readout) return;
-      readout.innerHTML = `已选比分：<strong class="text-white">${homeTeam} ${hGoals} - ${aGoals} ${awayTeam}</strong> · 出现可能 <strong class="text-sky-300">${fullText}</strong>`;
+      const titleText = label === "8+"
+        ? `${homeTeam} vs ${awayTeam} · 8+ 尾部大比分`
+        : `${homeTeam} ${label.replace("-", " - ")} ${awayTeam}`;
+      readout.innerHTML = `已选：${titleText} · 出现可能 <strong class="text-sky-300">${fullText}</strong>`;
     }
 
-    function buildPrematchMatrixHTML(m, snap) {
-      const fullMap = buildFull6x6ScoreMap(m, snap);
-      const sortedScores = Object.entries(fullMap).sort((a, b) => b[1] - a[1]);
+    // 比赛开放度 & 不确定性评分卡片
+    function buildMatchDynamicsCardHTML(snap) {
+      const { openness, uncertainty, expTotalGoals } = extractMatchDynamics(snap);
+      if (openness === null && uncertainty === null) return "";
 
-      const top6HTML = sortedScores.slice(0, 6).map(([sc, prob], idx) => `
-        <div class="px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-slate-800 flex items-center justify-between text-xs">
-          <span class="font-mono font-semibold text-white">#${idx + 1} ${sc}</span>
-          <span class="text-sky-300 font-medium">${fmtFinePct(prob, false)}</span>
+      const openPct = openness !== null ? (openness * 100) : 0;
+      const uncPct = uncertainty !== null ? (uncertainty * 100) : 0;
+
+      const openLabel = openPct >= 65 ? "高开放度（对攻/多球倾向强）"
+        : (openPct >= 40 ? "中等开放度（攻守相对均衡）" : "低开放度（偏谨慎/慢节奏）");
+      const openBadgeCls = openPct >= 65
+        ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
+        : (openPct >= 40 ? "bg-sky-500/15 text-sky-300 border-sky-500/35" : "bg-slate-800 text-slate-300 border-slate-700");
+
+      const uncLabel = uncPct >= 65 ? "高不确定性（胜平负胶着/变数大）"
+        : (uncPct >= 40 ? "中等不确定性（存在一定爆冷空间）" : "低不确定性（强弱或局势较明朗）");
+      const uncBadgeCls = uncPct >= 65
+        ? "bg-rose-500/15 text-rose-300 border-rose-500/35"
+        : (uncPct >= 40 ? "bg-indigo-500/15 text-indigo-300 border-indigo-500/35" : "bg-emerald-500/15 text-emerald-300 border-emerald-500/35");
+
+      return `
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
+          <div class="p-3 sm:p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-semibold text-slate-200">🔥 比赛开放度</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] border ${openBadgeCls}">${openLabel}</span>
+            </div>
+            <div class="flex items-baseline justify-between">
+              <span class="text-lg sm:text-xl font-extrabold text-amber-300">${openPct.toFixed(1)}%</span>
+              <span class="text-[11px] text-slate-400">预期总进球约 ${expTotalGoals.toFixed(2)} 球</span>
+            </div>
+            <div class="w-full h-1.5 rounded-full bg-slate-900 overflow-hidden border border-slate-800">
+              <div style="width:${openPct.toFixed(1)}%" class="h-full bg-amber-400 transition-all duration-300"></div>
+            </div>
+          </div>
+
+          <div class="p-3 sm:p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-semibold text-slate-200">🎲 不确定性评分</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] border ${uncBadgeCls}">${uncLabel}</span>
+            </div>
+            <div class="flex items-baseline justify-between">
+              <span class="text-lg sm:text-xl font-extrabold text-rose-300">${uncPct.toFixed(1)}%</span>
+              <span class="text-[11px] text-slate-400">分歧度越高，冷门/转折越常见</span>
+            </div>
+            <div class="w-full h-1.5 rounded-full bg-slate-900 overflow-hidden border border-slate-800">
+              <div style="width:${uncPct.toFixed(1)}%" class="h-full bg-rose-400 transition-all duration-300"></div>
+            </div>
+          </div>
         </div>
-      `).join("");
+      `;
+    }
 
-      const goalsCols = [0, 1, 2, 3, 4, 5];
+    // 8x8 波胆矩阵 + 8+ 尾部概率面板
+    function buildPrematchMatrixHTML(m, snap) {
+      const { matrix8x8, tail8Plus } = buildFull8x8AndTail(m, snap);
+      const sortedScores = getScoreEntries(m, snap);
+
+      const top8HTML = sortedScores.slice(0, 8).map(([sc, prob], idx) => {
+        const isTail = sc === "8+";
+        return `
+          <div class="px-2.5 py-1.5 rounded-lg border flex items-center justify-between text-xs ${isTail
+            ? "bg-amber-950/30 border-amber-500/40"
+            : "bg-slate-900/90 border-slate-800"}">
+            <span class="font-mono font-semibold ${isTail ? "text-amber-300" : "text-white"}">#${idx + 1} ${sc}</span>
+            <span class="${isTail ? "text-amber-300" : "text-sky-300"} font-medium">${fmtFinePct(prob, false)}</span>
+          </div>
+        `;
+      }).join("");
+
+      const goalsCols = [0, 1, 2, 3, 4, 5, 6, 7];
       const safeHome = String(m.home_team || "主队").replace(/'/g, "\\'");
       const safeAway = String(m.away_team || "客队").replace(/'/g, "\\'");
+      const tailFullDisp = fmtFinePct(tail8Plus, false);
+      const tailCompactDisp = fmtFinePct(tail8Plus, true);
 
       const matrixRowsHTML = goalsCols.map(hGoals => {
         const cells = goalsCols.map(aGoals => {
           const key = `${hGoals}-${aGoals}`;
-          const rawVal = fullMap[key];
+          const rawVal = matrix8x8[key];
           const pctNum = typeof rawVal === "number" && !Number.isNaN(rawVal) ? rawVal * 100 : null;
-          const isHot = pctNum !== null && pctNum >= 6.0;
-          const isMid = pctNum !== null && pctNum >= 1.5 && pctNum < 6.0;
+          const isHot = pctNum !== null && pctNum >= 5.0;
+          const isMid = pctNum !== null && pctNum >= 1.2 && pctNum < 5.0;
+
           const cellBg = hGoals > aGoals
             ? (isHot ? "bg-sky-500/20 border-sky-500/50 text-sky-200" : (isMid ? "bg-sky-950/50 border-sky-800/70 text-sky-300" : "bg-slate-950/75 border-slate-800/80 text-slate-300"))
             : (hGoals === aGoals
@@ -978,11 +1115,11 @@
 
           return `
             <button type="button"
-                 onclick="inspectMatrixCell('${safeHome}', '${safeAway}', ${hGoals}, ${aGoals}, '${fullDisp}')"
-                 class="w-full py-1.5 px-0.5 sm:p-1.5 rounded-md sm:rounded-lg border text-center touch-manipulation active:scale-95 transition ${cellBg}"
+                 onclick="inspectMatrixCell('${safeHome}', '${safeAway}', '${key}', '${fullDisp}')"
+                 class="w-full py-1 px-0.5 rounded border text-center touch-manipulation active:scale-95 transition ${cellBg}"
                  title="${m.home_team} ${hGoals} - ${aGoals} ${m.away_team}: ${fullDisp}">
-              <div class="text-[9px] sm:text-[10px] font-mono text-slate-400 leading-none">${key}</div>
-              <div class="text-[9px] sm:text-[11px] font-semibold mt-1 tracking-tighter sm:tracking-normal leading-none whitespace-nowrap">
+              <div class="text-[8px] sm:text-[9px] font-mono text-slate-400 leading-none">${key}</div>
+              <div class="text-[8px] sm:text-[10px] font-semibold mt-0.5 tracking-tighter leading-none whitespace-nowrap">
                 <span class="sm:hidden">${compactDisp}</span>
                 <span class="hidden sm:inline">${fullDisp}</span>
               </div>
@@ -991,10 +1128,9 @@
         }).join("");
 
         return `
-          <div class="grid grid-cols-[30px_repeat(6,minmax(0,1fr))] sm:grid-cols-7 gap-1 sm:gap-1.5 items-center">
-            <div class="text-[10px] sm:text-[11px] font-semibold text-sky-300 text-center leading-tight">
-              <span class="sm:hidden">主${hGoals}</span>
-              <span class="hidden sm:inline">主 ${hGoals}球</span>
+          <div class="grid grid-cols-[26px_repeat(8,minmax(0,1fr))] sm:grid-cols-[36px_repeat(8,minmax(0,1fr))] gap-0.5 sm:gap-1 items-center">
+            <div class="text-[9px] sm:text-[10px] font-semibold text-sky-300 text-center leading-tight">
+              主${hGoals}
             </div>
             ${cells}
           </div>
@@ -1005,41 +1141,61 @@
         <div class="p-3.5 sm:p-4 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-3.5 sm:space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 class="text-sm font-bold text-white">赛前热门比分与 6×6 比分全景图</h3>
-              <p class="text-xs text-slate-400 mt-0.5">全部 36 种常见比分一屏展示，点击任意格子查看精确百分比</p>
+              <h3 class="text-sm font-bold text-white">8×8 波胆矩阵与 8+ 尾部概率</h3>
+              <p class="text-xs text-slate-400 mt-0.5">覆盖 0–7 球共 64 种比分与 8+ 尾部区间，点击任意格子查看精确概率</p>
             </div>
             <span class="text-[11px] px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
-              ${snap?.stage_label || "赛前前瞻"}
+              ${snap?.stage_label || "赛前前瞻"} · 8×8
             </span>
           </div>
 
           <div class="space-y-1.5">
-            <div class="text-xs font-semibold text-slate-300">最可能打出的前 6 个比分</div>
-            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              ${top6HTML}
+            <div class="text-xs font-semibold text-slate-300">最可能打出的前 8 项（含波胆与 8+）</div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              ${top8HTML}
             </div>
           </div>
 
           <div class="space-y-1.5">
             <div class="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-400">
-              <span>横排主队进球 · 竖列客队进球</span>
+              <span>横排主队进球（0–7） · 竖列客队进球（0–7）</span>
               <span>蓝：主胜 · 灰：平局 · 琥珀：客胜</span>
             </div>
-            <div class="space-y-1 sm:space-y-1.5">
-              <div class="grid grid-cols-[30px_repeat(6,minmax(0,1fr))] sm:grid-cols-7 gap-1 sm:gap-1.5 text-center text-[10px] sm:text-[11px] font-semibold text-amber-300">
+            <div class="space-y-0.5 sm:space-y-1">
+              <div class="grid grid-cols-[26px_repeat(8,minmax(0,1fr))] sm:grid-cols-[36px_repeat(8,minmax(0,1fr))] gap-0.5 sm:gap-1 text-center text-[9px] sm:text-[10px] font-semibold text-amber-300">
                 <div class="text-slate-500">主\\客</div>
-                <div><span class="sm:hidden">客0</span><span class="hidden sm:inline">客 0球</span></div>
-                <div><span class="sm:hidden">客1</span><span class="hidden sm:inline">客 1球</span></div>
-                <div><span class="sm:hidden">客2</span><span class="hidden sm:inline">客 2球</span></div>
-                <div><span class="sm:hidden">客3</span><span class="hidden sm:inline">客 3球</span></div>
-                <div><span class="sm:hidden">客4</span><span class="hidden sm:inline">客 4球</span></div>
-                <div><span class="sm:hidden">客5</span><span class="hidden sm:inline">客 5球</span></div>
+                <div>客0</div>
+                <div>客1</div>
+                <div>客2</div>
+                <div>客3</div>
+                <div>客4</div>
+                <div>客5</div>
+                <div>客6</div>
+                <div>客7</div>
               </div>
               ${matrixRowsHTML}
             </div>
-            <div id="matrixCellReadout" class="text-[11px] text-slate-400 bg-slate-950/60 border border-slate-800/80 rounded-lg px-2.5 py-1.5 text-center">
-              点击任意比分格子可查看完整精度百分比
+          </div>
+
+          <!-- 8+ 尾部概率独立卡片 -->
+          <button type="button"
+                  onclick="inspectMatrixCell('${safeHome}', '${safeAway}', '8+', '${tailFullDisp}')"
+                  class="w-full p-3 rounded-xl bg-gradient-to-r from-amber-950/35 via-slate-950/80 to-rose-950/30 hover:border-amber-400/60 border border-amber-500/35 flex items-center justify-between gap-3 text-left transition touch-manipulation">
+            <div>
+              <div class="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                <span>8+ 尾部概率（超常规大比分尾项）</span>
+                <span class="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/20 border border-amber-500/40">尾项</span>
+              </div>
+              <div class="text-[11px] text-slate-400 mt-0.5">用于捕捉极端对攻或单边狂胜的高进球尾端分布</div>
             </div>
+            <div class="text-right shrink-0">
+              <div class="text-base sm:text-lg font-extrabold text-amber-300">${tailFullDisp}</div>
+              <div class="text-[10px] text-slate-400 sm:hidden">${tailCompactDisp}</div>
+            </div>
+          </button>
+
+          <div id="matrixCellReadout" class="text-[11px] text-slate-400 bg-slate-950/60 border border-slate-800/80 rounded-lg px-2.5 py-1.5 text-center">
+            点击任意比分格子或 8+ 尾项可查看完整精度概率
           </div>
         </div>
       `;
@@ -1134,7 +1290,7 @@
         : "整场比赛局势演变相对平稳，没有出现单次剧烈反转。";
 
       const exactScoreText = ev.exactProb0 !== null
-        ? `${ev.exactKey}（赛前第 ${ev.exactRank0} 热门比分，赛前判断 ${fmtFinePct(ev.exactProb0, false)}）`
+        ? `${ev.exactKey}（赛前第 ${ev.exactRank0} 热门项，赛前判断 ${fmtFinePct(ev.exactProb0, false)}）`
         : `${ev.exactKey}`;
 
       return `
@@ -1270,11 +1426,15 @@
           : "VS";
 
         const inPlayStatsHTML = isActiveMatch ? buildLiveStatsAndSubPanelHTML(m, latestMeta) : "";
+        const dynamicsCardHTML = buildMatchDynamicsCardHTML(latest);
         const lineupCardHTML = buildLineupPreviewCardHTML(m, latestMeta);
 
         let topMetricsHTML = "";
         if (isFin) {
-          topMetricsHTML = buildFinishedTopAndComparisonHTML(m, snaps, ev);
+          topMetricsHTML = `
+            ${buildFinishedTopAndComparisonHTML(m, snaps, ev)}
+            ${dynamicsCardHTML}
+          `;
         } else {
           const pH = Number(latest.prob_home || 0);
           const pD = Number(latest.prob_draw || 0);
@@ -1294,6 +1454,7 @@
                 <div class="text-sm sm:text-base font-bold text-amber-300 mt-0.5">${fmtPct(pA)}</div>
               </div>
             </div>
+            ${dynamicsCardHTML}
             ${inPlayStatsHTML}
           `;
         }
@@ -1344,6 +1505,7 @@
                 : (isTurn ? `<span class="px-2 py-0.5 rounded text-[10px] font-medium bg-sky-500/15 text-sky-300 border border-sky-500/30">关键转折</span>` : "");
 
               const meta = getMeta(s);
+              const dyn = extractMatchDynamics(s);
               const manualBadge = meta.is_manual_force
                 ? `<span class="px-1.5 py-0.5 rounded text-[10px] bg-purple-500/20 text-purple-300 border border-purple-500/40">手动测试·不占冷却</span>`
                 : "";
@@ -1352,6 +1514,13 @@
                 : (Number(s.minute || 0) > 0 ? `${s.minute}'` : "赛前");
               const eventBadgesHTML = buildEventBadgesHTML(meta);
               const edHdr = getNodeEditorialHeader(meta);
+
+              const dynMiniBar = (dyn.openness !== null || dyn.uncertainty !== null)
+                ? `<div class="flex flex-wrap items-center gap-3 text-[11px] text-slate-400 pt-0.5">
+                     ${dyn.openness !== null ? `<span>开放度：<strong class="text-amber-300">${(dyn.openness * 100).toFixed(0)}%</strong></span>` : ""}
+                     ${dyn.uncertainty !== null ? `<span>不确定性：<strong class="text-rose-300">${(dyn.uncertainty * 100).toFixed(0)}%</strong></span>` : ""}
+                   </div>`
+                : "";
 
               return `
                 <div class="p-3 sm:p-3.5 rounded-xl border space-y-2 ${cardBorder}">
@@ -1368,6 +1537,7 @@
                       客 ${fmtPct(s.prob_away)} (${fmtDelta(dA)})
                     </div>
                   </div>
+                  ${dynMiniBar}
                   ${eventBadgesHTML}
                   ${meta.ai_analysis ? `
                     <div class="text-xs sm:text-[13px] text-slate-100 ${edHdr.boxCls} border rounded-xl p-3 leading-relaxed space-y-1.5">
@@ -1656,6 +1826,7 @@
                   const snap = snaps[idx];
                   if (!snap) return [];
                   const meta = getMeta(snap);
+                  const dyn = extractMatchDynamics(snap);
                   const wrapLen = window.innerWidth < 640 ? 20 : 28;
                   const wrapText = (prefix, txt) => {
                     const chunks = String(txt).match(new RegExp(`.{1,${wrapLen}}`, "g")) || [txt];
@@ -1663,6 +1834,11 @@
                   };
 
                   const lines = ["──────────────────"];
+                  if (dyn.openness !== null || dyn.uncertainty !== null) {
+                    const oStr = dyn.openness !== null ? `开放 ${(dyn.openness * 100).toFixed(0)}%` : "";
+                    const uStr = dyn.uncertainty !== null ? `不确定 ${(dyn.uncertainty * 100).toFixed(0)}%` : "";
+                    lines.push(`📊 ${[oStr, uStr].filter(Boolean).join(" · ")}`);
+                  }
                   if (Array.isArray(meta.new_events) && meta.new_events.length > 0) {
                     meta.new_events.forEach(evItem => {
                       lines.push(...wrapText("", evItem.text_cn));
@@ -1701,8 +1877,10 @@
       const isFin = m?.status === "FINISHED";
       const targetSnap = isFin ? (snaps[0] || {}) : (snaps[snaps.length - 1] || {});
       const meta = getMeta(targetSnap);
+      const dyn = extractMatchDynamics(targetSnap);
+      const { tail8Plus } = buildFull8x8AndTail(m, targetSnap);
       const modalScoreEntries = getScoreEntries(m, targetSnap).slice(0, 16);
-      const exactFinal = isFin ? `${m.home_score ?? 0}-${m.away_score ?? 0}` : "";
+      const exactFinal = isFin ? ((Number(m.home_score ?? 0) > 7 || Number(m.away_score ?? 0) > 7) ? "8+" : `${m.home_score ?? 0}-${m.away_score ?? 0}`) : "";
 
       const pair = (h, a, sfx = "") =>
         (h !== undefined && h !== null && a !== undefined && a !== null) ? `${h}${sfx} - ${a}${sfx}` : "--";
@@ -1710,11 +1888,16 @@
       document.getElementById("calcModalBody").innerHTML = `
         <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5">
           <div class="text-white font-semibold">${m?.home_team || ""} vs ${m?.away_team || ""}</div>
+          <div class="flex flex-wrap gap-3 text-slate-300">
+            <span>比赛开放度：<strong class="text-amber-300">${dyn.openness !== null ? (dyn.openness * 100).toFixed(1) + "%" : "--"}</strong></span>
+            <span>不确定性评分：<strong class="text-rose-300">${dyn.uncertainty !== null ? (dyn.uncertainty * 100).toFixed(1) + "%" : "--"}</strong></span>
+            <span>8+ 尾部概率：<strong class="text-sky-300">${fmtFinePct(tail8Plus, false)}</strong></span>
+          </div>
           <div>场面数据：控球 ${pair(meta.poss_h, meta.poss_a, "%")} · 射门 ${pair(meta.shots_h, meta.shots_a)} · 射正 ${pair(meta.sot_h, meta.sot_a)} · 角球 ${pair(meta.corners_h, meta.corners_a)} · 扑救 ${pair(meta.saves_h, meta.saves_a)} · 黄牌 ${pair(meta.yellow_h, meta.yellow_a)} · 红牌 ${pair(meta.red_h, meta.red_a)}</div>
           ${meta.ai_sub_comment ? `<div class="text-indigo-300 pt-1 border-t border-slate-800/80">🔄 换人点评：${meta.ai_sub_comment}</div>` : ""}
         </div>
         <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
-          <div class="text-white font-semibold">${isFin ? "赛前热门比分判断（高亮为实际终场比分）" : "当前热门比分判断（前 16）"}</div>
+          <div class="text-white font-semibold">${isFin ? "赛前热门比分与 8+ 尾项对照（高亮为实际赛果）" : "当前 8×8 波胆与 8+ 热门项（前 16）"}</div>
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
             ${modalScoreEntries.map(([sc, prob]) => {
               const hitExact = isFin && sc === exactFinal;
