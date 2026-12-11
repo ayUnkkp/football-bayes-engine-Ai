@@ -3850,13 +3850,15 @@ async def execute_single_match_update(
             score_changed = curr_score_pair != prev_score_pair
             status_changed = prev_match.get("status") != norm_status
 
-            last_min = int(last_auto_snap.get("minute") or 0) if last_auto_snap else -1
-            # 按距上一次自动快照的比赛分钟计算周期更新，容忍数据源整分钟显示造成的边界误差。
-            # 例如上次快照在 15'，数据源当前报 29'（实际已接近 30'）也允许触发。
+            last_min = int(last_auto_snap.get("minute") or 0) if last_auto_snap else 0
+            # 固定按比赛时间的 15 分钟节点触发：15'、30'、45'(中场单独处理)、60'、75'、90'。
+            # 不按“距离上次快照满15分钟”计算，避免快照生成延迟导致节点整体漂移。
+            current_period_bucket = max(0, minute_val // 15)
+            last_period_bucket = max(0, last_min // 15)
             periodic_live_tick = (
-                last_min >= 0
+                norm_status == "IN_PLAY"
                 and minute_val >= 15
-                and (minute_val - last_min) >= 14
+                and current_period_bucket > last_period_bucket
             )
             late_game_tick = (minute_val >= 75 and minute_val != last_min)
 
