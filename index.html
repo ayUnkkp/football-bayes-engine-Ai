@@ -480,18 +480,24 @@
       const date = new Date(isoStr);
       if (Number.isNaN(date.getTime())) return isoStr;
 
-      const diffMs = Math.max(0, Date.now() - date.getTime());
-      const hour = 60 * 60 * 1000;
+      const diffMs = Date.now() - date.getTime();
+      const minute = 60 * 1000;
+      const hour = 60 * minute;
       const day = 24 * hour;
 
-      if (diffMs < hour) return "刚刚";
+      // “刚刚”只用于最近一分钟；历史快照必须显示真实的相对时间。
+      // 若时间戳略微超前（时钟偏差），按刚刚处理，不显示负数。
+      if (diffMs < minute) return "刚刚";
+      if (diffMs < hour) return `${Math.floor(diffMs / minute)}分钟前`;
       if (diffMs < day) return `${Math.floor(diffMs / hour)}小时前`;
-      if (diffMs <= 7 * day) return `${Math.floor(diffMs / day)}天前`;
+      if (diffMs < 7 * day) return `${Math.floor(diffMs / day)}天前`;
 
       const yyyy = date.getFullYear();
       const mm = String(date.getMonth() + 1).padStart(2, "0");
       const dd = String(date.getDate()).padStart(2, "0");
-      return `${yyyy}-${mm}-${dd}`;
+      const hh = String(date.getHours()).padStart(2, "0");
+      const min = String(date.getMinutes()).padStart(2, "0");
+      return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
     }
 
     function fmtTimeShort(isoStr) {
@@ -1615,34 +1621,19 @@
       return { title: "🎙️ 实时战况与胜算升降解读", boxCls: "bg-sky-950/30 border-sky-500/30", titleCls: "text-sky-300" };
     }
 
-    const matchClockStates = {};
-
     function getClockTargetSeconds(match, now = Date.now()) {
       const observedAt = new Date(match.clock_observed_at || 0).getTime();
       const officialSeconds = Number(match.clock_seconds);
       if (!Number.isFinite(officialSeconds) || !Number.isFinite(observedAt) || observedAt <= 0) return null;
-      // Display the provider clock as observed; do not add a synthetic one-minute lead.
+      // Advance from the latest provider observation only. A new provider anchor
+      // is authoritative and may legitimately be lower after halftime/period reset.
       return Math.max(0, officialSeconds + Math.max(0, (now - observedAt) / 1000));
     }
 
     function getLiveClockSeconds(match, now = Date.now()) {
-      const key = match.match_id;
       const target = getClockTargetSeconds(match, now);
-      let state = matchClockStates[key];
-      if (!state) {
-        const fallbackMinute = Number(match.clock_minute || 0);
-        const initial = target ?? fallbackMinute * 60;
-        state = matchClockStates[key] = { seconds: initial, lastAt: now, target: initial };
-      }
-      const elapsed = Math.max(0, (now - state.lastAt) / 1000);
-      state.lastAt = now;
-      if (target !== null) state.target = Math.max(state.target, target);
-
-      const error = state.target - state.seconds;
-      // 正常速度为 1 秒/秒；校准时最多 ±8%，确保显示连续且不倒退。
-      const correctionRate = Math.max(-0.08, Math.min(0.08, error * 0.025));
-      state.seconds = Math.max(state.seconds, state.seconds + elapsed * (1 + correctionRate));
-      return Math.floor(state.seconds);
+      if (target !== null) return Math.floor(target);
+      return Math.max(0, Number(match.clock_minute || 0) * 60);
     }
 
     function getPreMatchDateLabel(match, now = Date.now()) {
@@ -2237,32 +2228,54 @@
           ctx.textBaseline = "middle";
           ctx.font = '12px "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
 
-          markerGroups.forEach((markers, idx) => {
-            const point = pointElements[idx];
-            if (!point) return;
-            const x = point.x;
-            const visibleMarkers = markers.slice(0, 3);
-            const rowGap = 18;
-            const firstY = chartArea.bottom + 18;
+          // 快照可能非常密集：按屏幕像素把相邻事件合并，避免图标互相覆盖。
+          const plotted = [...markerGroups.entries()]
+            .map(([idx, markers]) => ({ x: pointElements[idx]?.x, markers }))
+            .filter(item => Number.isFinite(item.x))
+            .sort((a, b) => a.x - b.x);
+          const clusters = [];
+          plotted.forEach(item => {
+            const last = clusters[clusters.length - 1];
+            if (last && item.x - last.lastX < 22) {
+              last.lastX = item.x;
+              last.markers.push(...item.markers);
+              last.x = (last.x + item.x) / 2;
+            } else {
+              clusters.push({ x: item.x, lastX: item.x, markers: [...item.markers] });
+            }
+          });
 
-            visibleMarkers.forEach((marker, markerIdx) => {
-              const markerY = firstY + markerIdx * rowGap;
+          clusters.forEach(cluster => {
+            const unique = [];
+            const seen = new Set();
+            cluster.markers.forEach(marker => {
+              const key = `${marker.icon}|${marker.color}`;
+              if (!seen.has(key)) {
+                seen.add(key);
+                unique.push(marker);
+              }
+            });
+            const shown = unique.slice(0, 2);
+            const firstY = chartArea.bottom + 18;
+            shown.forEach((marker, markerIdx) => {
+              const markerY = firstY + markerIdx * 16;
               ctx.beginPath();
               ctx.fillStyle = isLight ? "rgba(255,255,255,0.96)" : "rgba(15,23,42,0.96)";
               ctx.strokeStyle = marker.color;
-              ctx.lineWidth = 1.2;
-              ctx.arc(x, markerY, 8.5, 0, Math.PI * 2);
+              ctx.lineWidth = 1.1;
+              ctx.arc(cluster.x, markerY, 6.5, 0, Math.PI * 2);
               ctx.fill();
               ctx.stroke();
-              ctx.fillText(marker.icon, x, markerY + 0.3);
+              ctx.font = '10px "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
+              ctx.fillText(marker.icon, cluster.x, markerY + 0.3);
             });
 
-            if (markers.length > visibleMarkers.length) {
-              const moreY = firstY + visibleMarkers.length * rowGap;
+            const hiddenCount = Math.max(0, unique.length - shown.length) +
+              Math.max(0, cluster.markers.length - unique.length);
+            if (hiddenCount > 0) {
               ctx.font = '9px sans-serif';
               ctx.fillStyle = tickColor;
-              ctx.fillText(`+${markers.length - visibleMarkers.length}`, x, moreY);
-              ctx.font = '12px "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
+              ctx.fillText(`+${hiddenCount}`, cluster.x, firstY + shown.length * 15);
             }
           });
 
@@ -2324,8 +2337,9 @@
               backgroundColor: gradHome,
               fill: true,
               borderWidth: 2.2,
-              tension: 0.48,
-              cubicInterpolationMode: "monotone",
+              // 不对概率点做曲线平滑，避免视觉上制造额外弯曲。
+              tension: 0,
+              cubicInterpolationMode: "default",
               pointRadius: isMobile ? 0 : pointRadii,
               pointHoverRadius: isMobile ? 0 : 6,
             },
@@ -2336,8 +2350,9 @@
               backgroundColor: "rgba(148, 163, 184, 0.06)",
               fill: false,
               borderWidth: 1.9,
-              tension: 0.48,
-              cubicInterpolationMode: "monotone",
+              // 不对概率点做曲线平滑，避免视觉上制造额外弯曲。
+              tension: 0,
+              cubicInterpolationMode: "default",
               pointRadius: isMobile ? 0 : pointRadii,
               pointHoverRadius: isMobile ? 0 : 5.5,
             },
@@ -2348,8 +2363,9 @@
               backgroundColor: gradAway,
               fill: true,
               borderWidth: 2.2,
-              tension: 0.48,
-              cubicInterpolationMode: "monotone",
+              // 不对概率点做曲线平滑，避免视觉上制造额外弯曲。
+              tension: 0,
+              cubicInterpolationMode: "default",
               pointRadius: isMobile ? 0 : pointRadii,
               pointHoverRadius: isMobile ? 0 : 6,
             },

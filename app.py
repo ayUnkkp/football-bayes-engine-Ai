@@ -166,6 +166,8 @@ class MatchStateVector:
     c_counter: float = 0.0
     q_quality: float = 0.0
     spd: float = 0.0
+    attack_pressure: float = 0.0  # 当前进攻压力代理 [0, 1]，由机会/射正/射门综合得到
+    attack_pressure_observed: bool = False  # False 表示不能把缺失统计解释为低压力
 
 
 def get_comp_profile(league_slug: str = "", league_cn: str = "") -> Dict[str, Any]:
@@ -993,6 +995,16 @@ def parse_clock_info(status_obj: Dict[str, Any], norm_status: str) -> Tuple[int,
 
     period = int(status_obj.get("period") or 1)
     disp = str(status_obj.get("displayClock") or "").strip()
+
+    # ESPN may expose a period-relative mm:ss clock (e.g. 15:00 in period 2).
+    # Normalize it to match elapsed match time before the generic minute parser.
+    mmss = re.match(r"^(\d{1,3}):(\d{2})$", disp)
+    if mmss:
+        display_min = int(mmss.group(1))
+        if period == 2 and display_min < 45:
+            display_min += 45
+        return display_min, f"{display_min}'"
+
     m = re.match(r"^(\d+)(?:\+(\d+))?", disp)
     if m:
         base_min = int(m.group(1))
@@ -1843,16 +1855,30 @@ def classify_match_state(
     else:
         fatigue = "FRESH"
 
+    # c_counter combines this side's proxy-xG, shots on target and shot accuracy.
+    # It is used as a bounded pressure proxy, not as official xG or a recent-window trend.
+    attack_pressure = clamp(float(control_report.counter_threat_c), 0.0, 1.0)
+    if is_home_perspective:
+        attack_pressure_observed = any(stats.get(k) is not None for k in ("shots_h", "sot_h"))
+    else:
+        attack_pressure_observed = any(stats.get(k) is not None for k in ("shots_a", "sot_a"))
+
     tags: List[str] = []
     if dominance == "DOMINANT_SELF" and shots_self >= shots_opp + 4:
         tags.append("强队压制")
     if diff >= 1 and control_report.spd > 0.55:
         tags.append("偷袭领先")
-    if diff <= -1 and dominance == "DOMINANT_SELF":
+    if diff <= -1 and attack_pressure >= 0.42:
         tags.append("落后强攻")
+    if attack_pressure_observed and attack_pressure >= 0.58:
+        tags.append("持续进攻压力")
     if lineup_strength == "RECOVERING":
         tags.append("阵容恢复")
-    if diff >= 2 and dominance == "DOMINANT_SELF" and minute >= 55:
+    if (
+        diff >= 2 and minute >= 55
+        and attack_pressure_observed
+        and attack_pressure < 0.38 and tempo != "HIGH"
+    ):
         tags.append("领先控场降速")
     if diff >= 1 and defensive_block == "LOW_BLOCK":
         tags.append("低位防守承压")
@@ -1882,6 +1908,8 @@ def classify_match_state(
         c_counter=control_report.counter_threat_c,
         q_quality=control_report.opp_chance_quality_q,
         spd=control_report.spd,
+        attack_pressure=attack_pressure,
+        attack_pressure_observed=attack_pressure_observed,
     )
 
 
@@ -1936,9 +1964,19 @@ def _state_for_score_difference(
 
     score_tags = {"领先控场降速", "末段全线压上", "偷袭领先", "落后强攻", "低位防守承压"}
     tags = [tag for tag in base_state.tags if tag not in score_tags]
-    if score_diff_self >= 2 and base_state.dominance == "DOMINANT_SELF" and minute >= 55.0:
+    pressure = clamp(float(base_state.attack_pressure), 0.0, 1.0)
+
+    # Hypothetical score transitions must re-evaluate tactical tags. Do not
+    # carry a stale "slow down" label from the observed score into future states.
+    if (
+        score_diff_self >= 2
+        and minute >= 55.0
+        and base_state.attack_pressure_observed
+        and pressure < 0.38
+        and base_state.tempo != "HIGH"
+    ):
         tags.append("领先控场降速")
-    if score_diff_self <= -1 and minute >= 75.0:
+    if score_diff_self <= -1 and minute >= 70.0 and pressure >= 0.42:
         tags.append("末段全线压上")
     if score_diff_self >= 1 and base_state.defensive_block == "LOW_BLOCK":
         tags.append("低位防守承压")
@@ -2095,20 +2133,28 @@ def _hazard_rate_at_minute(
     p_feat = clamp(0.65 * attack_log_ratio + fragile_opp_bonus, -0.25, 0.32)
 
     s_feat = 0.0
+    pressure_self = clamp(float(state_self.attack_pressure), 0.0, 1.0)
     if state_self.score_state == "TRAILING_1":
-        s_feat += 0.12
+        s_feat += 0.10 + 0.04 * pressure_self
     elif state_self.score_state == "TRAILING_2PLUS":
-        s_feat += 0.08
+        # A multi-goal deficit does not erase attacking intent. Strong observed
+        # pressure raises the remaining scoring hazard, but cannot override the
+        # large score deficit in the final outcome distribution.
+        pressure_boost = 0.14 * clamp((pressure_self - 0.30) / 0.70, 0.0, 1.0)
+        s_feat += 0.06 + pressure_boost
     elif state_self.score_state == "LEADING_2PLUS" and "领先控场降速" in state_self.tags:
-        s_feat -= 0.18
+        s_feat -= 0.12
     elif state_self.score_state == "LEADING_1" and state_self.d_pressure > 0.30:
-        s_feat -= 0.08
+        s_feat -= 0.06
 
     t_feat = 0.0
     if state_opp.defensive_block == "LOW_BLOCK":
-        t_feat -= 0.09
-    if "末段全线压上" in state_opp.tags and u_min >= 75.0:
-        t_feat += 0.14
+        # A compact block is not automatically suppressing when the attacker
+        # is repeatedly reaching shots on target / quality chances.
+        low_block_penalty = 0.09 * (1.0 - 0.80 * pressure_self)
+        t_feat -= low_block_penalty
+    if "末段全线压上" in state_opp.tags and u_min >= 70.0:
+        t_feat += 0.10
 
     late_u = clamp((u_min - 60.0) / 30.0, 0.0, 1.0)
     fatigue_u = 0.0
