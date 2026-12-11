@@ -237,6 +237,7 @@ def compute_dispersion_r(
     base_disp: float = 0.14,
     openness_score: float = 0.50,
     uncertainty_score: float = 0.35,
+    calibrated_phi: Optional[float] = None,
 ) -> float:
     self_xg = max(0.15, float(lam_self_rem))
     opp_xg = max(0.15, float(lam_opp_rem))
@@ -248,7 +249,15 @@ def compute_dispersion_r(
     unc_pull = (unc_c - 0.35) * 0.22
     comp_pull = clamp((float(base_disp) - 0.12) * 0.90, -0.04, 0.18)
 
-    overdispersion_phi = clamp(0.06 + comp_pull + pace_pull + open_pull + unc_pull, 0.03, 0.95)
+    heuristic_phi = clamp(0.06 + comp_pull + pace_pull + open_pull + unc_pull, 0.03, 0.95)
+    # When enough archived pre-match forecasts exist, blend empirical residual
+    # dispersion with the transparent heuristic. Sparse samples remain conservative.
+    if calibrated_phi is not None:
+        empirical_phi = clamp(float(calibrated_phi), 0.03, 0.95)
+        sample_weight = clamp((float(base_disp) * 0 + 1), 0.0, 1.0)
+        overdispersion_phi = 0.35 * heuristic_phi + 0.65 * empirical_phi
+    else:
+        overdispersion_phi = heuristic_phi
     return round(clamp(1.0 / overdispersion_phi, 1.05, 25.0), 4)
 
 
@@ -436,9 +445,11 @@ def _build_normalized_joint_mass(
     openness_score: float = 0.50,
     uncertainty_score: float = 0.35,
     is_live: bool = False,
+    calibrated_phi_h: Optional[float] = None,
+    calibrated_phi_a: Optional[float] = None,
 ) -> Tuple[float, float, float, float, List[Tuple[int, int, int, int, float]]]:
-    r_h = compute_dispersion_r(lam_h_rem, lam_a_rem, base_disp, openness_score, uncertainty_score)
-    r_a = compute_dispersion_r(lam_a_rem, lam_h_rem, base_disp, openness_score, uncertainty_score)
+    r_h = compute_dispersion_r(lam_h_rem, lam_a_rem, base_disp, openness_score, uncertainty_score, calibrated_phi_h)
+    r_a = compute_dispersion_r(lam_a_rem, lam_h_rem, base_disp, openness_score, uncertainty_score, calibrated_phi_a)
     gamma = _compute_env_coupling_gamma(
         lam_h_rem=lam_h_rem,
         lam_a_rem=lam_a_rem,
@@ -448,12 +459,10 @@ def _build_normalized_joint_mass(
         openness_score=openness_score,
         is_live=is_live,
     )
-    env_states = _build_match_env_states(
-        lam_h=lam_h_rem,
-        lam_a=lam_a_rem,
-        gamma=gamma,
-        openness_score=openness_score,
-    )
+    # Scoreline baseline: independent team rates first. The five-state mixture
+    # remains available for controlled experiments, but is not applied by default
+    # until out-of-sample validation demonstrates a gain.
+    env_states = [(1.0, 1.0, 1.0, "BASELINE")]
 
     entries: List[Tuple[int, int, int, int, float]] = []
     raw_sum = 0.0
@@ -469,7 +478,10 @@ def _build_normalized_joint_mass(
             ph = ph_list[dh]
             for da in range(max_add + 1):
                 pa = pa_list[da]
-                tau = dc_tau(dh, da, lh_g, la_g) if (use_dc and cur_h == 0 and cur_a == 0) else 1.0
+                # Fixed Dixon-Coles rho=-0.10 systematically boosts 0-0 and 1-1.
+                # Keep the low-score correction disabled until rho is estimated
+                # from archived, timestamp-safe forecasts and validated out of sample.
+                tau = 1.0
                 mass = max(0.0, w_env * ph * pa * tau)
                 if mass > 0.0:
                     fh = max(0, int(cur_h) + dh)
@@ -494,6 +506,8 @@ def compute_outcome_and_matrix(
     openness_score: float = 0.50,
     uncertainty_score: float = 0.35,
     is_live: bool = False,
+    calibrated_phi_h: Optional[float] = None,
+    calibrated_phi_a: Optional[float] = None,
 ) -> Tuple[float, float, float, Dict[str, float], Dict[str, float]]:
     r_h, r_a, gamma, _, norm_entries = _build_normalized_joint_mass(
         lam_h_rem=lam_h_rem,
@@ -506,6 +520,8 @@ def compute_outcome_and_matrix(
         openness_score=openness_score,
         uncertainty_score=uncertainty_score,
         is_live=is_live,
+        calibrated_phi_h=calibrated_phi_h,
+        calibrated_phi_a=calibrated_phi_a,
     )
 
     p_home = 0.0
@@ -3237,7 +3253,7 @@ def estimate_base_lambdas(
 async def fetch_existing_data(
     client: httpx.AsyncClient,
 ) -> Tuple[Dict[str, dict], Dict[str, List[dict]], Dict[str, dict]]:
-    m_res, s_res, r_res, f_res = await asyncio.gather(
+    m_res, s_res, r_res, f_res, c_res = await asyncio.gather(
         client.get(
             f"{SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=300",
             headers=supa_headers(),
@@ -3252,6 +3268,10 @@ async def fetch_existing_data(
         ),
         client.get(
             f"{SUPABASE_URL}/rest/v1/team_feature_profiles?select=*&limit=1000",
+            headers=supa_headers(),
+        ),
+        client.get(
+            f"{SUPABASE_URL}/rest/v1/scoreline_calibration_profiles?select=*&limit=100",
             headers=supa_headers(),
         ),
     )
@@ -3289,6 +3309,16 @@ async def fetch_existing_data(
                     "avg_corners": row.get("avg_corners"),
                 }
     ratings_map["_feature_profiles"] = feature_profiles
+    calibration_profiles: Dict[str, Dict[str, Any]] = {}
+    if c_res.status_code == 200:
+        for row in c_res.json():
+            league_key = str(row.get("league_key") or "__GLOBAL__")
+            calibration_profiles[league_key] = {
+                "sample_count": int(row.get("sample_count") or 0),
+                "phi_home": row.get("phi_home"),
+                "phi_away": row.get("phi_away"),
+            }
+    ratings_map["_scoreline_calibration"] = calibration_profiles
 
     return matches_map, snaps_map, ratings_map
 
@@ -3727,11 +3757,16 @@ async def execute_single_match_update(
         if norm_status == "SCHEDULED":
             adj_h = round(adj_h * math.exp(_lineup_log_rate_adjustment(lineup_h, lineup_a)), 3)
             adj_a = round(adj_a * math.exp(_lineup_log_rate_adjustment(lineup_a, lineup_h)), 3)
+            calibration = (ratings_map or {}).get("_scoreline_calibration", {})
+            league_cal = calibration.get(league_slug) or calibration.get("__GLOBAL__") or {}
+            phi_h = league_cal.get("phi_home") if int(league_cal.get("sample_count") or 0) >= 20 else None
+            phi_a = league_cal.get("phi_away") if int(league_cal.get("sample_count") or 0) >= 20 else None
             ph, pd, pa, mat, tail = compute_outcome_and_matrix(
                 adj_h, adj_a, 0, 0,
-                use_dc=True, base_disp=base_disp,
+                use_dc=False, base_disp=base_disp,
                 openness_score=openness_score, uncertainty_score=uncertainty_score,
                 is_live=False,
+                calibrated_phi_h=phi_h, calibrated_phi_a=phi_a,
             )
             return adj_h, adj_a, adj_h, adj_a, ph, pd, pa, mat, tail
         elif norm_status == "FINISHED":
