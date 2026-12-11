@@ -1203,6 +1203,8 @@ def compute_incremental_proxy_xg(
         "d_finishing_sot_a": round(max(0.0, d_sot_a - pen_goals_a), 3),
         "d_non_pen_goals_h": non_pen_goals_h,
         "d_non_pen_goals_a": non_pen_goals_a,
+        "d_penalty_goals_h": pen_goals_h,
+        "d_penalty_goals_a": pen_goals_a,
         "creation_reliability_h": _creation_reliability("h"),
         "creation_reliability_a": _creation_reliability("a"),
     }
@@ -1952,6 +1954,8 @@ def update_bayesian_creation_state(
     d_finishing_sot_a: float = 0.0,
     d_non_pen_goals_h: int = 0,
     d_non_pen_goals_a: int = 0,
+    d_penalty_goals_h: int = 0,
+    d_penalty_goals_a: int = 0,
     creation_reliability_h: float = 0.65,
     creation_reliability_a: float = 0.65,
 ) -> Dict[str, Any]:
@@ -1969,9 +1973,9 @@ def update_bayesian_creation_state(
     legacy_minute = float(prev_meta.get("bayes_creation_minute", 0.0) or 0.0)
 
     result: Dict[str, Any] = {}
-    for side, delta_xg, delta_sot, delta_goals, reliability in (
-        ("h", d_proxy_xg_h, d_finishing_sot_h, d_non_pen_goals_h, creation_reliability_h),
-        ("a", d_proxy_xg_a, d_finishing_sot_a, d_non_pen_goals_a, creation_reliability_a),
+    for side, delta_xg, delta_sot, delta_goals, delta_penalty_goals, reliability in (
+        ("h", d_proxy_xg_h, d_finishing_sot_h, d_non_pen_goals_h, d_penalty_goals_h, creation_reliability_h),
+        ("a", d_proxy_xg_a, d_finishing_sot_a, d_non_pen_goals_a, d_penalty_goals_a, creation_reliability_a),
     ):
         old_creation = prev_meta.get(f"bayes_creation_state_{side}") or {}
         alpha = max(0.01, float(old_creation.get("alpha", prior_alpha)))
@@ -1999,6 +2003,7 @@ def update_bayesian_creation_state(
         if "total_non_penalty_goals" in old_finishing:
             total_goals = max(0.0, float(old_finishing.get("total_non_penalty_goals", 0.0))) + goals
             total_sot = max(0.0, float(old_finishing.get("total_sot_attempts", 0.0))) + sot
+            total_penalty_goals = max(0.0, float(old_finishing.get("total_penalty_goals", 0.0))) + max(0.0, float(delta_penalty_goals or 0.0))
         else:
             legacy_alpha = float(old_finishing.get("alpha", finishing_prior_alpha))
             legacy_beta = float(old_finishing.get("beta", finishing_prior_beta))
@@ -2006,11 +2011,13 @@ def update_bayesian_creation_state(
             legacy_failures = max(0.0, (legacy_beta - finishing_prior_beta) / finishing_reliability)
             total_goals = legacy_successes + goals
             total_sot = legacy_successes + legacy_failures + sot
+            total_penalty_goals = max(0.0, float(delta_penalty_goals or 0.0))
 
         # Goal events and box-score counters can arrive in different refreshes.
         # Derive successes/failures from cumulative totals so a delayed goal
         # reclassifies a previously observed SOT instead of being counted twice.
-        effective_sot = max(total_sot, total_goals)
+        eligible_sot = max(0.0, total_sot - total_penalty_goals)
+        effective_sot = max(eligible_sot, total_goals)
         non_goal_sot = max(0.0, effective_sot - total_goals)
         finish_alpha = finishing_prior_alpha + finishing_reliability * total_goals
         finish_beta = finishing_prior_beta + finishing_reliability * non_goal_sot
@@ -2043,6 +2050,7 @@ def update_bayesian_creation_state(
             "evidence_reliability": finishing_reliability,
             "total_non_penalty_goals": round(total_goals, 3),
             "total_sot_attempts": round(total_sot, 3),
+            "total_penalty_goals": round(total_penalty_goals, 3),
             "effective_sot_attempts": round(effective_sot, 3),
         }
         result[f"bayes_finishing_multiplier_{side}"] = round(finishing_multiplier, 4)
@@ -4000,6 +4008,8 @@ async def execute_single_match_update(
         d_finishing_sot_a=pxg_payload["d_finishing_sot_a"],
         d_non_pen_goals_h=pxg_payload["d_non_pen_goals_h"],
         d_non_pen_goals_a=pxg_payload["d_non_pen_goals_a"],
+        d_penalty_goals_h=pxg_payload["d_penalty_goals_h"],
+        d_penalty_goals_a=pxg_payload["d_penalty_goals_a"],
         creation_reliability_h=pxg_payload["creation_reliability_h"],
         creation_reliability_a=pxg_payload["creation_reliability_a"],
     )
