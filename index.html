@@ -671,18 +671,23 @@
       const actualOutcome = hs > as ? "HOME" : (hs === as ? "DRAW" : "AWAY");
       const actualLabel = hs > as ? `${m.home_team} 胜` : (hs === as ? "平局" : `${m.away_team} 胜`);
 
-      // 统计口径：只要快照明确对应首发公布/确认后的预测，就与最终赛果比较。
-      // 不额外要求 isPrematchSnapshot，避免阶段标签、比赛时钟等字段不一致造成漏算。
-      // 只认首发确认标记/LINEUP 阶段/首发阶段标签，不把普通赛前或滚球快照混入。
-      const lineupSnaps = snaps.filter(s => {
-        const meta = getMeta(s);
-        const stage = String(s?.stage_label || "");
-        const lineupFlag = meta.lineup_confirmed === true ||
-          String(meta.lineup_confirmed || "").toLowerCase() === "true" ||
-          String(meta.narrative_mode || "").toUpperCase() === "LINEUP" ||
-          stage.includes("首发");
-        return lineupFlag;
-      });
+      // 命中率只接受“开球前真实生成”的首发预测。
+      // 不能只看 lineup_confirmed：赛后快照可能继承该标记，终场 100% 会造成虚假命中。
+      const kickoffMs = new Date(m?.match_date || "").getTime();
+      const lineupSnaps = Number.isFinite(kickoffMs)
+        ? snaps.filter(s => {
+            const meta = getMeta(s);
+            const stage = String(s?.stage_label || "");
+            const lineupFlag = meta.lineup_confirmed === true ||
+              String(meta.lineup_confirmed || "").toLowerCase() === "true" ||
+              String(meta.narrative_mode || "").toUpperCase() === "LINEUP" ||
+              stage.includes("首发");
+            const minute = Number(s?.minute ?? 0);
+            const createdMs = new Date(s?.created_at || "").getTime();
+            return lineupFlag && minute === 0 &&
+              Number.isFinite(createdMs) && createdMs < kickoffMs;
+          })
+        : [];
       const initialSnap = lineupSnaps.find(s => {
         const probs = [s?.prob_home, s?.prob_draw, s?.prob_away].map(Number);
         const sum = probs.reduce((total, p) => total + p, 0);
