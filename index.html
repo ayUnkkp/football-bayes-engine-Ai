@@ -431,6 +431,18 @@
       return `${sign}${val.toFixed(1)}%`;
     }
 
+    function fmtDateTimeFull(isoStr) {
+      if (!isoStr) return "--";
+      const d = new Date(isoStr);
+      if (Number.isNaN(d.getTime())) return isoStr;
+      const yyyy = d.getFullYear();
+      const mm = String(d.getMonth() + 1).padStart(2, "0");
+      const dd = String(d.getDate()).padStart(2, "0");
+      const hh = String(d.getHours()).padStart(2, "0");
+      const min = String(d.getMinutes()).padStart(2, "0");
+      return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
+    }
+
     function fmtTimeShort(isoStr) {
       if (!isoStr) return "--:--";
       const d = new Date(isoStr);
@@ -1527,7 +1539,7 @@
                       <span class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 font-medium">${s.stage_label || "战况节点"}</span>
                       ${manualBadge}
                       ${turnBadge}
-                      <span class="text-slate-400">${fmtTimeShort(s.created_at)} · ${clockTag}</span>
+                      <span class="text-slate-400">${fmtDateTimeFull(s.created_at)} · ${clockTag}</span>
                     </div>
                     <div class="text-slate-300 font-medium text-[11px] sm:text-xs">
                       主 ${fmtPct(s.prob_home)} (${fmtDelta(dH)}) ·
