@@ -2973,14 +2973,78 @@ def compute_updated_ratings_pair(
     return h_rec, a_rec
 
 
+async def persist_match_feature_archive(
+    client: httpx.AsyncClient,
+    match_row: Dict[str, Any],
+    snaps: List[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """Upsert one immutable full-time feature record per match."""
+    if not snaps:
+        return None
+    final_meta = get_snap_meta(snaps[-1])
+    if not final_meta:
+        return None
+    def number(key: str) -> Optional[float]:
+        raw = final_meta.get(key)
+        try:
+            return float(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            return None
+    shots_h, shots_a = number("shots_h"), number("shots_a")
+    sot_h, sot_a = number("sot_h"), number("sot_a")
+    feature_data = {
+        "shots_h": shots_h, "shots_a": shots_a,
+        "sot_h": sot_h, "sot_a": sot_a,
+        "shot_accuracy_h": round(sot_h / shots_h, 4) if sot_h is not None and shots_h and shots_h > 0 else None,
+        "shot_accuracy_a": round(sot_a / shots_a, 4) if sot_a is not None and shots_a and shots_a > 0 else None,
+        "possession_h": number("poss_h"), "possession_a": number("poss_a"),
+        "corners_h": number("corners_h"), "corners_a": number("corners_a"),
+        "goals_h": int(match_row.get("home_score") or 0),
+        "goals_a": int(match_row.get("away_score") or 0),
+        "proxy_xg_h": number("proxy_xg_h"), "proxy_xg_a": number("proxy_xg_a"),
+        "red_h": number("red_h"), "red_a": number("red_a"),
+        "feature_source": "final_provider_snapshot",
+        "model_version": "DFIS-feature-archive-v1",
+    }
+    row = {
+        "match_id": str(match_row.get("match_id") or ""),
+        "match_date": match_row.get("match_date"),
+        "league": match_row.get("league"),
+        "home_team": match_row.get("home_team"),
+        "away_team": match_row.get("away_team"),
+        "feature_data": feature_data,
+        "source": "DFIS_final_snapshot",
+    }
+    if not row["match_id"] or not row["home_team"] or not row["away_team"]:
+        return None
+    headers = dict(supa_headers())
+    headers["Prefer"] = "resolution=merge-duplicates,return=representation"
+    try:
+        resp = await client.post(
+            f"{SUPABASE_URL}/rest/v1/match_feature_archive?on_conflict=match_id",
+            headers=headers,
+            json=[row],
+        )
+        resp.raise_for_status()
+        return {"match_id": row["match_id"], "archived": True, "feature_quality": (
+            "observed" if shots_h is not None and shots_a is not None and sot_h is not None and sot_a is not None else "partial"
+        )}
+    except Exception as exc:
+        return {"match_id": row["match_id"], "archived": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
 async def persist_learned_match(
     client: httpx.AsyncClient,
     match_row: Dict[str, Any],
     snaps: List[Dict[str, Any]],
     ratings_map: Dict[str, Dict[str, Any]],
 ) -> Optional[Dict[str, Any]]:
-    if match_row.get("status") != "FINISHED" or match_row.get("is_learned"):
+    if match_row.get("status") != "FINISHED":
         return None
+
+    archive_result = await persist_match_feature_archive(client, match_row, snaps)
+    if match_row.get("is_learned"):
+        return {"match_id": match_row.get("match_id"), "archive": archive_result, "already_learned": True}
 
     home_team = str(match_row.get("home_team") or "").strip()
     away_team = str(match_row.get("away_team") or "").strip()
@@ -3044,6 +3108,7 @@ async def persist_learned_match(
 
     return {
         "match_id": match_row["match_id"],
+        "archive": archive_result,
         "match": f"{home_team} {act_h}-{act_a} {away_team}",
         "expected": f"{exp_h:.2f}-{exp_a:.2f}",
         "red_card_discounted": has_red,
@@ -3117,6 +3182,22 @@ def estimate_base_lambdas(
             lam_h = (1.0 - w_learn) * lam_h + w_learn * learned_h
             lam_a = (1.0 - w_learn) * lam_a + w_learn * learned_a
 
+    # Historical shot-process profile: shrink team shot accuracy toward a
+    # neutral league prior and apply only a small, sample-dependent lambda modifier.
+    profiles = (ratings_map or {}).get("_feature_profiles", {}) if ratings_map else {}
+    hp = profiles.get(home_team, {})
+    ap = profiles.get(away_team, {})
+    def accuracy_adjustment(profile: Dict[str, Any]) -> float:
+        n = int(profile.get("accuracy_n") or 0)
+        observed = profile.get("avg_shot_accuracy")
+        if observed is None or n < 3:
+            return 1.0
+        reliability = n / (n + 12.0)
+        shrunk = 0.30 * (1.0 - reliability) + float(observed) * reliability
+        return clamp(1.0 + (shrunk - 0.30) * 0.22, 0.94, 1.06)
+    lam_h *= accuracy_adjustment(hp)
+    lam_a *= accuracy_adjustment(ap)
+
     # Wider but still bounded scoring range: avoid suppressing genuinely elite
     # attacks or persistently weak defences while protecting against noisy samples.
     return round(clamp(lam_h, 0.25, 5.20), 3), round(clamp(lam_a, 0.20, 4.80), 3)
@@ -3125,7 +3206,7 @@ def estimate_base_lambdas(
 async def fetch_existing_data(
     client: httpx.AsyncClient,
 ) -> Tuple[Dict[str, dict], Dict[str, List[dict]], Dict[str, dict]]:
-    m_res, s_res, r_res = await asyncio.gather(
+    m_res, s_res, r_res, f_res = await asyncio.gather(
         client.get(
             f"{SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=300",
             headers=supa_headers(),
@@ -3136,6 +3217,10 @@ async def fetch_existing_data(
         ),
         client.get(
             f"{SUPABASE_URL}/rest/v1/team_ratings?select=*&limit=1000",
+            headers=supa_headers(),
+        ),
+        client.get(
+            f"{SUPABASE_URL}/rest/v1/match_feature_archive?select=*&order=match_date.desc&limit=10000",
             headers=supa_headers(),
         ),
     )
@@ -3153,6 +3238,54 @@ async def fetch_existing_data(
     if r_res.status_code == 200:
         for row in r_res.json():
             ratings_map[row["team_name"]] = row
+
+    # Build lightweight team feature profiles from immutable match archives.
+    # Only observed fields contribute; missing provider statistics are not zeroes.
+    feature_profiles: Dict[str, Dict[str, Any]] = {}
+    if f_res.status_code == 200:
+        for archived in f_res.json():
+            fd = archived.get("feature_data") or {}
+            for side, team_key in (("home", "home_team"), ("away", "away_team")):
+                team = str(archived.get(team_key) or "").strip()
+                if not team:
+                    continue
+                p = feature_profiles.setdefault(team, {
+                    "matches": 0, "shots_sum": 0.0, "shots_n": 0,
+                    "sot_sum": 0.0, "sot_n": 0, "accuracy_sum": 0.0, "accuracy_n": 0,
+                    "goals_sum": 0.0, "goals_n": 0, "conceded_sum": 0.0, "conceded_n": 0,
+                    "possession_sum": 0.0, "possession_n": 0,
+                })
+                p["matches"] += 1
+                for field, sum_key, n_key in (
+                    (f"shots_{side[0]}", "shots_sum", "shots_n"),
+                    (f"sot_{side[0]}", "sot_sum", "sot_n"),
+                    (f"shot_accuracy_{side[0]}", "accuracy_sum", "accuracy_n"),
+                    (f"goals_{side[0]}", "goals_sum", "goals_n"),
+                    (f"possession_{side[0]}", "possession_sum", "possession_n"),
+                ):
+                    value = fd.get(field)
+                    if value is not None:
+                        try:
+                            p[sum_key] += float(value)
+                            p[n_key] += 1
+                        except (TypeError, ValueError):
+                            pass
+                conceded = fd.get(f"goals_{'a' if side == 'home' else 'h'}")
+                if conceded is not None:
+                    p["conceded_sum"] += float(conceded)
+                    p["conceded_n"] += 1
+    for p in feature_profiles.values():
+        for source, target, count_key in (
+            ("shots_sum", "avg_shots", "shots_n"),
+            ("sot_sum", "avg_sot", "sot_n"),
+            ("accuracy_sum", "avg_shot_accuracy", "accuracy_n"),
+            ("goals_sum", "avg_goals", "goals_n"),
+            ("conceded_sum", "avg_conceded", "conceded_n"),
+            ("possession_sum", "avg_possession", "possession_n"),
+        ):
+            n = p[count_key]
+            p[target] = round(p[source] / n, 4) if n else None
+    ratings_map["_feature_profiles"] = feature_profiles
 
     return matches_map, snaps_map, ratings_map
 
