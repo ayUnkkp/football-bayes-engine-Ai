@@ -456,7 +456,14 @@
     }
 
     function fmtRelativeUpdateTime(isoStr, isLatest = false) {
-      if (isLatest) return "最新";
+      if (isLatest) {
+        if (!isoStr) return "最新";
+        const latestDate = new Date(isoStr);
+        if (Number.isNaN(latestDate.getTime())) return "最新";
+        const hh = String(latestDate.getHours()).padStart(2, "0");
+        const mm = String(latestDate.getMinutes()).padStart(2, "0");
+        return `最新 · ${hh}:${mm}`;
+      }
       if (!isoStr) return "--";
       const date = new Date(isoStr);
       if (Number.isNaN(date.getTime())) return isoStr;
