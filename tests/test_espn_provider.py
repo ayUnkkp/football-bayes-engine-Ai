@@ -1,5 +1,7 @@
 """Tests for ESPN's primary and alternate scoreboard hosts."""
 
+import logging
+
 import httpx
 import pytest
 
@@ -28,7 +30,8 @@ async def test_scoreboard_uses_primary_host_when_available():
 
 
 @pytest.mark.asyncio
-async def test_scoreboard_retries_alternate_host_after_primary_403():
+async def test_scoreboard_retries_alternate_host_after_primary_403(caplog):
+    caplog.set_level(logging.INFO)
     requests = []
 
     def handler(request):
@@ -46,10 +49,12 @@ async def test_scoreboard_retries_alternate_host_after_primary_403():
         "site.web.api.espn.com",
     ]
     assert requests[1].url.params["dates"] == "202703"
+    assert "ESPN alternate host response status=200" in caplog.text
 
 
 @pytest.mark.asyncio
-async def test_scoreboard_raises_if_both_espn_hosts_reject_request():
+async def test_scoreboard_raises_if_both_espn_hosts_reject_request(caplog):
+    caplog.set_level(logging.INFO)
     requests = []
 
     def handler(request):
@@ -62,6 +67,7 @@ async def test_scoreboard_raises_if_both_espn_hosts_reject_request():
 
     assert len(requests) == 2
     assert requests[1].url.host == "site.web.api.espn.com"
+    assert "ESPN alternate host response status=403" in caplog.text
 
 
 @pytest.mark.asyncio

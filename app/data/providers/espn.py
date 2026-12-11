@@ -44,12 +44,23 @@ class ESPNClient:
         if response.status_code != 403:
             return response
 
-        logging.getLogger(__name__).warning(
+        logger = logging.getLogger(__name__)
+        logger.warning(
             "ESPN primary host returned 403; retrying alternate host path=%s", path
         )
-        return await self._http.get(
-            f"{self.FALLBACK_BASE_URL}/{path.lstrip('/')}", params=params
+        try:
+            fallback = await self._http.get(
+                f"{self.FALLBACK_BASE_URL}/{path.lstrip('/')}", params=params
+            )
+        except httpx.RequestError:
+            logger.exception("ESPN alternate host request failed path=%s", path)
+            raise
+        logger.info(
+            "ESPN alternate host response status=%s path=%s",
+            fallback.status_code,
+            path,
         )
+        return fallback
 
     async def __aenter__(self) -> ESPNClient:
         return self
