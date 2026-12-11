@@ -1896,15 +1896,28 @@ async def run_tick():
         existing_matches, existing_snaps = await fetch_existing_data(client)
 
         for league_slug, league_cn in LEAGUES:
-            try:
-                sb_url = f"{ESPN_BASE}/{league_slug}/scoreboard?dates={date_range}"
-                resp = await client.get(sb_url, timeout=15.0)
-                if resp.status_code != 200:
-                    errors.append(f"{league_slug} scoreboard HTTP {resp.status_code}")
-                    continue
-                sb_json = resp.json()
-            except Exception as exc:
-                errors.append(f"{league_slug} scoreboard err: {exc}")
+            sb_json: Optional[Dict[str, Any]] = None
+            last_err = ""
+
+            # 1. 优先尝试带日期范围的 scoreboard；若返回 400 则降级为不带 dates 的默认 scoreboard
+            for candidate_url in [
+                f"{ESPN_BASE}/{league_slug}/scoreboard?dates={date_range}",
+                f"{ESPN_BASE}/{league_slug}/scoreboard",
+            ]:
+                try:
+                    resp = await client.get(candidate_url, timeout=15.0)
+                    if resp.status_code == 200:
+                        sb_json = resp.json()
+                        break
+                    last_err = f"{league_slug} scoreboard HTTP {resp.status_code}"
+                    if resp.status_code != 400:
+                        break
+                except Exception as exc:
+                    last_err = f"{league_slug} scoreboard err: {exc}"
+                    break
+
+            if sb_json is None:
+                errors.append(last_err or f"{league_slug} scoreboard failed")
                 continue
 
             for ev in sb_json.get("events") or []:
