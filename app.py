@@ -1990,16 +1990,30 @@ def update_bayesian_creation_state(
         creation_multiplier = clamp(creation_ratio, 0.80, 1.25)
 
         old_finishing = prev_meta.get(f"bayes_finishing_state_{side}") or {}
-        finish_alpha = max(0.01, float(old_finishing.get("alpha", finishing_prior_alpha)))
-        finish_beta = max(0.01, float(old_finishing.get("beta", finishing_prior_beta)))
         goals = max(0.0, float(delta_goals or 0.0))
         sot = max(0.0, float(delta_sot or 0.0))
-        # If the provider's shot counter lags behind its goal event, retain the
-        # goal as one observed on-target attempt rather than dropping the success.
-        observed_sot = max(sot, goals)
-        non_goal_sot = max(0.0, observed_sot - goals)
-        finish_alpha += finishing_reliability * goals
-        finish_beta += finishing_reliability * non_goal_sot
+
+        # Reconstruct the cumulative evidence from the prior state. This also
+        # supports snapshots written by the first v2 revision, which stored
+        # alpha/beta but not the raw cumulative counters.
+        if "total_non_penalty_goals" in old_finishing:
+            total_goals = max(0.0, float(old_finishing.get("total_non_penalty_goals", 0.0))) + goals
+            total_sot = max(0.0, float(old_finishing.get("total_sot_attempts", 0.0))) + sot
+        else:
+            legacy_alpha = float(old_finishing.get("alpha", finishing_prior_alpha))
+            legacy_beta = float(old_finishing.get("beta", finishing_prior_beta))
+            legacy_successes = max(0.0, (legacy_alpha - finishing_prior_alpha) / finishing_reliability)
+            legacy_failures = max(0.0, (legacy_beta - finishing_prior_beta) / finishing_reliability)
+            total_goals = legacy_successes + goals
+            total_sot = legacy_successes + legacy_failures + sot
+
+        # Goal events and box-score counters can arrive in different refreshes.
+        # Derive successes/failures from cumulative totals so a delayed goal
+        # reclassifies a previously observed SOT instead of being counted twice.
+        effective_sot = max(total_sot, total_goals)
+        non_goal_sot = max(0.0, effective_sot - total_goals)
+        finish_alpha = finishing_prior_alpha + finishing_reliability * total_goals
+        finish_beta = finishing_prior_beta + finishing_reliability * non_goal_sot
         conversion_rate = finish_alpha / (finish_alpha + finish_beta)
         prior_conversion_rate = finishing_prior_alpha / (finishing_prior_alpha + finishing_prior_beta)
         finishing_ratio = conversion_rate / prior_conversion_rate
@@ -2027,8 +2041,9 @@ def update_bayesian_creation_state(
             "conversion_rate": round(conversion_rate, 4),
             "prior_conversion_rate": prior_conversion_rate,
             "evidence_reliability": finishing_reliability,
-            "goals_added": int(goals),
-            "on_target_attempts_added": round(observed_sot, 3),
+            "total_non_penalty_goals": round(total_goals, 3),
+            "total_sot_attempts": round(total_sot, 3),
+            "effective_sot_attempts": round(effective_sot, 3),
         }
         result[f"bayes_finishing_multiplier_{side}"] = round(finishing_multiplier, 4)
         result[f"bayes_attack_multiplier_{side}"] = round(attack_multiplier, 4)
