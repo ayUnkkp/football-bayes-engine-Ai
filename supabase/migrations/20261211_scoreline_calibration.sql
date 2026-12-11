@@ -1,7 +1,6 @@
--- Empirical scoreline dispersion profiles derived only from archived pre-match
--- lambdas and final scores. The view refreshes automatically as archives grow.
--- Apply after 20261211_match_feature_archive.sql.
-
+-- Empirical negative-binomial overdispersion profiles from archived
+-- pre-match lambdas and final scores. Uses pooled moment estimation rather
+-- than averaging noisy per-match dispersion estimates.
 CREATE OR REPLACE VIEW public.scoreline_calibration_profiles AS
 WITH parsed AS (
   SELECT
@@ -13,38 +12,35 @@ WITH parsed AS (
   FROM public.match_feature_archive
 ),
 valid AS (
-  SELECT
-    league_key,
-    lambda_h,
-    lambda_a,
-    goals_h,
-    goals_a,
-    GREATEST(0.03, LEAST(0.95,
-      ((goals_h - lambda_h) * (goals_h - lambda_h) - lambda_h)
-      / NULLIF(lambda_h * lambda_h, 0)
-    )) AS phi_h,
-    GREATEST(0.03, LEAST(0.95,
-      ((goals_a - lambda_a) * (goals_a - lambda_a) - lambda_a)
-      / NULLIF(lambda_a * lambda_a, 0)
-    )) AS phi_a
+  SELECT *
   FROM parsed
   WHERE lambda_h > 0 AND lambda_a > 0
     AND goals_h >= 0 AND goals_a >= 0
 ),
-grouped AS (
+league_stats AS (
   SELECT league_key, COUNT(*)::integer AS sample_count,
-         AVG(phi_h)::numeric AS phi_home,
-         AVG(phi_a)::numeric AS phi_away
+    SUM((goals_h-lambda_h)*(goals_h-lambda_h)-lambda_h) AS num_h,
+    SUM(lambda_h*lambda_h) AS den_h,
+    SUM((goals_a-lambda_a)*(goals_a-lambda_a)-lambda_a) AS num_a,
+    SUM(lambda_a*lambda_a) AS den_a
+  FROM valid GROUP BY league_key
+),
+all_stats AS (
+  SELECT '__GLOBAL__'::text AS league_key, COUNT(*)::integer AS sample_count,
+    SUM((goals_h-lambda_h)*(goals_h-lambda_h)-lambda_h) AS num_h,
+    SUM(lambda_h*lambda_h) AS den_h,
+    SUM((goals_a-lambda_a)*(goals_a-lambda_a)-lambda_a) AS num_a,
+    SUM(lambda_a*lambda_a) AS den_a
   FROM valid
-  GROUP BY league_key
+),
+combined AS (
+  SELECT * FROM league_stats
   UNION ALL
-  SELECT '__GLOBAL__', COUNT(*)::integer,
-         AVG(phi_h)::numeric, AVG(phi_a)::numeric
-  FROM valid
+  SELECT * FROM all_stats
 )
 SELECT league_key, sample_count,
-       ROUND(phi_home, 5) AS phi_home,
-       ROUND(phi_away, 5) AS phi_away
-FROM grouped;
+  GREATEST(0.03, LEAST(0.95, COALESCE(num_h / NULLIF(den_h,0),0)))::numeric(8,5) AS phi_home,
+  GREATEST(0.03, LEAST(0.95, COALESCE(num_a / NULLIF(den_a,0),0)))::numeric(8,5) AS phi_away
+FROM combined;
 
 GRANT SELECT ON TABLE public.scoreline_calibration_profiles TO service_role;
