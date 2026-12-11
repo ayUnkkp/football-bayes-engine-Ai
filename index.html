@@ -1590,6 +1590,68 @@
             : "w-full text-center text-[clamp(0.9rem,3.2vw,1.5rem)] font-mono font-semibold text-emerald-300 tabular-nums leading-tight";
     }
 
+    function buildHeadToHeadHTML(match) {
+      const home = String(match.home_team || "");
+      const away = String(match.away_team || "");
+      if (!home || !away) return "";
+      const kickoff = new Date(match.match_date || 0).getTime();
+      const history = (allMatches || []).filter(item => {
+        if (!item || item.match_id === match.match_id || item.status !== "FINISHED") return false;
+        if (!((item.home_team === home && item.away_team === away) || (item.home_team === away && item.away_team === home))) return false;
+        const playedAt = new Date(item.match_date || 0).getTime();
+        return Number.isFinite(playedAt) && Number.isFinite(kickoff) && playedAt < kickoff &&
+          Number.isFinite(Number(item.home_score)) && Number.isFinite(Number(item.away_score));
+      }).sort((a, b) => new Date(b.match_date).getTime() - new Date(a.match_date).getTime());
+      if (!history.length) return `
+        <section class="rounded-2xl bg-slate-900/80 border border-slate-800 overflow-hidden">
+          <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between"><h3 class="text-sm font-bold text-white">⚔️ 历史交锋</h3><span class="text-[10px] text-slate-500">HEAD TO HEAD</span></div>
+          <div class="px-4 py-7 text-center text-xs text-slate-500">当前存档中暂无双方历史交锋记录，后续比赛入库后会逐渐累积。</div>
+        </section>`;
+      let homeWins = 0, draws = 0, awayWins = 0;
+      for (const item of history) {
+        const hs = Number(item.home_score), as = Number(item.away_score);
+        const winner = hs === as ? null : (hs > as ? item.home_team : item.away_team);
+        if (winner === null) draws++;
+        else if (winner === home) homeWins++;
+        else awayWins++;
+      }
+      const total = history.length;
+      const homePct = homeWins / total * 100, drawPct = draws / total * 100, awayPct = awayWins / total * 100;
+      const shown = history.slice(0, 10);
+      const initials = name => String(name || "?").trim().slice(0, 1).toUpperCase();
+      const formatDate = value => {
+        const d = new Date(value);
+        return Number.isNaN(d.getTime()) ? "--" : d.toLocaleDateString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit" });
+      };
+      return `
+        <section class="rounded-2xl bg-slate-900/80 border border-slate-800 overflow-hidden">
+          <div class="px-4 pt-4 pb-3">
+            <div class="flex items-center justify-between gap-2 mb-4"><h3 class="text-sm font-bold text-white">⚔️ 历史交锋</h3><span class="text-[10px] tracking-wide text-slate-500">HEAD TO HEAD · ${total} 场存档</span></div>
+            <div class="grid grid-cols-3 gap-2 text-center">
+              <div><div class="mx-auto w-11 h-11 rounded-full bg-sky-600 flex items-center justify-center text-lg font-extrabold text-white">${homeWins}</div><div class="mt-1.5 text-xs text-slate-300">${home} 胜</div></div>
+              <div><div class="mx-auto w-11 h-11 rounded-full bg-slate-700 flex items-center justify-center text-lg font-extrabold text-white">${draws}</div><div class="mt-1.5 text-xs text-slate-300">平局</div></div>
+              <div><div class="mx-auto w-11 h-11 rounded-full bg-white flex items-center justify-center text-lg font-extrabold text-slate-900">${awayWins}</div><div class="mt-1.5 text-xs text-slate-300">${away} 胜</div></div>
+            </div>
+            <div class="mt-4 h-2 rounded-full overflow-hidden flex bg-slate-800"><div class="bg-sky-500" style="width:${homePct}%"></div><div class="bg-slate-500" style="width:${drawPct}%"></div><div class="bg-white" style="width:${awayPct}%"></div></div>
+            <div class="mt-3 flex flex-wrap gap-2"><span class="px-2.5 py-1 rounded-full bg-slate-800 text-[11px] text-slate-300">全部赛事</span><span class="px-2.5 py-1 rounded-full bg-slate-800 text-[11px] text-slate-300">最近 ${shown.length} 场记录</span></div>
+          </div>
+          <div class="border-t border-slate-800">
+            ${shown.map(item => {
+              const hs = Number(item.home_score), as = Number(item.away_score);
+              return `
+                <div class="px-3.5 py-3 border-b border-slate-800/80 last:border-b-0">
+                  <div class="flex items-center justify-between gap-2 text-[10px] text-slate-500 mb-2"><span>${formatDate(item.match_date)}</span><span class="truncate max-w-[55%] text-right">${item.league || "赛事未标注"}</span></div>
+                  <div class="grid grid-cols-[1fr_auto_1fr] items-center gap-2 text-xs sm:text-sm">
+                    <div class="flex items-center justify-end gap-1.5 min-w-0"><span class="truncate text-right text-slate-200">${item.home_team}</span><span class="w-7 h-7 shrink-0 rounded-md bg-slate-800 border border-slate-700 flex items-center justify-center text-[11px] font-bold text-slate-300">${initials(item.home_team)}</span></div>
+                    <span class="font-mono font-bold text-base text-white px-1">${hs} - ${as}</span>
+                    <div class="flex items-center gap-1.5 min-w-0"><span class="w-7 h-7 shrink-0 rounded-md bg-slate-800 border border-slate-700 flex items-center justify-center text-[11px] font-bold text-slate-300">${initials(item.away_team)}</span><span class="truncate text-slate-200">${item.away_team}</span></div>
+                  </div>
+                </div>`;
+            }).join("")}
+          </div>
+        </section>`;
+    }
+
     function renderDetailPanel() {
       const panel = document.getElementById("detailPanel");
       if (!panel) return;
@@ -1824,6 +1886,7 @@
             `}
 
             ${topMetricsHTML}
+            ${buildHeadToHeadHTML(m)}
           </div>
 
           ${inPlayStatsHTML}
