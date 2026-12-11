@@ -1489,8 +1489,7 @@
       const days = Math.round((kickoffStart - todayStart) / 86400000);
       if (days <= 0) return "距离开赛";
       if (days === 1) return "明天";
-      const dateText = kickoff.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
-      return `${dateText} · ${days}天后`;
+      return `${days}天后`;
     }
     function getMatchClockText(match, now = Date.now()) {
       const status = String(match.status || "SCHEDULED").toUpperCase();
