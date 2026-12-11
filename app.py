@@ -678,7 +678,7 @@ async def fetch_team_recent_form(
     team_name: str,
     before_iso: str,
 ) -> Dict[str, Any]:
-    """跨联赛+欧战抓取该队最近 5 场已完赛的真实赛果（以 ESPN winner 字段为准，统一主视角比分防读反）"""
+    """直接从 ESPN scoreboard 扫描近14天（本国联赛+欧战）已完赛真实赛果，彻底规避 schedule 接口缺漏与主客比分读反"""
     empty_res: Dict[str, Any] = {
         "has_data": False,
         "last_match_str": "暂无官方近期完赛记录",
@@ -687,13 +687,7 @@ async def fetch_team_recent_form(
         "avg_ga": None,
         "win_rate": None,
     }
-    if not league_slug or league_slug == "db_fallback":
-        return empty_res
-
-    resolved_id = str(team_id or "").strip()
-    if not resolved_id:
-        resolved_id = await _resolve_espn_team_id(client, league_slug, team_name)
-    if not resolved_id:
+    if not team_name or not league_slug or league_slug == "db_fallback":
         return empty_res
 
     try:
@@ -701,42 +695,41 @@ async def fetch_team_recent_form(
     except Exception:
         cutoff_dt = datetime.now(timezone.utc)
 
-    def _parse_score_val(sc_obj: Any) -> Optional[int]:
-        if isinstance(sc_obj, dict):
-            raw = sc_obj.get("displayValue") if sc_obj.get("displayValue") is not None else sc_obj.get("value")
-        else:
-            raw = sc_obj
-        if raw is None or str(raw).strip() == "":
-            return None
-        try:
-            return int(float(str(raw).strip()))
-        except ValueError:
-            return None
+    target_id = str(team_id or "").strip()
+    target_low = team_name.strip().lower()
+    slugs_to_check = list(dict.fromkeys([league_slug, "uefa.champions", "uefa.europa"]))
+    # 扫描开赛前 1 到 16 天的赛程
+    past_days = [(cutoff_dt - timedelta(days=d)).strftime("%Y%m%d") for d in range(1, 17)]
 
-    slugs_to_check = list(dict.fromkeys([league_slug, "uefa.champions", "uefa.europa", "uefa.europa.conf"]))
+    sem = asyncio.Semaphore(6)
 
-    async def _fetch_one_slug(slg: str) -> List[Dict[str, Any]]:
-        try:
-            url = f"{ESPN_BASE}/{slg}/teams/{resolved_id}/schedule"
-            resp = await client.get(url, timeout=6.0, headers=ESPN_HEADERS)
-            if resp.status_code == 200:
-                return resp.json().get("events") or []
-        except Exception:
-            pass
-        return []
+    async def _scan_day(slg: str, d_str: str) -> List[Dict[str, Any]]:
+        async with sem:
+            try:
+                url = f"{ESPN_BASE}/{slg}/scoreboard?dates={d_str}"
+                resp = await client.get(url, timeout=5.0, headers=ESPN_HEADERS)
+                if resp.status_code == 200:
+                    out = []
+                    for ev in resp.json().get("events") or []:
+                        ev["_src_league"] = slg
+                        out.append(ev)
+                    return out
+            except Exception:
+                pass
+            return []
 
-    all_slug_events = await asyncio.gather(*[_fetch_one_slug(s) for s in slugs_to_check])
+    tasks = [_scan_day(slg, d_str) for slg in slugs_to_check for d_str in past_days]
+    results = await asyncio.gather(*tasks)
 
-    seen_ev_ids = set()
+    seen_ids = set()
     completed: List[Tuple[datetime, str, int, int, str]] = []
 
-    for ev_list in all_slug_events:
+    for ev_list in results:
         for ev in ev_list:
             ev_id = str(ev.get("id") or "")
-            if ev_id and ev_id in seen_ev_ids:
+            if not ev_id or ev_id in seen_ids:
                 continue
-            if ev_id:
-                seen_ev_ids.add(ev_id)
+            seen_ids.add(ev_id)
 
             comps = ev.get("competitions") or []
             if not comps:
@@ -757,44 +750,48 @@ async def fetch_team_recent_form(
             competitors = comp.get("competitors") or []
             if len(competitors) < 2:
                 continue
-            my_c = next((c for c in competitors if str((c.get("team") or {}).get("id") or "") == resolved_id), None)
-            opp_c = next((c for c in competitors if str((c.get("team") or {}).get("id") or "") != resolved_id), None)
+
+            my_c, opp_c = None, None
+            for idx, c in enumerate(competitors):
+                t_obj = c.get("team") or {}
+                cid = str(t_obj.get("id") or "")
+                cname = str(t_obj.get("displayName") or "").lower()
+                cshort = str(t_obj.get("shortDisplayName") or "").lower()
+                matched = (target_id and cid == target_id) or (
+                    target_low and (target_low == cname or target_low == cshort or target_low in cname)
+                )
+                if matched:
+                    my_c = c
+                    opp_c = competitors[1 - idx]
+                    break
+
             if not my_c or not opp_c:
                 continue
 
-            gf = _parse_score_val(my_c.get("score"))
-            ga = _parse_score_val(opp_c.get("score"))
-            if gf is None or ga is None:
+            try:
+                gf = int(float(my_c.get("score") or 0))
+                ga = int(float(opp_c.get("score") or 0))
+            except ValueError:
                 continue
-
-            # 优先信任 ESPN 官方 winner 布尔值，若存在胜负标记则自动对齐本队进球/失球顺序
-            w_flag = my_c.get("winner")
-            opp_w_flag = opp_c.get("winner")
-            if w_flag is True:
-                if gf < ga:
-                    gf, ga = ga, gf
-                res_tag = "胜"
-            elif opp_w_flag is True:
-                if gf > ga:
-                    gf, ga = ga, gf
-                res_tag = "负"
-            else:
-                res_tag = "胜" if gf > ga else ("负" if gf < ga else "平")
 
             opp_name = str((opp_c.get("team") or {}).get("displayName") or "对手")
             venue_cn = "主场" if my_c.get("homeAway") == "home" else "客场"
-            league_tag = str(((ev.get("league") or {}).get("abbreviation")) or "")
             date_short = ev_dt.strftime("%m-%d")
+            lg_label = "欧冠" if ev.get("_src_league") == "uefa.champions" else (
+                "欧联" if ev.get("_src_league") == "uefa.europa" else "联赛"
+            )
 
-            # 全程只输出“本队在前、对手在后”的顺向比分，绝不出现反向数字
-            if res_tag == "胜":
-                verdict = f"{team_name} {gf}比{ga} 击败（战胜）{opp_name}【{venue_cn}赢球】"
-            elif res_tag == "负":
-                verdict = f"{team_name} {gf}比{ga} 不敌（输给）{opp_name}【{venue_cn}输球】"
+            if gf > ga:
+                res_tag = "胜"
+                verdict = f"{team_name}{venue_cn}赢球（{team_name}进{gf}球，{opp_name}进{ga}球，{team_name} {gf}:{ga} 击败 {opp_name}）"
+            elif gf < ga:
+                res_tag = "负"
+                verdict = f"{team_name}{venue_cn}输球（{team_name}进{gf}球，{opp_name}进{ga}球，{team_name} {gf}:{ga} 不敌 {opp_name}）"
             else:
-                verdict = f"{team_name} {gf}比{ga} 战平 {opp_name}【{venue_cn}平局】"
+                res_tag = "平"
+                verdict = f"{team_name}{venue_cn}战平（双方各进{gf}球，{team_name} {gf}:{ga} 战平 {opp_name}）"
 
-            line = f"[{date_short} {league_tag}] {verdict}"
+            line = f"[{date_short} {lg_label}] {verdict}"
             completed.append((ev_dt, line, gf, ga, res_tag))
 
     if not completed:
