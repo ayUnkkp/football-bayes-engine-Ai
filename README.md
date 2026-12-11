@@ -232,6 +232,10 @@ Render Cron jobs populate and refresh ESPN fixtures. The frontend polls the publ
 
 ## Planned architecture
 
+See the [DFIS development roadmap](docs/roadmap.md) for audited implementation
+status and the next milestones for persistent team learning, safe data retention,
+model monitoring, and AI analysis delivery.
+
 - `app/api`: HTTP interface
 - `app/core`: configuration and cross-cutting infrastructure
 - `app/domain`: canonical domain entities and contracts
