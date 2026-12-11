@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 from uuid import uuid4
 
 from app.data.normalization.fixtures import NormalizedFixture, normalize_api_football_fixture
-from app.data.normalization.teams import normalize_team_name
+from app.data.normalization.teams import normalize_team_name, team_name_alias_candidates
 from app.data.providers.api_football import ApiFootballClient
 
 
@@ -128,22 +128,60 @@ class FixtureIngestionService:
             .limit(1)
             .execute()
         )
-        match_id = (
-            str(source_lookup.data[0]["match_id"])
-            if source_lookup.data
-            else str(uuid4())
-        )
+        existing_match = None
+        if source_lookup.data:
+            match_id = str(source_lookup.data[0]["match_id"])
+            existing_match = self._get_match(match_id)
+        else:
+            existing_match = self._find_cross_provider_match(
+                competition_id=competition_id,
+                kickoff_at=fixture.kickoff_at,
+                home_team_id=home_team_id,
+                away_team_id=away_team_id,
+            )
+            match_id = str(existing_match["match_id"]) if existing_match else str(uuid4())
+
+        incoming_finished = fixture.status.value in {"finished", "abandoned"}
+        existing_finished = existing_match and existing_match.get("status") in {
+            "finished", "abandoned"
+        }
+        if existing_match:
+            kickoff_at = (
+                fixture.kickoff_at.isoformat()
+                if source_lookup.data
+                else existing_match.get("kickoff_at") or fixture.kickoff_at.isoformat()
+            )
+            status = (
+                fixture.status.value
+                if incoming_finished or not existing_finished
+                else existing_match["status"]
+            )
+            home_score = (
+                fixture.home_score
+                if fixture.home_score is not None
+                else existing_match.get("home_score")
+            )
+            away_score = (
+                fixture.away_score
+                if fixture.away_score is not None
+                else existing_match.get("away_score")
+            )
+        else:
+            kickoff_at = fixture.kickoff_at.isoformat()
+            status = fixture.status.value
+            home_score = fixture.home_score
+            away_score = fixture.away_score
 
         self._db.table("matches").upsert(
             {
                 "match_id": match_id,
                 "competition_id": competition_id,
-                "kickoff_at": fixture.kickoff_at.isoformat(),
+                "kickoff_at": kickoff_at,
                 "home_team_id": home_team_id,
                 "away_team_id": away_team_id,
-                "home_score": fixture.home_score,
-                "away_score": fixture.away_score,
-                "status": fixture.status.value,
+                "home_score": home_score,
+                "away_score": away_score,
+                "status": status,
             },
             on_conflict="match_id",
         ).execute()
@@ -161,6 +199,61 @@ class FixtureIngestionService:
             on_conflict="provider,provider_match_id",
         ).execute()
 
+    def _get_match(self, match_id: str) -> dict[str, Any] | None:
+        rows = (
+            self._db.table("matches")
+            .select("match_id,kickoff_at,home_score,away_score,status")
+            .eq("match_id", match_id)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        return rows[0] if rows else None
+
+    def _find_cross_provider_match(
+        self,
+        *,
+        competition_id: str,
+        kickoff_at: datetime,
+        home_team_id: str,
+        away_team_id: str,
+    ) -> dict[str, Any] | None:
+        window_start = (kickoff_at - timedelta(hours=36)).isoformat()
+        window_end = (kickoff_at + timedelta(hours=36)).isoformat()
+        rows = (
+            self._db.table("matches")
+            .select("match_id,kickoff_at,home_team_id,away_team_id,home_score,away_score,status")
+            .eq("competition_id", competition_id)
+            .eq("home_team_id", home_team_id)
+            .eq("away_team_id", away_team_id)
+            .gte("kickoff_at", window_start)
+            .lte("kickoff_at", window_end)
+            .limit(10)
+            .execute()
+            .data
+            or []
+        )
+        if not rows:
+            return None
+
+        def distance(row: dict[str, Any]) -> float:
+            value = str(row.get("kickoff_at") or "")
+            try:
+                timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError:
+                return float("inf")
+            if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+                return float("inf")
+            return abs((timestamp.astimezone(timezone.utc) - kickoff_at).total_seconds())
+
+        ranked = sorted(((distance(row), row) for row in rows), key=lambda item: item[0])
+        if ranked[0][0] == float("inf") or (
+            len(ranked) > 1 and ranked[0][0] == ranked[1][0]
+        ):
+            raise ValueError("provider fixture ambiguously matches multiple canonical matches")
+        return ranked[0][1]
+
     def _resolve_team(self, name: str, country: str | None) -> str:
         normalized = normalize_team_name(name)
         alias = (
@@ -173,6 +266,33 @@ class FixtureIngestionService:
         )
         if alias.data:
             return str(alias.data[0]["team_id"])
+
+        candidate_aliases = sorted(team_name_alias_candidates(name))
+        cross_source_aliases = (
+            self._db.table("team_aliases")
+            .select("team_id")
+            .in_("normalized_alias", candidate_aliases)
+            .execute()
+            .data
+            or []
+        )
+        matched_team_ids = {str(row["team_id"]) for row in cross_source_aliases if row.get("team_id")}
+        if len(matched_team_ids) > 1:
+            raise ValueError(
+                f"team alias {name!r} matches multiple existing canonical teams"
+            )
+        if matched_team_ids:
+            team_id = next(iter(matched_team_ids))
+            self._db.table("team_aliases").upsert(
+                {
+                    "team_id": team_id,
+                    "alias": name,
+                    "normalized_alias": normalized,
+                    "source": self._provider,
+                },
+                on_conflict="source,normalized_alias",
+            ).execute()
+            return team_id
 
         team = (
             self._db.table("teams")
