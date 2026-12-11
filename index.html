@@ -1828,7 +1828,9 @@
           </div>
         ` : "";
 
-        const prematchMatrixSectionHTML = isScheduled
+        // 赛前与滚球阶段都显示比分概率矩阵：滚球使用最新快照，随比分和剩余时间动态变化。
+        // 完赛阶段保留独立的赛前热门比分/实际赛果对照，不把终场确定性伪装成预测矩阵。
+        const prematchMatrixSectionHTML = !isFin && snaps.length > 0
           ? buildPrematchMatrixHTML(m, latest)
           : "";
 
