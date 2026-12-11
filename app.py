@@ -254,7 +254,6 @@ def compute_dispersion_r(
     # dispersion with the transparent heuristic. Sparse samples remain conservative.
     if calibrated_phi is not None:
         empirical_phi = clamp(float(calibrated_phi), 0.03, 0.95)
-        sample_weight = clamp((float(base_disp) * 0 + 1), 0.0, 1.0)
         overdispersion_phi = 0.35 * heuristic_phi + 0.65 * empirical_phi
     else:
         overdispersion_phi = heuristic_phi
@@ -3313,11 +3312,15 @@ async def fetch_existing_data(
     if c_res.status_code == 200:
         for row in c_res.json():
             league_key = str(row.get("league_key") or "__GLOBAL__")
-            calibration_profiles[league_key] = {
+            profile = {
                 "sample_count": int(row.get("sample_count") or 0),
                 "phi_home": row.get("phi_home"),
                 "phi_away": row.get("phi_away"),
             }
+            calibration_profiles[league_key] = profile
+            mapped_slug = LEAGUE_CN_TO_SLUG.get(league_key)
+            if mapped_slug:
+                calibration_profiles[mapped_slug] = profile
     ratings_map["_scoreline_calibration"] = calibration_profiles
 
     return matches_map, snaps_map, ratings_map
