@@ -678,7 +678,7 @@ async def fetch_team_recent_form(
     team_name: str,
     before_iso: str,
 ) -> Dict[str, Any]:
-    """跨联赛+欧战抓取该队最近 5 场已完赛的真实赛果（使用 winner 字段 + 主客比分双校验）"""
+    """跨联赛+欧战抓取该队最近 5 场已完赛的真实赛果（以 ESPN winner 字段为准，统一主视角比分防读反）"""
     empty_res: Dict[str, Any] = {
         "has_data": False,
         "last_match_str": "暂无官方近期完赛记录",
@@ -713,7 +713,6 @@ async def fetch_team_recent_form(
         except ValueError:
             return None
 
-    # 同时查询本国联赛 + 欧冠/欧联/欧协联，确保周中欧战不会漏抓
     slugs_to_check = list(dict.fromkeys([league_slug, "uefa.champions", "uefa.europa", "uefa.europa.conf"]))
 
     async def _fetch_one_slug(slg: str) -> List[Dict[str, Any]]:
@@ -768,39 +767,34 @@ async def fetch_team_recent_form(
             if gf is None or ga is None:
                 continue
 
+            # 优先信任 ESPN 官方 winner 布尔值，若存在胜负标记则自动对齐本队进球/失球顺序
+            w_flag = my_c.get("winner")
+            opp_w_flag = opp_c.get("winner")
+            if w_flag is True:
+                if gf < ga:
+                    gf, ga = ga, gf
+                res_tag = "胜"
+            elif opp_w_flag is True:
+                if gf > ga:
+                    gf, ga = ga, gf
+                res_tag = "负"
+            else:
+                res_tag = "胜" if gf > ga else ("负" if gf < ga else "平")
+
             opp_name = str((opp_c.get("team") or {}).get("displayName") or "对手")
-            is_home = (my_c.get("homeAway") == "home")
+            venue_cn = "主场" if my_c.get("homeAway") == "home" else "客场"
             league_tag = str(((ev.get("league") or {}).get("abbreviation")) or "")
             date_short = ev_dt.strftime("%m-%d")
 
-            # 用比分差 + ESPN 官方 winner 布尔值双重锁定胜负
-            my_won = (gf > ga) or bool(my_c.get("winner") is True and gf == ga)
-            opp_won = (ga > gf) or bool(opp_c.get("winner") is True and gf == ga)
-
-            if is_home:
-                scoreline = f"主队 {team_name} {gf} : {ga} 客队 {opp_name}"
-                if my_won:
-                    verdict = f"{team_name}主场 {gf}:{ga} 赢球击败了 {opp_name}"
-                    res_tag = "胜"
-                elif opp_won:
-                    verdict = f"{team_name}主场 {gf}:{ga} 输球负于 {opp_name}"
-                    res_tag = "负"
-                else:
-                    verdict = f"{team_name}主场 {gf}:{ga} 战平 {opp_name}"
-                    res_tag = "平"
+            # 全程只输出“本队在前、对手在后”的顺向比分，绝不出现反向数字
+            if res_tag == "胜":
+                verdict = f"{team_name} {gf}比{ga} 击败（战胜）{opp_name}【{venue_cn}赢球】"
+            elif res_tag == "负":
+                verdict = f"{team_name} {gf}比{ga} 不敌（输给）{opp_name}【{venue_cn}输球】"
             else:
-                scoreline = f"主队 {opp_name} {ga} : {gf} 客队 {team_name}"
-                if my_won:
-                    verdict = f"{team_name}客场 {gf}:{ga} 赢球击败了 {opp_name}"
-                    res_tag = "胜"
-                elif opp_won:
-                    verdict = f"{team_name}客场 {gf}:{ga} 输球负于 {opp_name}"
-                    res_tag = "负"
-                else:
-                    verdict = f"{team_name}客场 {gf}:{ga} 战平 {opp_name}"
-                    res_tag = "平"
+                verdict = f"{team_name} {gf}比{ga} 战平 {opp_name}【{venue_cn}平局】"
 
-            line = f"[{date_short} {league_tag}] 官方比分（{scoreline}）=> 明确结果：{verdict}"
+            line = f"[{date_short} {league_tag}] {verdict}"
             completed.append((ev_dt, line, gf, ga, res_tag))
 
     if not completed:
