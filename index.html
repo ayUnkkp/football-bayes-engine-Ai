@@ -1505,7 +1505,7 @@
       const minutes = Math.floor((totalSeconds % 3600) / 60);
       const seconds = totalSeconds % 60;
       if (diff <= 0) return "等待开球";
-      return `距离开赛 ${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+      return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
     }
 
     function updateMatchClockDisplay() {
@@ -1521,7 +1521,7 @@
           ? "mt-1 text-sm sm:text-base font-semibold text-amber-300"
           : status === "FINISHED"
             ? "mt-1 text-sm sm:text-base font-semibold text-slate-400"
-            : "mt-1 text-sm sm:text-base font-mono font-semibold text-emerald-300 tabular-nums";
+            : "w-full text-center text-[clamp(1.2rem,4vw,2.75rem)] font-mono font-semibold text-emerald-300 tabular-nums leading-tight";
     }
 
     function renderDetailPanel() {
@@ -1737,8 +1737,9 @@
               <div class="text-[clamp(1.2rem,4vw,3rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.home_team}</div>
               <div class="text-[clamp(3rem,9vw,6.5rem)] font-extrabold tracking-wider leading-none ${isActiveMatch ? "text-rose-400" : "text-white"}">${scoreDisplay}</div>
               <div class="text-[clamp(1.2rem,4vw,3rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.away_team}</div>
-              <div class="col-span-3 mt-2">
-                <div id="matchClockDisplay" class="text-[clamp(1.2rem,4vw,2.75rem)] font-mono font-semibold text-emerald-300 tabular-nums leading-tight">${getMatchClockText(m)}</div>
+              <div class="col-span-3 mt-3 text-center">
+                ${isScheduled ? '<div class="text-sm sm:text-base font-semibold text-emerald-300 mb-1">距离开赛</div>' : ""}
+                <div id="matchClockDisplay" class="w-full text-center text-[clamp(1.2rem,4vw,2.75rem)] font-mono font-semibold text-emerald-300 tabular-nums leading-tight">${getMatchClockText(m)}</div>
                 ${isFin && ev ? `<div class="text-[11px] text-emerald-300 mt-1">终场赛果：${ev.actualLabel}</div>` : ""}
               </div>
             </div>
