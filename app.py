@@ -458,10 +458,18 @@ def _build_normalized_joint_mass(
         openness_score=openness_score,
         is_live=is_live,
     )
-    # Scoreline baseline: independent team rates first. The five-state mixture
-    # remains available for controlled experiments, but is not applied by default
-    # until out-of-sample validation demonstrates a gain.
-    env_states = [(1.0, 1.0, 1.0, "BASELINE")]
+    # Pre-match scoreline baseline: isolate the independent-rate model while
+    # its historical calibration is being built. Keep the existing five-state
+    # adjustment for live forecasts, where the in-play state features are active.
+    env_states = (
+        _build_match_env_states(
+            lam_h=lam_h_rem,
+            lam_a=lam_a_rem,
+            gamma=gamma,
+            openness_score=openness_score,
+        )
+        if is_live else [(1.0, 1.0, 1.0, "PREMATCH_BASELINE")]
+    )
 
     entries: List[Tuple[int, int, int, int, float]] = []
     raw_sum = 0.0
@@ -3761,7 +3769,9 @@ async def execute_single_match_update(
             adj_h = round(adj_h * math.exp(_lineup_log_rate_adjustment(lineup_h, lineup_a)), 3)
             adj_a = round(adj_a * math.exp(_lineup_log_rate_adjustment(lineup_a, lineup_h)), 3)
             calibration = (ratings_map or {}).get("_scoreline_calibration", {})
-            league_cal = calibration.get(league_slug) or calibration.get("__GLOBAL__") or {}
+            league_cal = calibration.get(league_slug) or {}
+            if int(league_cal.get("sample_count") or 0) < 20:
+                league_cal = calibration.get("__GLOBAL__") or {}
             phi_h = league_cal.get("phi_home") if int(league_cal.get("sample_count") or 0) >= 20 else None
             phi_a = league_cal.get("phi_away") if int(league_cal.get("sample_count") or 0) >= 20 else None
             ph, pd, pa, mat, tail = compute_outcome_and_matrix(
