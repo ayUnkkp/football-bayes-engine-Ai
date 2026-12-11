@@ -3587,17 +3587,38 @@ async def execute_single_match_update(
     except ValueError:
         home_score, away_score = 0, 0
 
-    # ESPN event-level status is the authoritative live state; competition-level
-    # status can lag behind and remain PRE while the event has already kicked off.
-    status_obj = ev.get("status") or comp.get("status") or {}
-    state_raw = str(((status_obj.get("type") or {}).get("state")) or "pre").lower()
-    detail_raw = str(((status_obj.get("type") or {}).get("name")) or "").upper()
+    # Merge both ESPN status levels. Either level may update before the other:
+    # FINISHED wins over stale IN, and IN wins over stale PRE.
+    event_status = ev.get("status") or {}
+    competition_status = comp.get("status") or {}
+    status_candidates = [event_status, competition_status]
+    state_candidates = [
+        (
+            str(((candidate.get("type") or {}).get("state")) or "").lower(),
+            str(((candidate.get("type") or {}).get("name")) or "").upper(),
+            candidate,
+        )
+        for candidate in status_candidates
+        if candidate
+    ]
 
-    if state_raw == "post" or "FINAL" in detail_raw:
+    finished_candidate = next(
+        (item for item in state_candidates if item[0] == "post" or "FINAL" in item[1]),
+        None,
+    )
+    live_candidate = next(
+        (item for item in state_candidates if item[0] == "in"),
+        None,
+    )
+    if finished_candidate:
+        state_raw, detail_raw, status_obj = finished_candidate
         norm_status = "FINISHED"
-    elif state_raw == "in":
+    elif live_candidate:
+        state_raw, detail_raw, status_obj = live_candidate
         norm_status = "PAUSED" if "HALFTIME" in detail_raw else "IN_PLAY"
     else:
+        fallback_candidate = state_candidates[0] if state_candidates else ("pre", "", {})
+        state_raw, detail_raw, status_obj = fallback_candidate
         norm_status = "SCHEDULED"
 
     match_date = ev.get("date") or comp.get("date") or now_utc.isoformat()
