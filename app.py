@@ -1848,6 +1848,10 @@ def classify_match_state(
     # c_counter combines this side's proxy-xG, shots on target and shot accuracy.
     # It is used as a bounded pressure proxy, not as official xG or a recent-window trend.
     attack_pressure = clamp(float(control_report.counter_threat_c), 0.0, 1.0)
+    if is_home_perspective:
+        attack_pressure_observed = any(stats.get(k) is not None for k in ("shots_h", "sot_h"))
+    else:
+        attack_pressure_observed = any(stats.get(k) is not None for k in ("shots_a", "sot_a"))
 
     tags: List[str] = []
     if dominance == "DOMINANT_SELF" and shots_self >= shots_opp + 4:
@@ -1856,13 +1860,13 @@ def classify_match_state(
         tags.append("偷袭领先")
     if diff <= -1 and attack_pressure >= 0.42:
         tags.append("落后强攻")
-    if control_report.confidence != DataConfidence.MISSING.value and attack_pressure >= 0.58:
+    if attack_pressure_observed and attack_pressure >= 0.58:
         tags.append("持续进攻压力")
     if lineup_strength == "RECOVERING":
         tags.append("阵容恢复")
     if (
         diff >= 2 and minute >= 55
-        and control_report.confidence != DataConfidence.MISSING.value
+        and attack_pressure_observed
         and attack_pressure < 0.38 and tempo != "HIGH"
     ):
         tags.append("领先控场降速")
@@ -1895,7 +1899,7 @@ def classify_match_state(
         q_quality=control_report.opp_chance_quality_q,
         spd=control_report.spd,
         attack_pressure=attack_pressure,
-        attack_pressure_observed=(control_report.confidence != DataConfidence.MISSING.value),
+        attack_pressure_observed=attack_pressure_observed,
     )
 
 
