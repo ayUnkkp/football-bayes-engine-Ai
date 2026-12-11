@@ -2228,32 +2228,54 @@
           ctx.textBaseline = "middle";
           ctx.font = '12px "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
 
-          markerGroups.forEach((markers, idx) => {
-            const point = pointElements[idx];
-            if (!point) return;
-            const x = point.x;
-            const visibleMarkers = markers.slice(0, 3);
-            const rowGap = 18;
-            const firstY = chartArea.bottom + 18;
+          // 快照可能非常密集：按屏幕像素把相邻事件合并，避免图标互相覆盖。
+          const plotted = [...markerGroups.entries()]
+            .map(([idx, markers]) => ({ x: pointElements[idx]?.x, markers }))
+            .filter(item => Number.isFinite(item.x))
+            .sort((a, b) => a.x - b.x);
+          const clusters = [];
+          plotted.forEach(item => {
+            const last = clusters[clusters.length - 1];
+            if (last && item.x - last.lastX < 22) {
+              last.lastX = item.x;
+              last.markers.push(...item.markers);
+              last.x = (last.x + item.x) / 2;
+            } else {
+              clusters.push({ x: item.x, lastX: item.x, markers: [...item.markers] });
+            }
+          });
 
-            visibleMarkers.forEach((marker, markerIdx) => {
-              const markerY = firstY + markerIdx * rowGap;
+          clusters.forEach(cluster => {
+            const unique = [];
+            const seen = new Set();
+            cluster.markers.forEach(marker => {
+              const key = `${marker.icon}|${marker.color}`;
+              if (!seen.has(key)) {
+                seen.add(key);
+                unique.push(marker);
+              }
+            });
+            const shown = unique.slice(0, 2);
+            const firstY = chartArea.bottom + 18;
+            shown.forEach((marker, markerIdx) => {
+              const markerY = firstY + markerIdx * 16;
               ctx.beginPath();
               ctx.fillStyle = isLight ? "rgba(255,255,255,0.96)" : "rgba(15,23,42,0.96)";
               ctx.strokeStyle = marker.color;
-              ctx.lineWidth = 1.2;
-              ctx.arc(x, markerY, 8.5, 0, Math.PI * 2);
+              ctx.lineWidth = 1.1;
+              ctx.arc(cluster.x, markerY, 6.5, 0, Math.PI * 2);
               ctx.fill();
               ctx.stroke();
-              ctx.fillText(marker.icon, x, markerY + 0.3);
+              ctx.font = '10px "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
+              ctx.fillText(marker.icon, cluster.x, markerY + 0.3);
             });
 
-            if (markers.length > visibleMarkers.length) {
-              const moreY = firstY + visibleMarkers.length * rowGap;
+            const hiddenCount = Math.max(0, unique.length - shown.length) +
+              Math.max(0, cluster.markers.length - unique.length);
+            if (hiddenCount > 0) {
               ctx.font = '9px sans-serif';
               ctx.fillStyle = tickColor;
-              ctx.fillText(`+${markers.length - visibleMarkers.length}`, x, moreY);
-              ctx.font = '12px "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
+              ctx.fillText(`+${hiddenCount}`, cluster.x, firstY + shown.length * 15);
             }
           });
 
@@ -2315,8 +2337,9 @@
               backgroundColor: gradHome,
               fill: true,
               borderWidth: 2.2,
-              tension: 0.48,
-              cubicInterpolationMode: "monotone",
+              // 不对概率点做曲线平滑，避免视觉上制造额外弯曲。
+              tension: 0,
+              cubicInterpolationMode: "default",
               pointRadius: isMobile ? 0 : pointRadii,
               pointHoverRadius: isMobile ? 0 : 6,
             },
@@ -2327,8 +2350,9 @@
               backgroundColor: "rgba(148, 163, 184, 0.06)",
               fill: false,
               borderWidth: 1.9,
-              tension: 0.48,
-              cubicInterpolationMode: "monotone",
+              // 不对概率点做曲线平滑，避免视觉上制造额外弯曲。
+              tension: 0,
+              cubicInterpolationMode: "default",
               pointRadius: isMobile ? 0 : pointRadii,
               pointHoverRadius: isMobile ? 0 : 5.5,
             },
@@ -2339,8 +2363,9 @@
               backgroundColor: gradAway,
               fill: true,
               borderWidth: 2.2,
-              tension: 0.48,
-              cubicInterpolationMode: "monotone",
+              // 不对概率点做曲线平滑，避免视觉上制造额外弯曲。
+              tension: 0,
+              cubicInterpolationMode: "default",
               pointRadius: isMobile ? 0 : pointRadii,
               pointHoverRadius: isMobile ? 0 : 6,
             },
