@@ -1838,8 +1838,12 @@
 
             <div id="probabilityChartWrap" class="probability-chart-wrap w-full bg-slate-950/50 rounded-xl p-2 sm:p-3 border border-slate-800/80">
               <div class="flex items-center justify-between gap-2 mb-2">
-                <div class="text-[11px] text-slate-400">走势图 · 可缩放 / 拖动</div>
-                <div class="flex items-center gap-1.5">
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+                  <span class="text-slate-400">走势图 · 可缩放 / 拖动</span>
+                  <span class="inline-flex items-center gap-1 text-sky-300"><span class="font-bold">↻</span> 自动更新</span>
+                  <span class="inline-flex items-center gap-1 text-purple-300"><span class="font-bold">⚡</span> 手动强制更新</span>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
                   <button type="button" id="probChartZoomOut" class="chart-tool-btn" aria-label="缩小">−</button>
                   <button type="button" id="probChartZoomIn" class="chart-tool-btn" aria-label="放大">＋</button>
                   <button type="button" id="probChartReset" class="chart-tool-btn chart-tool-reset">重置</button>
@@ -1981,6 +1985,13 @@
           snaps.forEach((snap, sourceIdx) => {
             const meta = getMeta(snap);
             const events = Array.isArray(meta.new_events) ? meta.new_events : [];
+
+            // 在折线图时间轴上区分数据来源：自动更新与手动强制更新。
+            if (meta.is_manual_force) {
+              addMarker(sourceIdx, { icon: "⚡", color: "#c084fc" });
+            } else {
+              addMarker(sourceIdx, { icon: "↻", color: "#38bdf8" });
+            }
 
             events.forEach((evItem) => {
               const marker = iconForEvent(evItem);
