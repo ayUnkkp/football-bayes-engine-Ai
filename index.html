@@ -662,13 +662,21 @@
       const actualOutcome = hs > as ? "HOME" : (hs === as ? "DRAW" : "AWAY");
       const actualLabel = hs > as ? `${m.home_team} 胜` : (hs === as ? "平局" : `${m.away_team} 胜`);
 
-      // 冷门判断只使用明确标记的赛前自动快照，绝不回退到滚球快照。
-      const prematchAutoSnaps = snaps.filter(s => !getMeta(s).is_manual_force && isPrematchSnapshot(s));
-      const initialSnap = prematchAutoSnaps[0] || null;
+      // 命中率与冷门分类统一使用「官方首发确认后」生成的第一份有效自动预测。
+      // 不回退到普通赛前快照或滚球快照，避免把未纳入首发信息的概率混进统计。
+      const lineupAutoSnaps = snaps.filter(s => {
+        const meta = getMeta(s);
+        const stage = String(s?.stage_label || "");
+        const hasConfirmedLineup = meta.lineup_confirmed === true ||
+          String(meta.narrative_mode || "").toUpperCase() === "LINEUP" ||
+          stage.includes("首发");
+        return !meta.is_manual_force && hasConfirmedLineup && isPrematchSnapshot(s);
+      });
+      const initialSnap = lineupAutoSnaps[0] || null;
       const finalSnap = snaps[snaps.length - 1] || null;
 
       if (!initialSnap) {
-        return { hasSnaps: false, hs, as, actualOutcome, actualLabel, noPrematchReason: "缺少有效赛前自动预测快照" };
+        return { hasSnaps: false, hs, as, actualOutcome, actualLabel, noPrematchReason: "缺少官方首发确认后的有效自动预测快照" };
       }
 
       const rawProbs = [initialSnap.prob_home, initialSnap.prob_draw, initialSnap.prob_away].map(Number);
@@ -856,7 +864,7 @@
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
           <div class="p-3 sm:p-3.5 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-1">
             <div class="flex items-center justify-between text-[11px] text-slate-400">
-              <span>赛前主方向命中率</span>
+              <span>首发后主方向命中率</span>
               <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">共 ${totalEval} 场</span>
             </div>
             <div class="text-xl sm:text-2xl font-extrabold ${hitRateColor}">${hitRatePct.toFixed(1)}%</div>
