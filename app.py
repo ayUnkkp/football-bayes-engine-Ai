@@ -3233,6 +3233,36 @@ async def execute_single_match_update(
     current_seen_uids = [e["uid"] for e in all_events]
 
     minute_val, clock_label = parse_clock_info(status_obj, norm_status)
+    # 独立保存轻量比赛时钟锚点：每次 /tick 都更新，不创建概率快照。
+    display_clock = str(status_obj.get("displayClock") or "").strip()
+    clock_seconds = max(0, minute_val * 60)
+    mmss = re.match(r"^(\\d{1,3}):(\\d{2})$", display_clock)
+    if mmss:
+        period = int(status_obj.get("period") or 1)
+        clock_seconds = int(mmss.group(1)) * 60 + int(mmss.group(2))
+        if period == 2 and clock_seconds < 45 * 60:
+            clock_seconds += 45 * 60
+    elif norm_status == "IN_PLAY":
+        clock_seconds = minute_val * 60
+    clock_patch = {
+        "status": norm_status,
+        "home_score": home_score,
+        "away_score": away_score,
+        "clock_minute": minute_val,
+        "clock_label": clock_label,
+        "clock_seconds": clock_seconds,
+        "clock_observed_at": now_utc.isoformat(),
+    }
+    try:
+        clock_resp = await client.patch(
+            f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_id}",
+            headers=supa_headers(),
+            json=clock_patch,
+        )
+        clock_resp.raise_for_status()
+    except Exception as exc:
+        print(f"[CLOCK] anchor update failed for {match_id}: {type(exc).__name__}: {exc}")
+
     pxg_payload = compute_incremental_proxy_xg(
         minute=minute_val,
         stats=box_stats,
