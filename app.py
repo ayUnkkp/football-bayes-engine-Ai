@@ -2072,7 +2072,7 @@ def _hazard_rate_at_minute(
     state_opp: MatchStateVector,
     pxg_self: float,
     pxg_opp: float,
-    bayes_creation_mod_self: float = 1.0,
+    bayes_attack_mod_self: float = 1.0,
     lineup_self: Optional[LineupStrengthReport] = None,
     lineup_opp: Optional[LineupStrengthReport] = None,
     substitution_mod_self: float = 1.0,
@@ -2088,11 +2088,11 @@ def _hazard_rate_at_minute(
         0.35,
     )
 
-    # Bayesian posterior replaces the old cumulative proxy-xG heuristic here;
-    # do not count the same shot evidence twice.
-    creation_log_ratio = math.log(clamp(float(bayes_creation_mod_self), 0.80, 1.25))
+    # Combined Bayesian attack posterior replaces the old cumulative proxy-xG heuristic;
+    # chance creation and finishing are separate inputs, so the same shot is not counted twice.
+    attack_log_ratio = math.log(clamp(float(bayes_attack_mod_self), 0.80, 1.25))
     fragile_opp_bonus = 0.14 if (state_opp.score_state in ("LEADING_1", "LEADING_2PLUS") and state_opp.spd > 0.55) else 0.0
-    p_feat = clamp(0.65 * creation_log_ratio + fragile_opp_bonus, -0.25, 0.32)
+    p_feat = clamp(0.65 * attack_log_ratio + fragile_opp_bonus, -0.25, 0.32)
 
     s_feat = 0.0
     if state_self.score_state == "TRAILING_1":
@@ -2146,8 +2146,8 @@ def compute_dynamic_hazard_lambdas(
     proxy_xg_a: float = 0.0,
     substitution_mod_h: float = 1.0,
     substitution_mod_a: float = 1.0,
-    bayes_creation_mod_h: float = 1.0,
-    bayes_creation_mod_a: float = 1.0,
+    bayes_attack_mod_h: float = 1.0,
+    bayes_attack_mod_a: float = 1.0,
 ) -> Tuple[float, float, Dict[str, Any]]:
     # parse_clock_info 已把 90+N 转成绝对分钟；不再把所有补时统一钳制到 90。
     cur_m = float(clamp(minute, 0, 110))
@@ -2196,7 +2196,7 @@ def compute_dynamic_hazard_lambdas(
                 state_opp=dyn_state_a,
                 pxg_self=proxy_xg_h,
                 pxg_opp=proxy_xg_a,
-                bayes_creation_mod_self=bayes_creation_mod_h,
+                bayes_attack_mod_self=bayes_attack_mod_h,
                 lineup_self=lineup_h,
                 lineup_opp=lineup_a,
                 substitution_mod_self=substitution_mod_h,
@@ -2210,7 +2210,7 @@ def compute_dynamic_hazard_lambdas(
                 state_opp=dyn_state_h,
                 pxg_self=proxy_xg_a,
                 pxg_opp=proxy_xg_h,
-                bayes_creation_mod_self=bayes_creation_mod_a,
+                bayes_attack_mod_self=bayes_attack_mod_a,
                 lineup_self=lineup_a,
                 lineup_opp=lineup_h,
                 substitution_mod_self=substitution_mod_a,
@@ -2292,8 +2292,8 @@ def compute_dynamic_hazard_lambdas(
         "lineup_conf_a": lineup_a.confidence,
         "substitution_mod_h": round(float(substitution_mod_h), 3),
         "substitution_mod_a": round(float(substitution_mod_a), 3),
-        "bayes_attack_multiplier_h": round(float(bayes_creation_mod_h), 4),
-        "bayes_attack_multiplier_a": round(float(bayes_creation_mod_a), 4),
+        "bayes_attack_multiplier_h": round(float(bayes_attack_mod_h), 4),
+        "bayes_attack_multiplier_a": round(float(bayes_attack_mod_a), 4),
         "state_vector_h": asdict(state_h),
         "state_vector_a": asdict(state_a),
         "state_tags_h": state_h.tags,
@@ -4014,8 +4014,8 @@ async def execute_single_match_update(
         creation_reliability_a=pxg_payload["creation_reliability_a"],
     )
     # The hazard uses the combined posterior; pure creation remains separately stored.
-    bayes_creation_mod_h = bayes_creation_payload["bayes_attack_multiplier_h"]
-    bayes_creation_mod_a = bayes_creation_payload["bayes_attack_multiplier_a"]
+    bayes_attack_mod_h = bayes_creation_payload["bayes_attack_multiplier_h"]
+    bayes_attack_mod_a = bayes_creation_payload["bayes_attack_multiplier_a"]
 
     if is_manual_force:
         clean_mode = (override_mode or "AUTO").strip().upper()
@@ -4302,8 +4302,8 @@ async def execute_single_match_update(
                 proxy_xg_a=pxg_payload["proxy_xg_a"],
                 substitution_mod_h=cum_sub_h,
                 substitution_mod_a=cum_sub_a,
-                bayes_creation_mod_h=bayes_creation_mod_h,
-                bayes_creation_mod_a=bayes_creation_mod_a,
+                bayes_attack_mod_h=bayes_attack_mod_h,
+                bayes_attack_mod_a=bayes_attack_mod_a,
             )
             extra["bench_mod_h"] = round(cum_sub_h, 3)
             extra["bench_mod_a"] = round(cum_sub_a, 3)
