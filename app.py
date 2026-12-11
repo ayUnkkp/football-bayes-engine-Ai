@@ -3888,6 +3888,15 @@ async def execute_single_match_update(
                 narrative_mode = "LIVE_TICK"
             elif (
                 status_changed
+                and prev_match.get("status") == "SCHEDULED"
+                and norm_status == "IN_PLAY"
+            ):
+                # 首次检测到正式开赛：立即生成第一个滚球快照，不等待15分钟节点。
+                # 即使调度器稍晚在第2-3分钟才检测到，也补做开赛初始滚球更新。
+                trigger_reason = "开赛初始滚球更新"
+                narrative_mode = "LIVE_TICK"
+            elif (
+                status_changed
                 and norm_status == "IN_PLAY"
                 and minute_val >= 45
                 and (
