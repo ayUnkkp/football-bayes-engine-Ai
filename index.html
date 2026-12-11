@@ -827,19 +827,22 @@
       const underdogWinCount = evaluatedList.filter(item => item.ev.isUnderdogWin).length;
       const chalkCount = evaluatedList.filter(item => item.ev.surpriseType === "favorite_win").length;
 
-      const top6ExactCount = evaluatedList.filter(item => item.ev.exactRank0 !== null && item.ev.exactRank0 <= 6).length;
-      const top6ExactPct = (top6ExactCount / totalEval) * 100;
+      // 前6覆盖：实际比分出现在预测概率排名前6；精确命中：实际比分就是模型排名第1的波胆。
+      const top6CoverageCount = evaluatedList.filter(item => item.ev.exactRank0 !== null && item.ev.exactRank0 <= 6).length;
+      const top6CoveragePct = (top6CoverageCount / totalEval) * 100;
+      const exactScoreHitCount = evaluatedList.filter(item => item.ev.exactRank0 === 1).length;
 
+      // 波胆连中纪录只按精确比分命中计算，不再混用胜平负方向命中。
       let currentStreak = 0;
       for (const item of evaluatedList) {
-        if (item.ev.hitInitial) currentStreak += 1;
+        if (item.ev.exactRank0 === 1) currentStreak += 1;
         else break;
       }
 
       let bestStreak = 0;
       let runningStreak = 0;
       for (let i = evaluatedList.length - 1; i >= 0; i--) {
-        if (evaluatedList[i].ev.hitInitial) {
+        if (evaluatedList[i].ev.exactRank0 === 1) {
           runningStreak += 1;
           if (runningStreak > bestStreak) bestStreak = runningStreak;
         } else {
@@ -916,11 +919,11 @@
               </span>
             </div>
             <div class="flex items-baseline gap-2">
-              <span class="text-xl sm:text-2xl font-extrabold text-sky-300">${top6ExactPct.toFixed(1)}%</span>
-              <span class="text-[11px] text-slate-400">前6波胆直接命中</span>
+              <span class="text-xl sm:text-2xl font-extrabold text-sky-300">${top6CoveragePct.toFixed(1)}%</span>
+              <span class="text-[11px] text-slate-400">实际比分前6覆盖率</span>
             </div>
             <div class="text-[11px] text-slate-400">
-              精确命中比分 <strong class="text-slate-200">${top6ExactCount}</strong> 场 · 历史最长 <strong class="text-emerald-300">${bestStreak}</strong> 连中
+              精确命中比分 <strong class="text-slate-200">${exactScoreHitCount}</strong> 场 · 前6覆盖 <strong class="text-slate-200">${top6CoverageCount}</strong> 场 · 历史最长 <strong class="text-emerald-300">${bestStreak}</strong> 连中
             </div>
           </div>
         </div>
