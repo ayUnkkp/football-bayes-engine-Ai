@@ -662,36 +662,70 @@
       const actualOutcome = hs > as ? "HOME" : (hs === as ? "DRAW" : "AWAY");
       const actualLabel = hs > as ? `${m.home_team} 胜` : (hs === as ? "平局" : `${m.away_team} 胜`);
 
+      // 冷门判断只使用明确标记的赛前自动快照，绝不回退到滚球快照。
       const prematchAutoSnaps = snaps.filter(s => !getMeta(s).is_manual_force && isPrematchSnapshot(s));
-      const initialSnap = prematchAutoSnaps[0] || snaps.find(s => !getMeta(s).is_manual_force) || snaps[0] || null;
+      const initialSnap = prematchAutoSnaps[0] || null;
       const finalSnap = snaps[snaps.length - 1] || null;
 
       if (!initialSnap) {
-        return { hasSnaps: false, hs, as, actualOutcome, actualLabel };
+        return { hasSnaps: false, hs, as, actualOutcome, actualLabel, noPrematchReason: "缺少有效赛前自动预测快照" };
       }
 
-      const pH0 = Number(initialSnap.prob_home || 0);
-      const pD0 = Number(initialSnap.prob_draw || 0);
-      const pA0 = Number(initialSnap.prob_away || 0);
+      const rawProbs = [initialSnap.prob_home, initialSnap.prob_draw, initialSnap.prob_away].map(Number);
+      const probSum = rawProbs.reduce((sum, p) => sum + p, 0);
+      if (rawProbs.some(p => !Number.isFinite(p) || p < 0 || p > 1) || probSum < 0.90 || probSum > 1.10) {
+        return { hasSnaps: false, hs, as, actualOutcome, actualLabel, noPrematchReason: "赛前胜平负概率缺失或总和异常" };
+      }
 
+      // 允许小幅四舍五入误差，归一化后再比较。
+      const [pH0, pD0, pA0] = rawProbs.map(p => p / probSum);
       const max0 = Math.max(pH0, pD0, pA0);
       const pred0 = pH0 === max0 ? "HOME" : (pD0 === max0 ? "DRAW" : "AWAY");
       const pred0Label = pred0 === "HOME" ? `${m.home_team} 胜` : (pred0 === "DRAW" ? "平局" : `${m.away_team} 胜`);
       const hitInitial = pred0 === actualOutcome;
-
       const actualProb0 = actualOutcome === "HOME" ? pH0 : (actualOutcome === "DRAW" ? pD0 : pA0);
 
-      let surpriseTag = "常规预期";
+      const favoriteProb = Math.max(pH0, pA0);
+      const underdogProb = Math.min(pH0, pA0);
+      const favoriteOutcome = pH0 >= pA0 ? "HOME" : "AWAY";
+      const underdogOutcome = favoriteOutcome === "HOME" ? "AWAY" : "HOME";
+      const favoriteGap = favoriteProb - underdogProb;
+      const isUnderdogWin = actualOutcome !== "DRAW" && actualOutcome === underdogOutcome;
+      const isClearUnderdog = isUnderdogWin && favoriteGap >= 0.10;
+
+      let surpriseTag = "常规结果";
       let surpriseBadgeClass = "bg-sky-500/20 text-sky-300 border-sky-500/40";
-      if (actualProb0 >= 0.50) {
-        surpriseTag = "高胜算正路";
+      let surpriseType = "normal";
+      if (actualOutcome === "DRAW") {
+        if (pD0 < 0.12) {
+          surpriseTag = "意外平局";
+          surpriseBadgeClass = "bg-amber-500/20 text-amber-300 border-amber-500/40";
+          surpriseType = "unexpected_draw";
+        } else {
+          surpriseTag = "正常平局";
+          surpriseBadgeClass = "bg-sky-500/20 text-sky-300 border-sky-500/40";
+          surpriseType = "normal_draw";
+        }
+      } else if (!isUnderdogWin) {
+        surpriseTag = favoriteGap < 0.08 ? "均势一方获胜" : "正路兑现";
         surpriseBadgeClass = "bg-emerald-500/20 text-emerald-300 border-emerald-500/40";
-      } else if (actualProb0 < 0.20) {
+        surpriseType = "favorite_win";
+      } else if (!isClearUnderdog) {
+        surpriseTag = "弱势方获胜";
+        surpriseBadgeClass = "bg-sky-500/20 text-sky-300 border-sky-500/40";
+        surpriseType = "minority_win";
+      } else if (underdogProb < 0.15 && favoriteGap >= 0.20) {
         surpriseTag = "冷门爆出";
         surpriseBadgeClass = "bg-rose-500/20 text-rose-300 border-rose-500/40";
-      } else if (actualProb0 < 0.32) {
-        surpriseTag = "偏冷赛果";
+        surpriseType = "major_upset";
+      } else if (underdogProb < 0.25 && favoriteGap >= 0.12) {
+        surpriseTag = "偏冷获胜";
         surpriseBadgeClass = "bg-amber-500/20 text-amber-300 border-amber-500/40";
+        surpriseType = "mild_upset";
+      } else {
+        surpriseTag = "弱势方获胜";
+        surpriseBadgeClass = "bg-sky-500/20 text-sky-300 border-sky-500/40";
+        surpriseType = "minority_win";
       }
 
       const isOver7 = hs > 7 || as > 7;
@@ -731,7 +765,8 @@
         initialSnap, finalSnap,
         pH0, pD0, pA0,
         pred0, pred0Label, hitInitial,
-        actualProb0, surpriseTag, surpriseBadgeClass,
+        actualProb0, surpriseTag, surpriseBadgeClass, surpriseType,
+        favoriteProb, underdogProb, favoriteGap, isUnderdogWin, isClearUnderdog,
         exactKey, exactProb0, exactRank0,
         maxSwingIdx, maxSwingVal, turningIndices,
       };
@@ -768,9 +803,11 @@
       const hitCount = evaluatedList.filter(item => item.ev.hitInitial).length;
       const hitRatePct = (hitCount / totalEval) * 100;
 
-      const bigUpsetCount = evaluatedList.filter(item => item.ev.actualProb0 < 0.20).length;
-      const mildUpsetCount = evaluatedList.filter(item => item.ev.actualProb0 >= 0.20 && item.ev.actualProb0 < 0.32).length;
-      const chalkCount = evaluatedList.filter(item => item.ev.actualProb0 >= 0.50).length;
+      const bigUpsetCount = evaluatedList.filter(item => item.ev.surpriseType === "major_upset").length;
+      const mildUpsetCount = evaluatedList.filter(item => item.ev.surpriseType === "mild_upset").length;
+      const unexpectedDrawCount = evaluatedList.filter(item => item.ev.surpriseType === "unexpected_draw").length;
+      const underdogWinCount = evaluatedList.filter(item => item.ev.isUnderdogWin).length;
+      const chalkCount = evaluatedList.filter(item => item.ev.surpriseType === "favorite_win").length;
 
       const top6ExactCount = evaluatedList.filter(item => item.ev.exactRank0 !== null && item.ev.exactRank0 <= 6).length;
       const top6ExactPct = (top6ExactCount / totalEval) * 100;
@@ -831,14 +868,14 @@
           <div class="p-3 sm:p-3.5 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-1">
             <div class="flex items-center justify-between text-[11px] text-slate-400">
               <span>冷门场次统计</span>
-              <span class="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[10px]">胜算小于20%</span>
+              <span class="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[10px]">仅统计明显弱势方获胜</span>
             </div>
             <div class="flex items-baseline gap-2">
-              <span class="text-xl sm:text-2xl font-extrabold text-rose-300">${bigUpsetCount} 场</span>
-              <span class="text-[11px] text-amber-300">另有 ${mildUpsetCount} 场偏冷</span>
+              <span class="text-xl sm:text-2xl font-extrabold text-rose-300">${bigUpsetCount} 场冷门</span>
+              <span class="text-[11px] text-amber-300">${mildUpsetCount} 场偏冷</span>
             </div>
             <div class="text-[11px] text-slate-400">
-              高胜算正路兑现 <strong class="text-emerald-300">${chalkCount}</strong> 场
+              意外平局 <strong class="text-amber-300">${unexpectedDrawCount}</strong> 场 · 弱势方胜出共 <strong class="text-slate-200">${underdogWinCount}</strong> 场 · 正路兑现 <strong class="text-emerald-300">${chalkCount}</strong> 场
             </div>
           </div>
 
