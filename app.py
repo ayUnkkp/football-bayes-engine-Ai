@@ -3878,7 +3878,17 @@ async def execute_single_match_update(
             elif score_changed:
                 trigger_reason = "比分变化战况更新"
                 narrative_mode = "LIVE_TICK"
-            elif status_changed and norm_status == "IN_PLAY":
+            elif (
+                status_changed
+                and norm_status == "IN_PLAY"
+                and minute_val >= 45
+                and (
+                    prev_match.get("status") == "PAUSED"
+                    or "HALFTIME" in completed_auto_modes
+                )
+            ):
+                # 只有确认经历过中场休息，且比赛时钟已进入下半场，才标记下半场开球。
+                # 首次在第1-45分钟识别到 IN_PLAY，不能误报为下半场开球。
                 trigger_reason = "下半场开球节点"
                 narrative_mode = "LIVE_TICK"
             elif late_game_tick:
