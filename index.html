@@ -2140,9 +2140,12 @@
             ctx.fillStyle = isLight ? "rgba(2, 132, 199, 0.06)" : "rgba(56, 189, 248, 0.045)";
             ctx.fillRect(chartArea.left, top, chartArea.width, bottom - top);
           } else {
-            const liveStartPixel = splitIdx > 0
-              ? (xAxis.getPixelForValue(chartXValues[splitIdx - 1]) + xAxis.getPixelForValue(chartXValues[splitIdx])) / 2
-              : chartArea.left;
+            // The phase boundary is kickoff (minute 0), not halfway to the first
+            // live snapshot. The first live snapshot may arrive at 10', 20', etc.
+            const liveStartPixel = Math.max(
+              chartArea.left,
+              Math.min(chartArea.right, xAxis.getPixelForValue(0))
+            );
 
             if (splitIdx > 0) {
               ctx.fillStyle = isLight ? "rgba(2, 132, 199, 0.06)" : "rgba(56, 189, 248, 0.045)";
@@ -2291,13 +2294,14 @@
 
       // Position by match minute, not snapshot index: one-minute polling late in the match
       // must not distort the horizontal time proportions.
-      const liveStartX = 8;
+      const kickoffX = 0;
       const preCount = Math.max(1, plotPreFlags.filter(Boolean).length);
-      let lastLiveX = liveStartX;
+      let lastLiveX = kickoffX;
       const chartXValues = snaps.map((s, idx) => {
         if (plotPreFlags[idx]) {
           const preIndex = plotPreFlags.slice(0, idx + 1).filter(Boolean).length;
-          return 2 + (preIndex / (preCount + 1)) * 5;
+          // Prematch snapshots occupy a compact lead-in before kickoff.
+          return -7 + (preIndex / (preCount + 1)) * 6;
         }
         const meta = getMeta(s);
         const clockText = String(meta.clock_label || "");
@@ -2311,7 +2315,7 @@
           : (Number.isFinite(directMinute) && directMinute > 0 ? directMinute : null);
         // Missing clock data must not fall back to snapshot index: polling frequency
         // is not elapsed match time. Keep that point at the last known match minute.
-        const rawX = minute !== null ? liveStartX + minute : lastLiveX;
+        const rawX = minute !== null ? minute : lastLiveX;
         lastLiveX = Math.max(lastLiveX, rawX);
         return lastLiveX;
       });
@@ -2477,8 +2481,8 @@
                 autoSkip: true,
                 maxTicksLimit: isMobile ? 5 : 8,
                 callback: (value, index) => {
-                  if (value < liveStartX) return index === 0 ? "赛前" : "";
-                  return `${Math.max(0, Math.round(value - liveStartX))}'`;
+                  if (value < kickoffX) return index === 0 ? "赛前" : "";
+                  return `${Math.max(0, Math.round(value - kickoffX))}'`;
                 },
                 padding: 4,
                 font: { size: 10 },
@@ -2507,7 +2511,7 @@
       const expandBtn = document.getElementById("probChartExpand");
 
       const hasPrematchPoints = plotPreFlags.some(Boolean);
-      const axisMin = hasPrematchPoints ? 0 : liveStartX;
+      const axisMin = hasPrematchPoints ? -8 : kickoffX;
       const latestIndex = Math.max(axisMin, ...chartXValues);
       let viewMin = axisMin;
       let viewMax = latestIndex;
