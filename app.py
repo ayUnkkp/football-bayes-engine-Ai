@@ -19,6 +19,7 @@ from form_adjustment import calculate_recent_form_lambdas
 from match_context import apply_pre_match_context, team_schedule_context
 from bayesian_evidence import reconcile_delayed_goal_sot
 from learning_queue import finished_matches_pending_learning
+from snapshot_persistence import ensure_successful_writes
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -2477,6 +2478,19 @@ def update_bayesian_creation_state(
             + 0.25 * math.log(finishing_multiplier)
         )
 
+        evidence_added = reliability > 0.0 and (
+            float(delta_xg or 0.0) > 0.0 or float(correction_xg or 0.0) > 0.0
+        )
+        exposure_added = reliability > 0.0 and elapsed_min > 0.0
+        posterior_changed = abs(alpha - float(old_creation.get("alpha", prior_alpha))) > 1e-9 or abs(
+            beta - float(old_creation.get("beta", prior_beta))
+        ) > 1e-9
+        update_status = (
+            "EVIDENCE_AND_EXPOSURE_UPDATED" if evidence_added and exposure_added
+            else "EVIDENCE_UPDATED" if evidence_added
+            else "EXPOSURE_UPDATED" if exposure_added
+            else "NO_NEW_EVIDENCE"
+        )
         result[f"bayes_creation_state_{side}"] = {
             "alpha": round(alpha, 6),
             "beta": round(beta, 6),
@@ -2485,6 +2499,9 @@ def update_bayesian_creation_state(
             "evidence_reliability": reliability,
             "last_minute": max(last_minute, float(minute)),
             "exposure_min_added": round(elapsed_min if reliability > 0.0 else 0.0, 2),
+            "update_status": update_status,
+            "posterior_changed": posterior_changed,
+            "evidence_added": evidence_added,
         }
         result[f"bayes_creation_multiplier_{side}"] = round(creation_multiplier, 4)
         result[f"bayes_finishing_state_{side}"] = {
@@ -5430,7 +5447,7 @@ async def execute_single_match_update(
     if narrative_mode in ("PREMATCH_INITIAL", "PREMATCH_6H", "PREMATCH_INTEL", "LINEUP", "HALFTIME", "FULLTIME") or not prev_match.get("ai_summary") or is_manual_force:
         patch_body["ai_summary"] = ai_analysis_text
 
-    await asyncio.gather(
+    snapshot_response, match_response = await asyncio.gather(
         client.post(
             f"{SUPABASE_URL}/rest/v1/prediction_snapshots",
             headers=supa_headers(),
@@ -5441,6 +5458,11 @@ async def execute_single_match_update(
             headers=supa_headers(),
             json=patch_body,
         ),
+    )
+    ensure_successful_writes(
+        (("prediction_snapshots insert", snapshot_response),
+         ("matches_history patch", match_response)),
+        match_id,
     )
 
     learned_summary = None
