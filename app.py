@@ -4887,6 +4887,84 @@ async def execute_single_match_update(
         print(f"[CLOCK] anchor update failed for {match_id}: {type(exc).__name__}: {exc}")
 
     if not need_summary:
+        # Refresh only the visible live box score on every /tick pass.
+        # This patches the latest snapshot's metadata in place: no new prediction
+        # snapshot, no Bayesian evidence update, and no score-matrix recalculation.
+        if norm_status in ("IN_PLAY", "PAUSED") and last_snap:
+            try:
+                if clean_espn_id.isdigit() and league_slug != "db_fallback":
+                    live_sum_url = f"{ESPN_BASE}/{league_slug}/summary?event={clean_espn_id}"
+                    live_sum_resp = await client.get(
+                        live_sum_url, timeout=8.0, headers=ESPN_HEADERS
+                    )
+                    if live_sum_resp.status_code == 200:
+                        live_summary = live_sum_resp.json()
+                        live_stats = extract_all_boxscore_stats(live_summary, home_team_id)
+                        live_events = extract_concrete_events(
+                            live_summary, home_team_id, home_team, away_team
+                        )
+
+                        # A confirmed non-own goal must be represented by at least
+                        # one SOT, even if ESPN's cumulative box score lags the event.
+                        for side, side_key in (("h", "HOME"), ("a", "AWAY")):
+                            raw_sot = live_stats.get(f"sot_{side}")
+                            raw_shots = live_stats.get(f"shots_{side}")
+                            event_goals = sum(
+                                1 for event in live_events
+                                if event.get("type") == "goal"
+                                and not event.get("is_own_goal")
+                                and event.get("side_key") == side_key
+                            )
+                            if raw_sot is not None or event_goals > 0:
+                                try:
+                                    live_stats[f"sot_{side}"] = max(
+                                        int(raw_sot or 0), event_goals
+                                    )
+                                except (TypeError, ValueError):
+                                    live_stats[f"sot_{side}"] = event_goals
+                            if live_stats.get(f"sot_{side}") is not None:
+                                try:
+                                    live_stats[f"shots_{side}"] = max(
+                                        int(raw_shots or 0),
+                                        int(live_stats[f"sot_{side}"]),
+                                    )
+                                except (TypeError, ValueError):
+                                    live_stats[f"shots_{side}"] = live_stats[f"sot_{side}"]
+
+                        latest_top_scores = dict(last_snap.get("top_scores") or {})
+                        latest_meta = dict(latest_top_scores.get("_dfis_meta") or {})
+                        live_stat_keys = (
+                            "poss_h", "poss_a", "shots_h", "shots_a",
+                            "sot_h", "sot_a", "corners_h", "corners_a",
+                            "fouls_h", "fouls_a", "offsides_h", "offsides_a",
+                            "saves_h", "saves_a", "yellow_h", "yellow_a",
+                            "red_h", "red_a", "pass_pct_h", "pass_pct_a",
+                        )
+                        for key in live_stat_keys:
+                            if live_stats.get(key) is not None:
+                                latest_meta[key] = live_stats[key]
+                        latest_meta["live_stats_updated_at"] = now_utc.isoformat()
+                        latest_meta["live_stats_source"] = "ESPN"
+                        latest_top_scores["_dfis_meta"] = latest_meta
+
+                        snap_match_id = str(last_snap.get("match_id") or match_id)
+                        snap_created_at = str(last_snap.get("created_at") or "")
+                        if snap_created_at:
+                            snap_filter = (
+                                f"match_id=eq.{urllib.parse.quote(snap_match_id, safe='')}"
+                                f"&created_at=eq.{urllib.parse.quote(snap_created_at, safe='')}"
+                            )
+                            stats_patch = await client.patch(
+                                f"{SUPABASE_URL}/rest/v1/prediction_snapshots?{snap_filter}",
+                                headers=supa_headers(),
+                                json={"top_scores": latest_top_scores},
+                            )
+                            ensure_successful_writes(
+                                (("live stats metadata patch", stats_patch),), match_id
+                            )
+            except Exception as exc:
+                print(f"[LIVE_STATS] refresh failed for {match_id}: {type(exc).__name__}: {exc}")
+
         if (
             not is_manual_force
             and norm_status == "FINISHED"
