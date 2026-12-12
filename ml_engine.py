@@ -332,7 +332,7 @@ def _calibrated_probs(probabilities: np.ndarray, temperature: float,
 
 
 def train_probability_calibrator(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
-    """Fit a conservative 1X2 post-model calibrator on chronological archived forecasts."""
+    """Fit a conservative 1X2 calibrator with train-only tuning and held-out validation."""
     usable = [item for row in rows if (item := _probability_row(row)) is not None]
     usable.sort(key=lambda item: item[0])
     n = len(usable)
@@ -354,51 +354,56 @@ def train_probability_calibrator(rows: Sequence[Dict[str, Any]]) -> Dict[str, An
 
     x_train, y_train = arrays(train)
     x_valid, y_valid = arrays(valid)
-    observed = np.bincount(y_train, minlength=3).astype(float) / len(y_train)
-    mean_predicted = np.mean(x_train, axis=0)
-    # Empirical prior correction is centered and shrunk to avoid overreacting.
-    raw_bias = np.log(np.clip(observed, 1e-5, 1.0) / np.clip(mean_predicted, 1e-5, 1.0))
-    raw_bias -= float(np.mean(raw_bias))
 
     def nll(probs: np.ndarray, labels: np.ndarray) -> float:
         return float(-np.mean(np.log(np.clip(probs[np.arange(len(labels)), labels], 1e-9, 1.0))))
 
-    baseline = nll(x_valid, y_valid)
-    best = (baseline, 1.0, [0.0, 0.0, 0.0])
+    observed_train = np.bincount(y_train, minlength=3).astype(float) / len(y_train)
+    mean_train = np.mean(x_train, axis=0)
+    raw_bias_train = np.log(
+        np.clip(observed_train, 1e-5, 1.0) / np.clip(mean_train, 1e-5, 1.0)
+    )
+    raw_bias_train -= float(np.mean(raw_bias_train))
+
+    # Tune only on the training partition. The validation partition is untouched
+    # until the single final comparison, avoiding selection on the holdout.
+    best_train = (nll(x_train, y_train), 1.0, [0.0, 0.0, 0.0], 0.0)
     for temperature in np.arange(0.65, 1.56, 0.05):
         for strength in (0.0, 0.25, 0.50, 0.75, 1.0):
-            bias = raw_bias * strength
-            score = nll(_calibrated_probs(x_valid, float(temperature), bias), y_valid)
-            if score < best[0]:
-                best = (score, float(temperature), [float(v) for v in bias])
-    improvement = (baseline - best[0]) / max(1e-9, baseline)
-    if not math.isfinite(improvement) or improvement <= 0.005:
+            bias = raw_bias_train * strength
+            score = nll(_calibrated_probs(x_train, float(temperature), bias), y_train)
+            if score < best_train[0]:
+                best_train = (score, float(temperature),
+                              [float(v) for v in bias], float(strength))
+
+    baseline = nll(x_valid, y_valid)
+    validation_score = nll(
+        _calibrated_probs(x_valid, best_train[1], best_train[2]), y_valid
+    )
+    improvement = (baseline - validation_score) / max(1e-9, baseline)
+    if not math.isfinite(improvement) or improvement <= 0.01:
         return {**empty, "validation_count": len(valid),
                 "baseline_log_loss": round(baseline, 6),
-                "calibrated_log_loss": round(best[0], 6),
+                "calibrated_log_loss": round(validation_score, 6),
                 "validation_improvement": round(improvement, 6),
                 "reason": "no_out_of_sample_gain"}
 
-    # Refit the simple prior correction on all eligible historical forecasts.
+    # Refit only the class-prior bias on all eligible raw forecasts, keeping
+    # the temperature and shrinkage strength selected on the training partition.
     x_all, y_all = arrays(usable)
     observed_all = np.bincount(y_all, minlength=3).astype(float) / len(y_all)
     mean_all = np.mean(x_all, axis=0)
-    bias_all = np.log(np.clip(observed_all, 1e-5, 1.0) / np.clip(mean_all, 1e-5, 1.0))
-    bias_all -= float(np.mean(bias_all))
-    # Keep the validated shrinkage strength and temperature, not an in-sample optimum.
-    validated_strength = min(
-        (0.0, 0.25, 0.50, 0.75, 1.0),
-        key=lambda strength: abs(
-            np.asarray(best[2]) - raw_bias * strength
-        ).sum(),
+    bias_all = np.log(
+        np.clip(observed_all, 1e-5, 1.0) / np.clip(mean_all, 1e-5, 1.0)
     )
-    final_bias = [float(v * validated_strength) for v in bias_all]
+    bias_all -= float(np.mean(bias_all))
+    final_bias = [float(v * best_train[3]) for v in bias_all]
     return {
         "enabled": True, "version": PROBABILITY_CALIBRATOR_VERSION,
         "sample_count": n, "validation_count": len(valid),
-        "temperature": best[1], "bias": final_bias,
+        "temperature": best_train[1], "bias": final_bias,
         "validation_baseline_log_loss": round(baseline, 6),
-        "validation_calibrated_log_loss": round(best[0], 6),
+        "validation_calibrated_log_loss": round(validation_score, 6),
         "validation_improvement": round(improvement, 6),
         "trained_through": usable[-1][0],
     }
