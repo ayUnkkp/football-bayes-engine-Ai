@@ -672,6 +672,7 @@ def select_realistic_score(
     away_form: Optional[Dict[str, Any]] = None,
     lineup_home: Optional[Dict[str, Any]] = None,
     lineup_away: Optional[Dict[str, Any]] = None,
+    lineup_confirmed: bool = False,
     openness_score: Optional[float] = None,
     uncertainty_score: Optional[float] = None,
 ) -> Optional[Dict[str, Any]]:
@@ -829,7 +830,11 @@ def select_realistic_score(
     )
     same_as_top = f"{selected_h}-{selected_a}" == model_top_score
     form_available = h_form_net is not None and a_form_net is not None
-    lineup_available = bool(lineup_home or lineup_away)
+    lineup_available = bool(
+        lineup_confirmed
+        or int(lh_report.get("key_starters_in_count") or 0) > 0
+        or int(la_report.get("key_starters_in_count") or 0) > 0
+    )
 
     return {
         "home_goals": selected_h,
@@ -4706,6 +4711,7 @@ async def execute_single_match_update(
             away_form=away_form,
             lineup_home=asdict(lineup_h),
             lineup_away=asdict(lineup_a),
+            lineup_confirmed=bool(box_stats.get("lineup_confirmed")),
             openness_score=openness_score,
             uncertainty_score=uncertainty_score,
         )
