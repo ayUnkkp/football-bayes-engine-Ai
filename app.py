@@ -573,12 +573,15 @@ def compute_outcome_and_matrix(
         for a in range(8)
     }
 
+    top_exact = max(norm_entries, key=lambda item: item[4]) if norm_entries else None
     tail_summary = {
         "tail_matrix_0_7": round(p_matrix_0_7, 6),
         "tail_home_8plus": round(p_home_only_8plus, 6),
         "tail_away_8plus": round(p_away_only_8plus, 6),
         "tail_joint_8plus": round(p_joint_8plus, 6),
         "tail_other_overflow": round(p_home_only_8plus + p_away_only_8plus + p_joint_8plus, 6),
+        "most_likely_score": f"{top_exact[2]}-{top_exact[3]}" if top_exact else None,
+        "most_likely_score_probability": round(top_exact[4], 8) if top_exact else None,
         "env_coupling_gamma": round(gamma, 4),
         "negbin_r_h": r_h,
         "negbin_r_a": r_a,
@@ -663,6 +666,7 @@ def select_realistic_score(
     prob_away: float,
     home_team: str = "主队",
     away_team: str = "客队",
+    tail_summary: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Select the most likely exact score directly from the model's joint score
@@ -680,29 +684,42 @@ def select_realistic_score(
     except (TypeError, ValueError):
         return None
 
-    candidates: List[Tuple[int, int, float]] = []
-    for key, raw_prob in (score_matrix or {}).items():
-        match = re.fullmatch(r"(\d+)-(\d+)", str(key).strip())
-        if not match:
-            continue
-        h, a = int(match.group(1)), int(match.group(2))
-        if h > 7 or a > 7:
-            continue
+    # Prefer the exact argmax from the complete 0-15 joint distribution.
+    # Older snapshots/callers without this summary fall back to the visible 0-7 matrix.
+    selected: Optional[Tuple[int, int, float]] = None
+    summary = tail_summary or {}
+    top_key = str(summary.get("most_likely_score") or "").strip()
+    top_match = re.fullmatch(r"(\d+)-(\d+)", top_key)
+    if top_match:
         try:
-            probability = max(0.0, float(raw_prob))
+            top_h, top_a = int(top_match.group(1)), int(top_match.group(2))
+            top_p = max(0.0, float(summary.get("most_likely_score_probability") or 0.0))
+            if top_p > 0.0:
+                selected = (top_h, top_a, top_p)
         except (TypeError, ValueError):
-            continue
-        if probability > 0.0:
-            candidates.append((h, a, probability))
+            selected = None
 
-    if not candidates:
-        return None
+    if selected is None:
+        candidates: List[Tuple[int, int, float]] = []
+        for key, raw_prob in (score_matrix or {}).items():
+            match = re.fullmatch(r"(\d+)-(\d+)", str(key).strip())
+            if not match:
+                continue
+            h, a = int(match.group(1)), int(match.group(2))
+            if h > 7 or a > 7:
+                continue
+            try:
+                probability = max(0.0, float(raw_prob))
+            except (TypeError, ValueError):
+                continue
+            if probability > 0.0:
+                candidates.append((h, a, probability))
+        if not candidates:
+            return None
+        selected = max(candidates, key=lambda item: item[2])
 
-    # No outcome-first filter, no forced BTTS, no expected-total or margin
-    # preference. The highest exact-score probability wins.
-    selected_h, selected_a, selected_probability = max(
-        candidates, key=lambda item: item[2]
-    )
+    selected_h, selected_a, selected_probability = selected
+
     best_outcome, best_outcome_prob = max(probs.items(), key=lambda item: item[1])
     second_outcome_prob = sorted(probs.values(), reverse=True)[1]
     direction_gap = max(0.0, best_outcome_prob - second_outcome_prob)
@@ -4523,6 +4540,7 @@ async def execute_single_match_update(
             prob_away=p_a,
             home_team=home_team,
             away_team=away_team,
+            tail_summary=tail,
         )
 
     # 仅在本次确实由固定15分钟节点触发时，才将该节点标记为完成。
