@@ -4094,10 +4094,13 @@ def compute_updated_ratings_pair(
     proc_a = process_signal("a")
     momentum_h = clamp(float(pf.get("momentum_signal_h") or 0.0), -1.0, 1.0)
     momentum_a = clamp(float(pf.get("momentum_signal_a") or 0.0), -1.0, 1.0)
-    # Shot accuracy is a weak attacking-process proxy, not evidence about the
-    # opponent's defensive ability. Keep it out of the conceded-goal update.
-    z_h_attack = clamp(0.90 * z_h + 0.06 * proc_h + 0.04 * momentum_h, -2.5, 2.5)
-    z_a_attack = clamp(0.90 * z_a + 0.06 * proc_a + 0.04 * momentum_a, -2.5, 2.5)
+    # LFMS is a low-weight, outcome-checked process feature. It is not treated
+    # as a goal or as permanent team strength by itself.
+    lfms_h = clamp(float(pf.get("lead_fragility_signal_h") or 0.0), 0.0, 1.0)
+    lfms_a = clamp(float(pf.get("lead_fragility_signal_a") or 0.0), 0.0, 1.0)
+    # Shot accuracy and live control-shift evidence remain weak process proxies.
+    z_h_attack = clamp(0.88 * z_h + 0.06 * proc_h + 0.04 * momentum_h + 0.02 * lfms_h, -2.5, 2.5)
+    z_a_attack = clamp(0.88 * z_a + 0.06 * proc_a + 0.04 * momentum_a + 0.02 * lfms_a, -2.5, 2.5)
 
     # Mild mean reversion prevents multiplicative ratings from drifting away
     # from neutral indefinitely after many noisy single-match updates.
@@ -4331,6 +4334,8 @@ async def persist_learned_match(
                 "sot_a": get_snap_meta(snaps[-1]).get("sot_a"),
                 "momentum_signal_h": max((float((get_snap_meta(s).get("comeback_momentum") or {}).get("momentum_multiplier_h") or 1.0) - 1.0 for s in snaps), default=0.0),
                 "momentum_signal_a": max((float((get_snap_meta(s).get("comeback_momentum") or {}).get("momentum_multiplier_a") or 1.0) - 1.0 for s in snaps), default=0.0),
+                "lead_fragility_signal_h": max((float((((get_snap_meta(s).get("lead_fragility_momentum_shift") or {}).get("home") or {}).get("fragility") or 0.0) for s in snaps), default=0.0),
+                "lead_fragility_signal_a": max((float((((get_snap_meta(s).get("lead_fragility_momentum_shift") or {}).get("away") or {}).get("fragility") or 0.0) for s in snaps), default=0.0),
             } if snaps else None
         ),
     )
