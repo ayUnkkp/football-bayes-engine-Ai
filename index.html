@@ -2148,12 +2148,14 @@
         return 2.5;
       });
 
-      if (probChartInstance && probChartInstance.canvas === canvas) {
+      if (probChartInstance && probChartInstance.canvas === canvas && probChartInstance.$dfisMatchId === m.match_id) {
         const chart = probChartInstance;
         const oldLength = chart.data.labels.length;
         const oldMax = chart.options.scales?.x?.max;
         const wasFollowingLatest = oldMax == null || Number(oldMax) >= oldLength - 1;
         chart.data.labels = labelsNow;
+        chart.data.datasets[0].label = `${m.home_team} 胜 (%)`;
+        chart.data.datasets[2].label = `${m.away_team} 胜 (%)`;
         chart.data.datasets[0].data = probChartDataContext.snaps.map(s => Number(((s.prob_home || 0) * 100).toFixed(1)));
         chart.data.datasets[1].data = probChartDataContext.snaps.map(s => Number(((s.prob_draw || 0) * 100).toFixed(1)));
         chart.data.datasets[2].data = probChartDataContext.snaps.map(s => Number(((s.prob_away || 0) * 100).toFixed(1)));
@@ -2523,6 +2525,7 @@
           },
         },
       });
+      probChartInstance.$dfisMatchId = m.match_id;
 
       const chartWrap = document.getElementById("probabilityChartWrap");
       const zoomInBtn = document.getElementById("probChartZoomIn");
