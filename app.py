@@ -4703,7 +4703,7 @@ async def backfill_recent_player_performances(
             feature_data.get("player_performance_backfill_attempted_at")
             or feature_data.get("player_performance_collected_at")
         )
-        if attempted and feature_data.get("player_performance_parser_version") == "espn-rosters-v2":
+        if attempted and feature_data.get("player_performance_parser_version") == "espn-rosters-v3":
             try:
                 attempted_at = _parse_iso_utc(str(attempted))
                 if attempted_at and now_utc - attempted_at < timedelta(hours=6):
@@ -4769,7 +4769,7 @@ async def backfill_recent_player_performances(
             )
             meta["player_performance_collected_at"] = attempted_at
             meta["player_performance_backfill_attempted_at"] = attempted_at
-            meta["player_performance_parser_version"] = "espn-rosters-v2"
+            meta["player_performance_parser_version"] = "espn-rosters-v3"
             if error:
                 meta["player_performance_backfill_error"] = error[:240]
             else:

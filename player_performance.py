@@ -131,7 +131,7 @@ def _clock_minute(value: Any) -> Optional[float]:
 
 
 def _roster_minutes(entry: Dict[str, Any]) -> Optional[float]:
-    """Use explicit ESPN minutes first; otherwise derive from substitution clocks."""
+    """Use explicit ESPN minutes, then infer from the player's substitution plays."""
     stats = _row_stats(entry, [])
     for key in ("minutes", "minutesplayed", "mins"):
         value = _number(stats.get(key))
@@ -146,7 +146,24 @@ def _roster_minutes(entry: Dict[str, Any]) -> Optional[float]:
     in_minute = _clock_minute(sub_in) if isinstance(sub_in, dict) and in_did else None
     out_minute = _clock_minute(sub_out) if isinstance(sub_out, dict) and out_did else None
 
-    # Boolean-only substitution flags do not contain a recoverable clock.
+    # ESPN often represents subbedIn/subbedOut as booleans and places the
+    # actual substitution clock in roster[].plays[].substitution.
+    play_minutes: List[float] = []
+    for play in entry.get("plays") or []:
+        if not isinstance(play, dict) or not play.get("substitution"):
+            continue
+        substitution = play.get("substitution")
+        minute = _clock_minute(substitution if isinstance(substitution, dict) else play)
+        if minute is None:
+            minute = _clock_minute(play)
+        if minute is not None:
+            play_minutes.append(minute)
+    play_minutes.sort()
+    if in_did and in_minute is None and play_minutes:
+        in_minute = play_minutes[0]
+    if out_did and out_minute is None and play_minutes:
+        out_minute = play_minutes[-1]
+
     if out_did and out_minute is None:
         return None
     if starter:
@@ -154,7 +171,6 @@ def _roster_minutes(entry: Dict[str, Any]) -> Optional[float]:
     if in_did and in_minute is not None:
         return max(0.0, (out_minute if out_minute is not None else 90.0) - in_minute)
     return None
-
 
 def extract_player_match_performances(
     summary_data: Dict[str, Any], home_team_id: str
@@ -262,9 +278,12 @@ def extract_player_match_performances(
             out_did = bool(sub_out.get("didSub")) if isinstance(sub_out, dict) else bool(sub_out)
             appeared = bool(entry.get("starter")) or in_did or out_did
             row_stats = _row_stats(entry, entry.get("keys") or entry.get("statNames") or [])
+            minutes = _roster_minutes(entry)
             if not (athlete.get("id") or athlete.get("displayName") or athlete.get("fullName")):
                 continue
-            if not (appeared or row_stats):
+            # ESPN may include unused substitutes with an all-zero stats array.
+            # Do not archive them as match performers unless they actually appeared.
+            if not appeared and not (minutes is not None and minutes > 0):
                 continue
             stable_id = add_record(
                 athlete, entry, team_id, team_side, team_name,
@@ -282,7 +301,6 @@ def extract_player_match_performances(
             record["team_id"] = team_id or record.get("team_id")
             record["team_side"] = team_side
             record["team"] = team_name or record.get("team")
-            minutes = _roster_minutes(entry)
             if minutes is not None and not any(
                 _number(record["raw_stats"].get(key)) is not None
                 for key in ("minutes", "minutesplayed", "mins", "min")

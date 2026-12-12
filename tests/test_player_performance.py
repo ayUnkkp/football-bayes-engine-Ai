@@ -281,5 +281,47 @@ class ESPNPlayerRosterPerformanceTests(unittest.TestCase):
         self.assertEqual(profiles["starterone"]["source"], "dfis_archived_match_performances")
 
 
+    def test_derives_substitution_minutes_from_plays_and_skips_unused_bench(self):
+        summary = {
+            "rosters": [{
+                "homeAway": "home",
+                "team": {"id": "10", "displayName": "Home FC"},
+                "roster": [
+                    {
+                        "athlete": {"id": "301", "displayName": "Injured Starter"},
+                        "starter": True,
+                        "subbedIn": False,
+                        "subbedOut": True,
+                        "plays": [{"substitution": True, "clock": {"displayValue": "26'"}}],
+                        "stats": [{"name": "Total Shots", "value": "1"}],
+                    },
+                    {
+                        "athlete": {"id": "302", "displayName": "Late Substitute"},
+                        "starter": False,
+                        "subbedIn": True,
+                        "subbedOut": False,
+                        "plays": [{"substitution": True, "clock": {"displayValue": "70'"}}],
+                        "stats": [{"name": "Total Shots", "value": "1"}],
+                    },
+                    {
+                        "athlete": {"id": "303", "displayName": "Unused Bench"},
+                        "starter": False,
+                        "subbedIn": False,
+                        "subbedOut": False,
+                        "stats": [
+                            {"name": "Total Shots", "value": "0"},
+                            {"name": "Goals", "value": "0"},
+                        ],
+                    },
+                ],
+            }]
+        }
+        rows = extract_player_match_performances(summary, "10")
+        self.assertEqual(set(rows), {"301", "302"})
+        self.assertEqual(rows["301"]["metrics"]["minutes"], 26.0)
+        self.assertEqual(rows["302"]["metrics"]["minutes"], 20.0)
+        self.assertNotIn("303", rows)
+
+
 if __name__ == "__main__":
     unittest.main()
