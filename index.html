@@ -1349,11 +1349,16 @@
           const isHot = pctNum !== null && pctNum >= 5.0;
           const isMid = pctNum !== null && pctNum >= 1.2 && pctNum < 5.0;
 
-          const cellBg = hGoals > aGoals
-            ? (isHot ? "bg-sky-500/20 border-sky-500/50 text-sky-200" : (isMid ? "bg-sky-950/50 border-sky-800/70 text-sky-300" : "bg-slate-950/75 border-slate-800/80 text-slate-300"))
+          // 连续概率热度：概率越高，底色越明亮；三种赛果方向使用不同色相。
+          const intensity = pctNum === null ? 0 : Math.min(0.68, 0.07 + Math.sqrt(pctNum / 15) * 0.58);
+          const cellHue = hGoals > aGoals
+            ? [56, 189, 248]   // 主胜：亮青蓝
             : (hGoals === aGoals
-              ? (isHot ? "bg-slate-600/30 border-slate-400/50 text-white" : "bg-slate-900/80 border-slate-800/80 text-slate-300")
-              : (isHot ? "bg-amber-500/20 border-amber-500/50 text-amber-200" : (isMid ? "bg-amber-950/50 border-amber-800/70 text-amber-300" : "bg-slate-950/75 border-slate-800/80 text-slate-300")));
+              ? [192, 132, 252] // 平局：紫色
+              : [251, 113, 133]); // 客胜：珊瑚红
+          const cellStyle = pctNum === null
+            ? "background:rgba(15,23,42,.72);border-color:rgba(71,85,105,.45);color:#94a3b8;"
+            : `background:rgba(${cellHue.join(",")},${intensity.toFixed(3)});border-color:rgba(${cellHue.join(",")},${Math.min(.9, intensity + .22).toFixed(3)});color:#f8fafc;`;
 
           const fullDisp = pctNum !== null ? fmtFinePct(rawVal, false) : "小于 0.05%";
           const compactDisp = pctNum !== null ? fmtFinePct(rawVal, true) : "<0.05%";
@@ -1361,7 +1366,7 @@
           return `
             <button type="button"
                  onclick="inspectMatrixCell('${safeHome}', '${safeAway}', '${key}', '${fullDisp}')"
-                 class="w-full py-1 px-0.5 rounded border text-center touch-manipulation active:scale-95 transition ${cellBg}"
+                 class="w-full py-1 px-0.5 rounded border text-center touch-manipulation active:scale-95 transition" style="${cellStyle}"
                  title="${m.home_team} ${hGoals} - ${aGoals} ${m.away_team}: ${fullDisp}">
               <div class="text-[8px] sm:text-[9px] font-mono text-slate-400 leading-none">${key}</div>
               <div class="text-[8px] sm:text-[10px] font-semibold mt-0.5 tracking-tighter leading-none whitespace-nowrap">
