@@ -14,15 +14,15 @@ _FIELD_ALIASES = {
     "assists": ("assists", "goalassists", "totalassists"),
     "shots": ("totalshots", "shots", "shotstotal"),
     "shots_on_target": ("shotsontarget", "shotsongoal"),
-    "key_passes": ("keypasses", "chancescreated"),
-    "tackles": ("totaltackles", "tackles", "wontackles"),
-    "interceptions": ("interceptions",),
-    "clearances": ("clearances",),
-    "blocked_shots": ("blockedshots", "blocks"),
+    "key_passes": ("keypasses", "chancescreated", "keypassesmade"),
+    "tackles": ("totaltackles", "tackles", "wontackles", "tackleswon", "duelswon"),
+    "interceptions": ("interceptions", "totalinterceptions"),
+    "clearances": ("clearances", "totalclearances"),
+    "blocked_shots": ("blockedshots", "blocks", "shotsblocked"),
     "progressive_passes": ("progressivepasses",),
     "progressive_carries": ("progressivecarries",),
     "successful_dribbles": ("successfuldribbles", "dribblescompleted"),
-    "passes_completed": ("passescompleted", "accuratepasses"),
+    "passes_completed": ("passescompleted", "accuratepasses", "successfulpasses"),
     "saves": ("saves", "goalkeepersaves"),
     "save_percentage": ("savepercentage", "savepct", "savespercentage"),
     "clean_sheets": ("cleansheets",),
@@ -65,26 +65,66 @@ def _category_keys(category: Dict[str, Any]) -> List[str]:
 
 
 def _row_stats(row: Dict[str, Any], keys: List[str]) -> Dict[str, Any]:
-    values = row.get("stats")
-    if values is None:
-        values = row.get("statistics")
+    """Read ESPN player stats across flat, keyed, and nested category layouts."""
     result: Dict[str, Any] = {}
-    if isinstance(values, dict):
-        for name, value in values.items():
+
+    def add_named_value(item: Dict[str, Any]) -> bool:
+        name = (
+            item.get("name") or item.get("displayName") or item.get("key")
+            or item.get("abbreviation") or item.get("label")
+        )
+        value = item.get("value")
+        if value is None:
+            value = item.get("displayValue")
+        if name is not None and value is not None:
             result[_key(name)] = value
-    elif isinstance(values, list):
-        if values and all(isinstance(item, dict) for item in values):
-            for item in values:
-                name = item.get("name") or item.get("displayName") or item.get("key") or item.get("abbreviation")
-                value = item.get("value")
-                if value is None:
-                    value = item.get("displayValue")
-                if name is not None and value is not None:
-                    result[_key(name)] = value
-        else:
-            for name, value in zip(keys, values):
-                if name and value is not None and str(value).strip() not in ("", "--", "-"):
-                    result[name] = value
+            return True
+        return False
+
+    def walk(node: Any, inherited_keys: Optional[List[str]] = None) -> None:
+        if isinstance(node, dict):
+            add_named_value(node)
+            node_keys = node.get("keys") or node.get("names") or node.get("labels")
+            if not isinstance(node_keys, list):
+                node_keys = inherited_keys or []
+            for field in ("stats", "statistics", "values"):
+                child = node.get(field)
+                if isinstance(child, dict):
+                    for name, value in child.items():
+                        if isinstance(value, (str, int, float)):
+                            result[_key(name)] = value
+                        else:
+                            walk(value, node_keys)
+                elif isinstance(child, list):
+                    if child and all(not isinstance(value, (dict, list)) for value in child):
+                        for name, value in zip(node_keys, child):
+                            if name and value is not None and str(value).strip() not in ("", "--", "-"):
+                                result[_key(name)] = value
+                    else:
+                        for value in child:
+                            walk(value, node_keys)
+            # ESPN occasionally nests categories under a player row.
+            for field in ("categories", "splits", "items"):
+                child = node.get(field)
+                if isinstance(child, (dict, list)):
+                    walk(child, node_keys)
+        elif isinstance(node, list):
+            if node and all(isinstance(item, dict) for item in node):
+                for item in node:
+                    walk(item, inherited_keys)
+            elif inherited_keys:
+                for name, value in zip(inherited_keys, node):
+                    if name and value is not None and str(value).strip() not in ("", "--", "-"):
+                        result[_key(name)] = value
+
+    # Preserve the standard ESPN flat layouts and additionally inspect nested
+    # categories. Do not treat absent metrics as zero.
+    for field in ("stats", "statistics"):
+        if field in row:
+            walk(row[field], keys or row.get("keys") or row.get("statNames") or [])
+    for field in ("categories", "splits"):
+        if field in row:
+            walk(row[field], keys)
     return result
 
 
