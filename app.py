@@ -616,7 +616,7 @@ def compute_outcome_and_matrix(
         "negbin_r_a": r_a,
         "openness_score": openness_score,
         "uncertainty_score": uncertainty_score,
-        "probability_model_version": "DFIS-NB-env-mixture-v1" if use_environment_mixture else "DFIS-NB-independent-v1",
+        "probability_model_version": "DFIS-NB-env-mixture-v1" if (is_live or PREMATCH_ENV_MIXTURE_ENABLED) else "DFIS-NB-independent-v1",
         "prematch_env_mixture_enabled": bool((not is_live) and PREMATCH_ENV_MIXTURE_ENABLED),
     }
 
@@ -4027,7 +4027,7 @@ async def persist_match_feature_archive(
         "prematch_prob_away": prematch_snap.get("prob_away") if prematch_snap else None,
         "prematch_score_matrix": {
             str(k): float(v) for k, v in (prematch_snap.get("top_scores") or {}).items()
-            if re.fullmatch(r"\\d+-\\d+", str(k)) and isinstance(v, (int, float))
+            if re.fullmatch(r"\d+-\d+", str(k)) and isinstance(v, (int, float))
         } if prematch_snap else {},
         "prematch_probability_model_version": prematch_meta.get("probability_model_version"),
         "prematch_env_mixture_enabled": bool(prematch_meta.get("prematch_env_mixture_enabled")),
