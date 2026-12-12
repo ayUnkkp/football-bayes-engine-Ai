@@ -950,7 +950,7 @@ new_home_defense_weakness =
 
 - 赛后评级引擎只更新球队 attack_strength / defense_weakness。
 - ML 引擎只学习赛前 λ 与最终进球之间的标准化残差，不写入 team_ratings。
-- ML 特征仅使用赛前 λ 与赛事类别；训练目标使用完赛进球。
+- ML 特征仅使用未经过 ML 修正的赛前 λ 与赛事类别；训练目标使用完赛进球。档案同时保留最终赛前 λ 和 ML 修正前 λ，避免模型把自己的修正重复学回去。
 - 使用 Ridge 正则化和按比赛时间排序的训练/验证切分。
 - 至少 100 场训练样本和 25 场后续验证样本；验证集误差没有至少 1% 改善时，ML 保持关闭。
 - 启用后，残差修正按样本量收缩，并限制每队 λ 修正幅度不超过 12%。
@@ -1306,7 +1306,11 @@ POST /learn-bootstrap
 
 不要为了日常检查反复执行 Bootstrap。优先使用只读 SQL 核验数据库。
 
-## 20.5 回测评估
+## 20.5 ML 状态检查
+
+GET `/ml-status` 返回当前学习纪元、评级球队数量、ML 样本数、时间切分验证结果和模型启用状态。ML 未通过验证时 `enabled=false`，正式预测不会应用 ML 修正。
+
+## 20.6 回测评估
 
 GET /evaluate-backtest 或 POST /evaluate-backtest
 
