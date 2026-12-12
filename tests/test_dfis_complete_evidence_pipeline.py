@@ -1,6 +1,5 @@
-from __future__ import annotations
-
 from copy import deepcopy
+import unittest
 
 from ml_engine import (
     _feature_schema,
@@ -11,7 +10,7 @@ from ml_engine import (
 )
 
 
-def _prematch_example() -> dict:
+def prematch_example():
     return {
         "league": "eng.1",
         "ml_base_lambda_h": 1.65,
@@ -45,69 +44,67 @@ def _prematch_example() -> dict:
     }
 
 
-def test_observed_zero_is_not_missing():
-    example = _prematch_example()
-    values, names = _feature_schema(example)
-    index = names.index("home_rest_days")
-    assert values[index] == 0.0
-    assert values[index + 1] == 0.0
+class CompleteFeaturePipelineTests(unittest.TestCase):
+    def test_observed_zero_is_not_missing(self):
+        example = prematch_example()
+        values, names = _feature_schema(example)
+        index = names.index("home_rest_days")
+        self.assertEqual(values[index], 0.0)
+        self.assertEqual(values[index + 1], 0.0)
 
-    example["opponent_matchup"]["pre_match_context"]["home_schedule"]["rest_days"] = None
-    values_missing, _ = _feature_schema(example)
-    assert values_missing[index] == 0.0
-    assert values_missing[index + 1] == 1.0
+        example["opponent_matchup"]["pre_match_context"]["home_schedule"]["rest_days"] = None
+        values_missing, _ = _feature_schema(example)
+        self.assertEqual(values_missing[index], 0.0)
+        self.assertEqual(values_missing[index + 1], 1.0)
 
+    def test_training_and_inference_feature_schema_dimensions_match(self):
+        archived = prematch_example()
+        training_values, training_names = _feature_schema(archived)
+        inference = {
+            "league": archived["league"],
+            "ml_base_lambda_h": archived["ml_base_lambda_h"],
+            "ml_base_lambda_a": archived["ml_base_lambda_a"],
+            "opponent_matchup": deepcopy(archived["opponent_matchup"]),
+        }
+        inference_values, inference_names = _feature_schema(inference)
+        self.assertEqual(training_names, inference_names)
+        self.assertEqual(len(training_values), len(inference_values))
 
-def test_training_and_inference_feature_schema_dimensions_match():
-    archived = _prematch_example()
-    training_values, training_names = _feature_schema(archived)
-    inference = {
-        "league": archived["league"],
-        "ml_base_lambda_h": archived["ml_base_lambda_h"],
-        "ml_base_lambda_a": archived["ml_base_lambda_a"],
-        "opponent_matchup": deepcopy(archived["opponent_matchup"]),
-    }
-    inference_values, inference_names = _feature_schema(inference)
-    assert training_names == inference_names
-    assert len(training_values) == len(inference_values)
-
-
-def test_postmatch_fields_cannot_leak_into_prematch_feature_vector():
-    first = _prematch_example()
-    second = deepcopy(first)
-    second.update({
-        "goals_h": 5,
-        "goals_a": 0,
-        "actual_outcome": "H",
-        "shots_h": 28,
-        "sot_h": 14,
-        "red_card_events": [{"side_key": "AWAY", "minute": 12}],
-        "proxy_xg_h": 4.7,
-        "comeback_momentum_snapshots": [{"momentum_multiplier_h": 1.2}],
-    })
-    assert feature_vector(first) == feature_vector(second)
-
-
-def test_residual_model_stays_off_when_sample_is_below_safe_threshold():
-    rows = []
-    example = _prematch_example()
-    for i in range(120):
-        feature = deepcopy(example)
-        feature.update({
-            "goals_h": 1 + (i % 3),
-            "goals_a": i % 2,
-            "ml_base_lambda_h": 1.65,
-            "ml_base_lambda_a": 1.10,
+    def test_postmatch_fields_cannot_leak_into_prematch_feature_vector(self):
+        first = prematch_example()
+        second = deepcopy(first)
+        second.update({
+            "goals_h": 5, "goals_a": 0, "actual_outcome": "H",
+            "shots_h": 28, "sot_h": 14,
+            "red_card_events": [{"side_key": "AWAY", "minute": 12}],
+            "proxy_xg_h": 4.7,
+            "comeback_momentum_snapshots": [{"momentum_multiplier_h": 1.2}],
         })
-        rows.append({"match_date": f"2026-01-{(i % 28) + 1:02d}", "league": "eng.1", "feature_data": feature})
-    model = train_residual_model(rows)
-    assert model["enabled"] is False
-    assert model["reason"] == "insufficient_samples"
+        self.assertEqual(feature_vector(first), feature_vector(second))
+
+    def test_residual_model_stays_off_below_safe_sample_threshold(self):
+        rows = []
+        example = prematch_example()
+        for i in range(120):
+            feature = deepcopy(example)
+            feature.update({
+                "goals_h": 1 + (i % 3), "goals_a": i % 2,
+                "ml_base_lambda_h": 1.65, "ml_base_lambda_a": 1.10,
+            })
+            rows.append({
+                "match_date": f"2026-01-{(i % 28) + 1:02d}",
+                "league": "eng.1", "feature_data": feature,
+            })
+        model = train_residual_model(rows)
+        self.assertFalse(model["enabled"])
+        self.assertEqual(model["reason"], "insufficient_samples")
+
+    def test_probability_calibrator_noops_when_not_trained(self):
+        model = train_probability_calibrator([])
+        calibrated, diagnostics = apply_probability_calibrator(model, [0.5, 0.25, 0.25])
+        self.assertEqual(calibrated, [0.5, 0.25, 0.25])
+        self.assertFalse(diagnostics["applied"])
 
 
-def test_probability_calibrator_noops_when_not_trained():
-    rows = []
-    model = train_probability_calibrator(rows)
-    calibrated, diagnostics = apply_probability_calibrator(model, [0.5, 0.25, 0.25])
-    assert calibrated == [0.5, 0.25, 0.25]
-    assert diagnostics["applied"] is False
+if __name__ == "__main__":
+    unittest.main()
