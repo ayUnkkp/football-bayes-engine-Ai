@@ -19,6 +19,7 @@ from form_adjustment import calculate_recent_form_lambdas
 from match_context import apply_pre_match_context, team_schedule_context
 from bayesian_evidence import reconcile_cumulative_counter, reconcile_delayed_goal_sot, reconcile_shot_sot_counters
 from learning_queue import finished_matches_pending_learning
+from comeback_momentum import comeback_features
 from snapshot_persistence import ensure_successful_writes
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -2663,6 +2664,7 @@ def _hazard_rate_at_minute(
     possession_opp: Optional[float] = None,
     shots_self: Optional[float] = None,
     shots_opp: Optional[float] = None,
+    momentum_multiplier_self: float = 1.0,
 ) -> float:
     base_rate = max(0.0005, float(base_lam_self) / 90.0)
     log_base = math.log(base_rate)
@@ -2744,7 +2746,7 @@ def _hazard_rate_at_minute(
     log_h_u = (
         log_base + beta_l * l_feat + beta_p * p_feat + beta_s * s_feat
         + beta_t * t_feat + beta_f * fatigue_u + lineup_log + sub_log + pressure_log
-        + possession_log
+        + possession_log + math.log(clamp(float(momentum_multiplier_self), 0.85, 1.20))
     )
     return math.exp(clamp(log_h_u, -8.0, -0.5))
 
@@ -2756,6 +2758,7 @@ def compute_dynamic_hazard_lambdas(
     hs: int,
     as_: int,
     stats: Dict[str, Any],
+    events: Optional[List[Dict[str, Any]]] = None,
     lineup_h: LineupStrengthReport,
     lineup_a: LineupStrengthReport,
     state_h: MatchStateVector,
@@ -2807,6 +2810,7 @@ def compute_dynamic_hazard_lambdas(
             dyn_state_h = _state_for_score_difference(state_h, score_diff, mid_u)
             dyn_state_a = _state_for_score_difference(state_a, -score_diff, mid_u)
 
+            cmm = comeback_features(mid_u, events or [], stats, dyn_state_h, dyn_state_a)
             rate_h = _hazard_rate_at_minute(
                 base_lam_self=base_lam_h,
                 base_lam_opp=base_lam_a,
@@ -2823,6 +2827,7 @@ def compute_dynamic_hazard_lambdas(
                 pressure_warning_self=pressure_warning_h,
                 possession_self=stats.get("poss_h"), possession_opp=stats.get("poss_a"),
                 shots_self=stats.get("shots_h"), shots_opp=stats.get("shots_a"),
+                momentum_multiplier_self=cmm["momentum_multiplier_h"],
             )
             rate_a = _hazard_rate_at_minute(
                 base_lam_self=base_lam_a,
@@ -2840,6 +2845,7 @@ def compute_dynamic_hazard_lambdas(
                 pressure_warning_self=pressure_warning_a,
                 possession_self=stats.get("poss_a"), possession_opp=stats.get("poss_h"),
                 shots_self=stats.get("shots_a"), shots_opp=stats.get("shots_h"),
+                momentum_multiplier_self=cmm["momentum_multiplier_a"],
             )
 
             total_rate = max(0.0, rate_h + rate_a)
@@ -2926,7 +2932,8 @@ def compute_dynamic_hazard_lambdas(
         "state_tags_a": state_a.tags,
         "spd_h": state_h.spd,
         "spd_a": state_a.spd,
-        "score_transition_model": "minute_step_competing_hazards_joint_scoreline_v2",
+        "score_transition_model": "minute_step_competing_hazards_joint_scoreline_v2_cmm",
+        "comeback_momentum": comeback_features(cur_m, events or [], stats, state_h, state_a),
         "score_transition_steps": steps,
         "scoreline_distribution": scoreline_probs,
         "scoreline_distribution_mass": round(sum(scoreline_dist.values()), 12),
@@ -5248,6 +5255,7 @@ async def execute_single_match_update(
                 hs=home_score,
                 as_=away_score,
                 stats=box_stats,
+                events=all_events,
                 lineup_h=lineup_h,
                 lineup_a=lineup_a,
                 state_h=state_h,
