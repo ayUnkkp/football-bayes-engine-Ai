@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS public.dfis_learning_control (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
-DO $
+DO $dfis$
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM public.dfis_learning_control WHERE singleton = true
@@ -22,7 +22,7 @@ BEGIN
     DELETE FROM public.team_ratings;
   END IF;
 END;
-$;
+$dfis$;
 
 GRANT SELECT ON TABLE public.dfis_learning_control TO service_role;
 
