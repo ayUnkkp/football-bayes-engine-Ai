@@ -2576,19 +2576,23 @@
         applyView();
       };
 
-      zoomInBtn?.addEventListener("click", () => zoomBy(0.7));
-      zoomOutBtn?.addEventListener("click", () => zoomBy(1.4));
-      resetBtn?.addEventListener("click", () => {
+      // renderProbabilityChart is called again on every refresh. Assign handlers
+      // instead of addEventListener so old closures from previous chart instances
+      // cannot fire after the new chart has rendered (causing reset-then-shrink flicker).
+      if (zoomInBtn) zoomInBtn.onclick = () => zoomBy(0.7);
+      if (zoomOutBtn) zoomOutBtn.onclick = () => zoomBy(1.4);
+      if (resetBtn) resetBtn.onclick = () => {
         viewMin = axisMin;
         viewMax = latestIndex;
+        probChartViewState = null;
         applyView();
-      });
-      expandBtn?.addEventListener("click", () => {
+      };
+      if (expandBtn) expandBtn.onclick = () => {
         const expanded = chartWrap.classList.toggle("is-expanded");
         expandBtn.textContent = expanded ? "收起" : "⛶ 展开";
         document.body.style.overflow = expanded ? "hidden" : "";
         probChartInstance.resize();
-      });
+      };
 
       const chartCanvas = document.getElementById("probTrendChart");
       const activePointers = new Map();
