@@ -1255,19 +1255,45 @@ def compute_incremental_proxy_xg(
     prev_pxg_h = float(prev_meta.get("proxy_xg_h") or 0.0)
     prev_pxg_a = float(prev_meta.get("proxy_xg_a") or 0.0)
 
-    def _delta_stat(key: str) -> float:
-        cur_val = stats.get(key)
-        prev_val = prev_meta.get(key)
-        if cur_val is None:
-            return 0.0
-        if prev_val is None:
-            return max(0.0, float(cur_val))
-        return max(0.0, float(cur_val) - float(prev_val))
+    def _counter_delta(key: str) -> Tuple[float, Optional[float], str]:
+        """Preserve the last valid cumulative counter across missing/stale feeds."""
+        raw_cur = stats.get(key)
+        raw_prev = prev_meta.get(key)
+        try:
+            cur = float(raw_cur) if raw_cur is not None else None
+            prev = float(raw_prev) if raw_prev is not None else None
+        except (TypeError, ValueError):
+            cur, prev = None, None
+        if cur is not None and (not math.isfinite(cur) or cur < 0):
+            cur = None
+        if prev is not None and (not math.isfinite(prev) or prev < 0):
+            prev = None
+        if cur is None:
+            return 0.0, prev, "MISSING_PRESERVED"
+        if prev is None:
+            return cur, cur, "BASELINE_INITIALIZED"
+        if cur < prev:
+            # Provider counter reset/rollback: rebase without inventing negative
+            # or replayed events. The next increase is measured from this value.
+            return 0.0, cur, "COUNTER_RESET_REBASED"
+        return cur - prev, cur, "UPDATED"
 
-    d_shots_h = _delta_stat("shots_h")
-    d_shots_a = _delta_stat("shots_a")
-    d_sot_h = min(d_shots_h if d_shots_h > 0 else _delta_stat("sot_h"), _delta_stat("sot_h"))
-    d_sot_a = min(d_shots_a if d_shots_a > 0 else _delta_stat("sot_a"), _delta_stat("sot_a"))
+    counter_deltas: Dict[str, float] = {}
+    counter_values: Dict[str, Optional[float]] = {}
+    counter_status: Dict[str, str] = {}
+    for key in ("shots_h", "shots_a", "sot_h", "sot_a"):
+        delta, baseline, status = _counter_delta(key)
+        counter_deltas[key] = delta
+        counter_values[key] = baseline
+        counter_status[key] = status
+
+    d_shots_h = counter_deltas["shots_h"]
+    d_shots_a = counter_deltas["shots_a"]
+    d_sot_h = counter_deltas["sot_h"]
+    d_sot_a = counter_deltas["sot_a"]
+    # Do not clip SOT deltas to shot deltas: feeds can publish the two
+    # cumulative counters at different times. Their reconciliation is handled
+    # by the pending-goal ledger below; inconsistent totals are diagnosed.
     d_nonsot_h = max(0.0, d_shots_h - d_sot_h)
     d_nonsot_a = max(0.0, d_shots_a - d_sot_a)
 
