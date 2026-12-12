@@ -3663,12 +3663,14 @@ async def persist_match_feature_archive(
         "corners_h": number("corners_h"), "corners_a": number("corners_a"),
         "goals_h": int(match_row.get("home_score") or 0),
         "goals_a": int(match_row.get("away_score") or 0),
+        "home_scoreless_actual": int(match_row.get("home_score") or 0) == 0,
+        "away_scoreless_actual": int(match_row.get("away_score") or 0) == 0,
         "goal_residual_h": round(int(match_row.get("home_score") or 0) - prematch_expected[0], 4) if prematch_expected else None,
         "goal_residual_a": round(int(match_row.get("away_score") or 0) - prematch_expected[1], 4) if prematch_expected else None,
         "proxy_xg_h": number("proxy_xg_h"), "proxy_xg_a": number("proxy_xg_a"),
         "red_h": number("red_h"), "red_a": number("red_a"),
         "feature_source": "final_provider_snapshot",
-        "model_version": "DFIS-feature-archive-v1",
+        "model_version": "DFIS-feature-archive-v2-opponent-matchup",
     }
     row = {
         "match_id": str(match_row.get("match_id") or ""),
