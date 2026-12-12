@@ -4405,9 +4405,17 @@ def compute_updated_ratings_pair(
         alpha = 1.0 / min(count + 1, 20)
         result = {key: value for key, value in previous.items()
                   if key not in ("matches", "last_updated")}
+        side_key = "HOME" if side == "h" else "AWAY"
+        event_red_count = sum(
+            1 for event in red_events
+            if str(event.get("side_key") or "").upper() == side_key
+        )
         observed = {
             "yellow_per_match": pf.get(f"yellow_{side}"),
-            "red_per_match": pf.get(f"red_{side}"),
+            "red_per_match": (
+                pf.get(f"red_{side}") if pf.get(f"red_{side}") is not None
+                else (event_red_count if red_events else None)
+            ),
             "fouls_per_match": pf.get(f"fouls_{side}"),
         }
         for key, raw in observed.items():
@@ -4683,6 +4691,8 @@ async def persist_learned_match(
                 "fouls_a": get_snap_meta(snaps[-1]).get("fouls_a"),
                 "yellow_h": get_snap_meta(snaps[-1]).get("yellow_h"),
                 "yellow_a": get_snap_meta(snaps[-1]).get("yellow_a"),
+                "red_h": get_snap_meta(snaps[-1]).get("red_h"),
+                "red_a": get_snap_meta(snaps[-1]).get("red_a"),
                 "offsides_h": get_snap_meta(snaps[-1]).get("offsides_h"),
                 "offsides_a": get_snap_meta(snaps[-1]).get("offsides_a"),
                 "pass_pct_h": get_snap_meta(snaps[-1]).get("pass_pct_h"),
