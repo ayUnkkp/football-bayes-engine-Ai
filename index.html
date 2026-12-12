@@ -1040,6 +1040,8 @@
       const bigUpsetCount = evaluatedList.filter(item => item.ev.surpriseType === "major_upset").length;
       const mildUpsetCount = evaluatedList.filter(item => item.ev.surpriseType === "mild_upset").length;
       const unexpectedDrawCount = evaluatedList.filter(item => item.ev.surpriseType === "unexpected_draw").length;
+      const normalDrawCount = evaluatedList.filter(item => item.ev.surpriseType === "normal_draw").length;
+      const totalDrawCount = unexpectedDrawCount + normalDrawCount;
       const underdogWinCount = evaluatedList.filter(item => item.ev.isUnderdogWin).length;
       const chalkCount = evaluatedList.filter(item => item.ev.surpriseType === "favorite_win").length;
 
@@ -1112,7 +1114,7 @@
               <span class="text-[11px] text-amber-300">${mildUpsetCount} 场偏冷</span>
             </div>
             <div class="text-[11px] text-slate-400">
-              意外平局 <strong class="text-amber-300">${unexpectedDrawCount}</strong> 场 · 弱势方胜出共 <strong class="text-slate-200">${underdogWinCount}</strong> 场 · 正路兑现 <strong class="text-emerald-300">${chalkCount}</strong> 场
+              平局共 <strong class="text-slate-200">${totalDrawCount}</strong> 场（正常 <strong class="text-slate-200">${normalDrawCount}</strong> · 意外 <strong class="text-amber-300">${unexpectedDrawCount}</strong>） · 弱势方胜出共 <strong class="text-slate-200">${underdogWinCount}</strong> 场 · 正路兑现 <strong class="text-emerald-300">${chalkCount}</strong> 场
             </div>
           </div>
 
