@@ -1311,22 +1311,17 @@
         Number.isInteger(Number(reality.away_goals))
         ? (() => {
             const scoreOutcome = reality.score_outcome || reality.preferred_outcome;
-            const directionText = reality.score_outcome
-              ? (scoreOutcome === "HOME" ? "主胜比分" : (scoreOutcome === "AWAY" ? "客胜比分" : "平局比分"))
-              : (reality.direction_is_clear !== true
-                ? "均势区间"
-                : (reality.preferred_outcome === "HOME"
-                  ? "主胜方向"
-                  : (reality.preferred_outcome === "AWAY" ? "客胜方向" : "平局方向")));
-            const sameAsTop = reality.same_as_model_top === true;
+            const directionText = scoreOutcome === "HOME" ? "主胜方向"
+              : (scoreOutcome === "AWAY" ? "客胜方向" : "平局方向");
             const scoreProbability = Number(reality.matrix_probability || 0);
             const topProbability = Number(reality.model_top_probability || 0);
+            const localSupport = Number(reality.local_support_probability || 0);
             const gap = Number(reality.direction_gap || 0);
             return `
               <section class="rounded-xl border border-emerald-500/35 bg-gradient-to-r from-emerald-950/35 via-slate-950/80 to-slate-900/90 p-3 sm:p-4 space-y-2.5">
                 <div class="flex items-center justify-between gap-2">
-                  <div class="text-xs sm:text-sm font-bold text-emerald-300">DFIS 最可能比分</div>
-                  <span class="px-2 py-0.5 rounded-full text-[10px] border border-emerald-500/35 bg-emerald-500/10 text-emerald-300">联合分布 Top 1</span>
+                  <div class="text-xs sm:text-sm font-bold text-emerald-300">DFIS 数据综合预测比分</div>
+                  <span class="px-2 py-0.5 rounded-full text-[10px] border border-emerald-500/35 bg-emerald-500/10 text-emerald-300">结果方向 + 比分聚类</span>
                 </div>
                 <div class="flex flex-wrap items-end justify-between gap-3">
                   <div class="flex items-baseline gap-2">
@@ -1334,25 +1329,32 @@
                     <span class="text-[11px] text-emerald-300">${directionText}</span>
                   </div>
                   <div class="text-right">
-                    <div class="text-[10px] text-slate-400">该比分在联合比分分布中的概率</div>
+                    <div class="text-[10px] text-slate-400">该精确比分的原始联合概率</div>
                     <div class="text-sm font-bold text-emerald-200">${fmtFinePct(scoreProbability, false)}</div>
                   </div>
                 </div>
                 <div class="grid grid-cols-2 gap-2 text-[10px] sm:text-[11px]">
                   <div class="rounded-lg bg-slate-950/65 border border-slate-800 p-2">
-                    <div class="text-slate-500">进球预期中心 λ</div>
+                    <div class="text-slate-500">数学矩阵 Top 1</div>
+                    <div class="text-slate-200 font-semibold tabular-nums">${reality.model_top_score || "--"} · ${fmtFinePct(topProbability, false)}</div>
+                  </div>
+                  <div class="rounded-lg bg-slate-950/65 border border-slate-800 p-2">
+                    <div class="text-slate-500">相邻比分支持度（±1球）</div>
+                    <div class="text-slate-200 font-semibold tabular-nums">${fmtFinePct(localSupport, false)}</div>
+                  </div>
+                  <div class="rounded-lg bg-slate-950/65 border border-slate-800 p-2">
+                    <div class="text-slate-500">预期进球中心 λ</div>
                     <div class="text-slate-200 font-semibold tabular-nums">${Number(reality.lambda_home || 0).toFixed(2)} : ${Number(reality.lambda_away || 0).toFixed(2)}</div>
                   </div>
                   <div class="rounded-lg bg-slate-950/65 border border-slate-800 p-2">
-                    <div class="text-slate-500">1X2 最高方向领先第二项</div>
+                    <div class="text-slate-500">1X2 方向领先第二项</div>
                     <div class="text-slate-200 font-semibold tabular-nums">${(gap * 100).toFixed(1)} 个百分点 · ${reality.direction_confidence || "方向接近"}</div>
                   </div>
                 </div>
                 <div class="text-[10px] sm:text-[11px] text-slate-400 leading-relaxed">
-                  联合比分分布 Top 1：<span class="text-slate-200 font-semibold">${reality.model_top_score || "--"}</span>
-                  （${fmtFinePct(topProbability, false)}）·
-                  ${sameAsTop ? "本比分即联合分布 Top 1" : "与联合分布 Top 1 不同"}。
-                  选择规则：直接选择完整联合比分分布中精确比分概率最高者；胜平负方向与双方 λ 仅作辅助解释，不强制改写比分。不会修改上方任何概率。
+                  ${reality.reason || "先根据胜平负概率确定结果方向，再结合联合比分概率、相邻比分支持度与预期进球中枢选择代表比分。"}
+                  ${reality.same_as_model_top ? "本次综合预测与数学矩阵 Top 1 一致。" : "本次综合预测与数学矩阵 Top 1 不同。"}
+                  不修改原始比分矩阵、λ 或胜平负概率。
                 </div>
               </section>
             `;
@@ -1417,7 +1419,7 @@
           </div>
 
           <div class="space-y-1.5">
-            <div class="text-xs font-semibold text-slate-300">最可能打出的前 8 项（含波胆与 8+）</div>
+            <div class="text-xs font-semibold text-slate-300">矩阵概率最高的前 8 项（纯数学排序，含波胆与 8+）</div>
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
               ${top8HTML}
             </div>
