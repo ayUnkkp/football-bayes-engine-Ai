@@ -3503,6 +3503,7 @@ async def persist_match_feature_archive(
     client: httpx.AsyncClient,
     match_row: Dict[str, Any],
     snaps: List[Dict[str, Any]],
+    ratings_map: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Upsert one immutable full-time feature record per match."""
     if not snaps:
@@ -3521,9 +3522,13 @@ async def persist_match_feature_archive(
     # Keep prematch lambdas and 1X2 probabilities paired to one identical snapshot.
     prematch_snap = _get_prematch_snapshot(snaps)
     prematch_expected = _get_prematch_expected_goals(match_row, snaps)
+    ml_base_cache = (ratings_map or {}).get("_ml_base_lambda_by_match") or {}
+    ml_base = ml_base_cache.get(str(match_row.get("match_id") or ""))
     feature_data = {
         "prematch_lambda_h": prematch_expected[0] if prematch_expected else None,
         "prematch_lambda_a": prematch_expected[1] if prematch_expected else None,
+        "ml_base_lambda_h": ml_base[0] if isinstance(ml_base, (list, tuple)) and len(ml_base) == 2 else (prematch_expected[0] if prematch_expected else None),
+        "ml_base_lambda_a": ml_base[1] if isinstance(ml_base, (list, tuple)) and len(ml_base) == 2 else (prematch_expected[1] if prematch_expected else None),
         "prematch_prob_home": prematch_snap.get("prob_home") if prematch_snap else None,
         "prematch_prob_draw": prematch_snap.get("prob_draw") if prematch_snap else None,
         "prematch_prob_away": prematch_snap.get("prob_away") if prematch_snap else None,
@@ -3576,7 +3581,7 @@ async def persist_learned_match(
     if match_row.get("status") != "FINISHED":
         return None
 
-    archive_result = await persist_match_feature_archive(client, match_row, snaps)
+    archive_result = await persist_match_feature_archive(client, match_row, snaps, ratings_map)
     if match_row.get("is_learned"):
         return {"match_id": match_row.get("match_id"), "archive": archive_result, "already_learned": True}
 
@@ -3689,6 +3694,7 @@ def estimate_base_lambdas(
     ratings_map: Optional[Dict[str, Dict[str, Any]]] = None,
     league_slug: str = "",
     league_cn: str = "",
+    match_id: str = "",
 ) -> Tuple[float, float]:
     prof = get_comp_profile(league_slug, league_cn)
     avg_h = float(prof["avg_h"])
@@ -3755,7 +3761,10 @@ def estimate_base_lambdas(
     # ML is a separate residual layer: it may only make a bounded lambda
     # correction and never writes to team_ratings. It is disabled until it
     # demonstrates chronological out-of-sample improvement.
+    ml_base_h, ml_base_a = lam_h, lam_a
     ml_model = (ratings_map or {}).get("_ml_model") or {}
+    if ratings_map is not None and match_id:
+        ratings_map.setdefault("_ml_base_lambda_by_match", {})[str(match_id)] = [ml_base_h, ml_base_a]
     lam_h, lam_a, _ml_diagnostics = apply_residual_model(
         ml_model, lam_h, lam_a, league=league_cn or league_slug
     )
@@ -4138,6 +4147,7 @@ async def execute_single_match_update(
         ratings_map=ratings_map,
         league_slug=league_slug,
         league_cn=league_cn,
+        match_id=match_id,
     )
 
     box_stats = extract_all_boxscore_stats(summary_data, home_team_id)
@@ -5044,7 +5054,7 @@ async def learn_bootstrap():
         archive_logs: List[Dict[str, Any]] = []
         for finished in finished_matches:
             archive_result = await persist_match_feature_archive(
-                client, finished, existing_snaps.get(finished["match_id"]) or []
+                client, finished, existing_snaps.get(finished["match_id"]) or [], ratings_map
             )
             if archive_result:
                 archive_logs.append(archive_result)
