@@ -66,6 +66,7 @@ ESPN_HEADERS = {
 # Process-local cache prevents repeated athlete requests on every live tick.
 _PLAYER_PROFILE_CACHE: Dict[str, Tuple[datetime, Dict[str, Any]]] = {}
 _PLAYER_PROFILE_CACHE_TTL = timedelta(hours=18)
+_TEAM_ROSTER_CACHE: Dict[str, Tuple[datetime, Dict[str, str]]] = {}
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 GEMINI_PRIMARY_MODEL = "gemini-3.8-flash"
@@ -1677,6 +1678,40 @@ async def fetch_espn_player_profiles(
     now = datetime.now(timezone.utc)
     result: Dict[str, Dict[str, Any]] = {}
     semaphore = asyncio.Semaphore(6)
+
+    async def fetch_team_roster(team_id: str) -> None:
+        cache_key = f"{league_slug}:{team_id}"
+        cached_roster = _TEAM_ROSTER_CACHE.get(cache_key)
+        if cached_roster and now - cached_roster[0] < _PLAYER_PROFILE_CACHE_TTL:
+            athletes.update(cached_roster[1])
+            return
+        try:
+            url = f"{ESPN_BASE}/{league_slug}/teams/{team_id}/roster"
+            response = await client.get(url, timeout=6.0, headers=ESPN_HEADERS)
+            if response.status_code != 200:
+                return
+            found: Dict[str, str] = {}
+            def collect(node: Any) -> None:
+                if isinstance(node, dict):
+                    athlete_id = str(node.get("id") or "").strip()
+                    name = str(node.get("displayName") or node.get("fullName") or node.get("shortName") or "").strip()
+                    if athlete_id and name:
+                        found[name.lower()] = athlete_id
+                    for child in node.values():
+                        collect(child)
+                elif isinstance(node, list):
+                    for child in node:
+                        collect(child)
+            collect(response.json())
+            if found:
+                _TEAM_ROSTER_CACHE[cache_key] = (now, found)
+                athletes.update(found)
+        except Exception:
+            return
+
+    team_ids = [str(x) for x in (box_stats.get("team_ids") or []) if str(x).strip()]
+    if team_ids:
+        await asyncio.gather(*(fetch_team_roster(team_id) for team_id in dict.fromkeys(team_ids)))
 
     async def fetch_one(name: str, athlete_id: str) -> None:
         cache_key = f"{league_slug}:{athlete_id}"
@@ -4569,6 +4604,7 @@ async def execute_single_match_update(
     # Extract official starters and substitutes before calculating prematch lambdas.
     box_stats = extract_all_boxscore_stats(summary_data, home_team_id)
     box_stats["league_slug"] = league_slug
+    box_stats["team_ids"] = [home_team_id, away_team_id]
     player_profiles = await fetch_espn_player_profiles(client, league_slug, summary_data, box_stats)
     all_events = extract_concrete_events(summary_data, home_team_id, home_team, away_team)
     home_rot = compute_team_lineup_rotation(
