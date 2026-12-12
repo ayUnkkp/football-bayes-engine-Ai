@@ -1244,6 +1244,7 @@
         h: {
           deltaXg: Number(meta.d_proxy_xg_h ?? 0),
           reliability: Number(meta.creation_reliability_h ?? meta.bayes_creation_state_h?.evidence_reliability ?? 0),
+          interval: Number(meta.bayes_observation_interval_minutes ?? 0),
           addedSot: Number(meta.d_finishing_sot_h ?? 0),
           addedGoals: Number(meta.d_non_pen_goals_h ?? 0) + Number(meta.d_penalty_goals_h ?? 0),
           lastMinute: Number(meta.bayes_creation_state_h?.last_minute ?? meta.bayes_creation_minute ?? 0),
@@ -1252,6 +1253,7 @@
         a: {
           deltaXg: Number(meta.d_proxy_xg_a ?? 0),
           reliability: Number(meta.creation_reliability_a ?? meta.bayes_creation_state_a?.evidence_reliability ?? 0),
+          interval: Number(meta.bayes_observation_interval_minutes ?? 0),
           addedSot: Number(meta.d_finishing_sot_a ?? 0),
           addedGoals: Number(meta.d_non_pen_goals_a ?? 0) + Number(meta.d_penalty_goals_a ?? 0),
           lastMinute: Number(meta.bayes_creation_state_a?.last_minute ?? meta.bayes_creation_minute ?? 0),
@@ -1272,7 +1274,7 @@
               <div class="text-[10px] text-violet-200">创造修正 ×${bayesCreationH.toFixed(3)}</div>
               <div class="text-[10px] text-emerald-200">综合修正 ×${bayesAttackH.toFixed(3)}</div>
               <div class="mt-1 pt-1 border-t border-slate-800 text-[9px] text-slate-400 leading-relaxed">
-                本次新增代理xG +${bayesDiag.h.deltaXg.toFixed(3)} · 证据权重 ${(bayesDiag.h.reliability * 100).toFixed(0)}%<br>
+                本次新增代理xG +${bayesDiag.h.deltaXg.toFixed(3)} · 动态证据权重 ${(bayesDiag.h.reliability * 100).toFixed(0)}% · 间隔 ${bayesDiag.h.interval.toFixed(1)} 分钟<br>
                 新增射正 ${bayesDiag.h.addedSot.toFixed(1)} · 新增进球 ${bayesDiag.h.addedGoals.toFixed(0)}<br>
                 后验更新至 ${bayesDiag.h.lastMinute.toFixed(0)}' · 有效暴露 ${bayesDiag.h.exposure.toFixed(1)} 分钟
               </div>
@@ -1284,14 +1286,14 @@
               <div class="text-[10px] text-violet-200">创造修正 ×${bayesCreationA.toFixed(3)}</div>
               <div class="text-[10px] text-emerald-200">综合修正 ×${bayesAttackA.toFixed(3)}</div>
               <div class="mt-1 pt-1 border-t border-slate-800 text-[9px] text-slate-400 leading-relaxed">
-                本次新增代理xG +${bayesDiag.a.deltaXg.toFixed(3)} · 证据权重 ${(bayesDiag.a.reliability * 100).toFixed(0)}%<br>
+                本次新增代理xG +${bayesDiag.a.deltaXg.toFixed(3)} · 动态证据权重 ${(bayesDiag.a.reliability * 100).toFixed(0)}% · 间隔 ${bayesDiag.a.interval.toFixed(1)} 分钟<br>
                 新增射正 ${bayesDiag.a.addedSot.toFixed(1)} · 新增进球 ${bayesDiag.a.addedGoals.toFixed(0)}<br>
                 后验更新至 ${bayesDiag.a.lastMinute.toFixed(0)}' · 有效暴露 ${bayesDiag.a.exposure.toFixed(1)} 分钟
               </div>
             </div>
           </div>
           <div class="text-[10px] leading-relaxed text-slate-400">
-            非点球进球不重复计入机会创造，而是作为独立的射正转化证据；缺失的射门数据不会被当成零机会。证据权重是当前数据完整度对应的折扣系数，不是统计置信概率。综合修正以创造能力为主、转化能力为辅。代理 xG 并非官方逐次射门 xG。
+            非点球进球不重复计入机会创造，而是作为独立的射正转化证据；缺失的射门数据不会被当成零机会。动态证据权重综合数据完整度、计数一致性与观测间隔，是贝叶斯证据折扣系数，不是统计置信概率。综合修正以创造能力为主、转化能力为辅。代理 xG 并非官方逐次射门 xG。
           </div>
         </div>
       ` : "";

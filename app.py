@@ -1251,6 +1251,7 @@ def compute_incremental_proxy_xg(
     stats: Dict[str, Any],
     new_events: List[Dict[str, Any]],
     prev_meta: Dict[str, Any],
+    observation_interval_minutes: float = 0.0,
 ) -> Dict[str, Any]:
     prev_pxg_h = float(prev_meta.get("proxy_xg_h") or 0.0)
     prev_pxg_a = float(prev_meta.get("proxy_xg_a") or 0.0)
@@ -1307,13 +1308,32 @@ def compute_incremental_proxy_xg(
     late_factor = 1.0
 
     def _creation_reliability(side: str) -> float:
-        has_shots = stats.get(f"shots_{side}") is not None
-        has_sot = stats.get(f"sot_{side}") is not None
-        if has_shots and has_sot:
-            return 0.65
-        if has_shots or has_sot:
-            return 0.35
-        return 0.0
+        shots_raw = stats.get(f"shots_{side}")
+        sot_raw = stats.get(f"sot_{side}")
+        has_shots = shots_raw is not None
+        has_sot = sot_raw is not None
+        if not has_shots and not has_sot:
+            return 0.0
+
+        completeness = 1.0 if has_shots and has_sot else 0.55
+        consistency = 1.0
+        try:
+            shots_value = float(shots_raw) if has_shots else None
+            sot_value = float(sot_raw) if has_sot else None
+            if shots_value is not None and (not math.isfinite(shots_value) or shots_value < 0):
+                consistency = 0.0
+            if sot_value is not None and (not math.isfinite(sot_value) or sot_value < 0):
+                consistency = 0.0
+            if shots_value is not None and sot_value is not None and sot_value > shots_value:
+                consistency = 0.50
+        except (TypeError, ValueError):
+            consistency = 0.0
+
+        # Shorter intervals preserve temporal resolution; longer intervals make
+        # it harder to attribute the accumulated counters to the intervening match state.
+        gap = max(0.0, float(observation_interval_minutes or 0.0))
+        cadence = clamp(1.0 - (gap / 30.0), 0.50, 1.0)
+        return round(clamp(completeness * consistency * cadence, 0.0, 1.0), 4)
 
     # Reconcile both arrival orders: a late goal retracts provisional SOT
     # creation evidence; a late SOT is consumed by a goal already recorded.
@@ -1373,6 +1393,7 @@ def compute_incremental_proxy_xg(
         "d_penalty_goals_a": pen_goals_a,
         "creation_reliability_h": rel_h,
         "creation_reliability_a": rel_a,
+        "bayes_observation_interval_minutes": round(max(0.0, float(observation_interval_minutes or 0.0)), 2),
     }
 
 def extract_all_boxscore_stats(summary_data: Dict[str, Any], home_team_id: str) -> Dict[str, Any]:
@@ -2416,8 +2437,8 @@ def update_bayesian_creation_state(
     d_non_pen_goals_a: int = 0,
     d_penalty_goals_h: int = 0,
     d_penalty_goals_a: int = 0,
-    creation_reliability_h: float = 0.65,
-    creation_reliability_a: float = 0.65,
+    creation_reliability_h: float = 0.0,
+    creation_reliability_a: float = 0.0,
     d_proxy_xg_correction_h: float = 0.0,
     d_proxy_xg_correction_a: float = 0.0,
 ) -> Dict[str, Any]:
@@ -2444,7 +2465,7 @@ def update_bayesian_creation_state(
         beta = max(0.01, float(old_creation.get("beta", prior_beta)))
         last_minute = float(old_creation.get("last_minute", legacy_minute))
         elapsed_min = max(0.0, float(minute) - last_minute)
-        reliability = clamp(float(reliability or 0.0), 0.0, 0.65)
+        reliability = clamp(float(reliability or 0.0), 0.0, 1.0)
 
         # Only accrue exposure while this side's shot feed is actually present.
         # Missing feed time advances the clock but is not interpreted as zero chances.
@@ -4911,11 +4932,19 @@ async def execute_single_match_update(
     # rolling event window, so replacing this list could replay old goal events.
     current_seen_uids = sorted(prev_seen_uids | {e["uid"] for e in all_events})
 
+    observation_interval_minutes = 0.0
+    if last_snap and last_snap.get("created_at"):
+        previous_observation_at = _parse_iso_utc(str(last_snap.get("created_at")), now_utc)
+        observation_interval_minutes = max(
+            0.0, (now_utc - previous_observation_at).total_seconds() / 60.0
+        )
+
     pxg_payload = compute_incremental_proxy_xg(
         minute=minute_val,
         stats=box_stats,
         new_events=new_events,
         prev_meta=prev_meta,
+        observation_interval_minutes=observation_interval_minutes,
     )
     bayes_creation_payload = update_bayesian_creation_state(
         prev_meta=prev_meta,
