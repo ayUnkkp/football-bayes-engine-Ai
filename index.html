@@ -454,15 +454,16 @@
       });
     });
 
-    function statusBadge(status, latestSnap = {}) {
+    function statusBadge(status, latestSnap = {}, match = null) {
       const meta = getMeta(latestSnap);
       if (status === "IN_PLAY") {
         const clockLabel = String(meta.clock_label || "").trim();
         const minute = Number(latestSnap?.minute || 0);
-        const matchTime = clockLabel && clockLabel !== "赛前"
-          ? clockLabel
-          : (Number.isFinite(minute) && minute > 0 ? `${minute}'` : "比赛进行中");
-        return `<span class="px-2 py-0.5 text-[11px] rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40">● ${matchTime}</span>`;
+        const matchTime = match
+          ? getMatchClockText(match)
+          : (clockLabel && clockLabel !== "赛前" ? clockLabel
+            : (Number.isFinite(minute) && minute > 0 ? `${minute}'` : "比赛进行中"));
+        return `<span data-match-clock="true" class="px-2 py-0.5 text-[11px] rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40">● ${matchTime}</span>`;
       }
       if (status === "PAUSED") return `<span class="px-2 py-0.5 text-[11px] rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">中场休息</span>`;
       if (status === "FINISHED") return `<span class="px-2 py-0.5 text-[11px] rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">已完赛 · 复盘</span>`;
@@ -1102,7 +1103,7 @@
               <span class="font-mono text-slate-400 shrink-0">${kickoffLabel}</span>
             </div>
             <div class="flex items-center gap-1.5 shrink-0">
-              ${statusBadge(m.status, latest)}
+              ${statusBadge(m.status, latest, m)}
               <span class="lg:hidden text-[11px] text-sky-400 font-medium">查看 ›</span>
             </div>
           </div>
@@ -1788,18 +1789,30 @@
 
     function updateMatchClockDisplay() {
       const display = document.getElementById("matchClockDisplay");
-      if (!display || !selectedMatchId) return;
-      const match = (allMatches || []).find(item => item.match_id === selectedMatchId);
-      if (!match) return;
-      const status = String(match.status || "SCHEDULED").toUpperCase();
-      display.textContent = getMatchClockText(match);
-      display.className = status === "IN_PLAY"
-        ? "mt-1 text-sm sm:text-base font-mono font-bold tracking-wider text-rose-300 tabular-nums"
-        : status === "PAUSED"
-          ? "mt-1 text-sm sm:text-base font-semibold text-amber-300"
-          : status === "FINISHED"
-            ? "mt-1 text-sm sm:text-base font-semibold text-slate-400"
-            : "w-full text-center text-[clamp(0.9rem,3.2vw,1.5rem)] font-mono font-semibold text-emerald-300 tabular-nums leading-tight";
+      if (display && selectedMatchId) {
+        const selected = (allMatches || []).find(item => item.match_id === selectedMatchId);
+        if (selected) {
+          const status = String(selected.status || "SCHEDULED").toUpperCase();
+          display.textContent = getMatchClockText(selected);
+          display.className = status === "IN_PLAY"
+            ? "mt-1 text-sm sm:text-base font-mono font-bold tracking-wider text-rose-300 tabular-nums"
+            : status === "PAUSED"
+              ? "mt-1 text-sm sm:text-base font-semibold text-amber-300"
+              : status === "FINISHED"
+                ? "mt-1 text-sm sm:text-base font-semibold text-slate-400"
+                : "w-full text-center text-[clamp(0.9rem,3.2vw,1.5rem)] font-mono font-semibold text-emerald-300 tabular-nums leading-tight";
+        }
+      }
+
+      // Match-list badges use the exact same clock model as the match detail page.
+      document.querySelectorAll("[data-match-clock]").forEach(node => {
+        const card = node.closest("[data-match-id]");
+        const matchId = card?.getAttribute("data-match-id");
+        const match = (allMatches || []).find(item => item.match_id === matchId);
+        if (match && String(match.status || "").toUpperCase() === "IN_PLAY") {
+          node.textContent = `● ${getMatchClockText(match)}`;
+        }
+      });
     }
 
     function buildHeadToHeadHTML(match) {
@@ -2068,7 +2081,7 @@
                 <span>${m.match_date ? new Date(m.match_date).toLocaleString("zh-CN", { hour12: false }) : ""}</span>
               </div>
               <div class="flex flex-wrap items-center gap-2">
-                ${statusBadge(m.status)}
+                ${statusBadge(m.status, {}, m)}
                 <div class="flex items-center gap-1.5 bg-slate-950/80 p-1 rounded-xl border border-slate-800">
                   ${modeSelectHTML}
                   <button type="button" onclick="triggerForceUpdate('${m.match_id}')" ${forceBtnDisabled}
