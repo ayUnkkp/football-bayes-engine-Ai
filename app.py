@@ -12,6 +12,7 @@ from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
+from ml_engine import apply_residual_model, train_residual_model
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -2517,6 +2518,7 @@ async def fetch_team_recent_form(
     ratings_map: Optional[Dict[str, Dict[str, Any]]] = None,
     existing_matches: Optional[Dict[str, dict]] = None,
     existing_snaps: Optional[Dict[str, List[dict]]] = None,
+    learning_start_at: Optional[str] = None,
 ) -> Dict[str, Any]:
     empty_res: Dict[str, Any] = {
         "has_data": False,
@@ -2579,6 +2581,8 @@ async def fetch_team_recent_form(
                     continue
                 ev_dt = _parse_iso_utc(ev_date_str)
                 if ev_dt >= cutoff_dt:
+                    continue
+                if learning_start_at and ev_dt < _parse_iso_utc(learning_start_at):
                     continue
 
                 competitors = comp.get("competitors") or []
@@ -3748,6 +3752,14 @@ def estimate_base_lambdas(
     # archived for diagnostics but is intentionally not used as a direct lambda
     # multiplier until it has opponent- and shot-quality-adjusted validation.
 
+    # ML is a separate residual layer: it may only make a bounded lambda
+    # correction and never writes to team_ratings. It is disabled until it
+    # demonstrates chronological out-of-sample improvement.
+    ml_model = (ratings_map or {}).get("_ml_model") or {}
+    lam_h, lam_a, _ml_diagnostics = apply_residual_model(
+        ml_model, lam_h, lam_a, league=league_cn or league_slug
+    )
+
     # Wider but still bounded scoring range: avoid suppressing genuinely elite
     # attacks or persistently weak defences while protecting against noisy samples.
     return round(clamp(lam_h, 0.25, 5.20), 3), round(clamp(lam_a, 0.20, 4.80), 3)
@@ -3756,7 +3768,7 @@ def estimate_base_lambdas(
 async def fetch_existing_data(
     client: httpx.AsyncClient,
 ) -> Tuple[Dict[str, dict], Dict[str, List[dict]], Dict[str, dict]]:
-    m_res, s_res, r_res, f_res, c_res = await asyncio.gather(
+    m_res, s_res, r_res, f_res, c_res, epoch_res = await asyncio.gather(
         client.get(
             f"{SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=300",
             headers=supa_headers(),
@@ -3775,6 +3787,10 @@ async def fetch_existing_data(
         ),
         client.get(
             f"{SUPABASE_URL}/rest/v1/scoreline_calibration_profiles?select=*&limit=100",
+            headers=supa_headers(),
+        ),
+        client.get(
+            f"{SUPABASE_URL}/rest/v1/dfis_learning_control?select=learning_started_at&singleton=eq.true&limit=1",
             headers=supa_headers(),
         ),
     )
@@ -3828,6 +3844,30 @@ async def fetch_existing_data(
             if mapped_slug:
                 calibration_profiles[mapped_slug] = profile
     ratings_map["_scoreline_calibration"] = calibration_profiles
+
+    # Fresh-start epoch: pre-epoch matches are retained for audit only and are
+    # excluded from form calculations and ML training.
+    learning_started_at = None
+    if epoch_res.status_code == 200 and epoch_res.json():
+        learning_started_at = epoch_res.json()[0].get("learning_started_at")
+    ratings_map["_learning_started_at"] = learning_started_at
+
+    if learning_started_at:
+        archive_url = (
+            f"{SUPABASE_URL}/rest/v1/match_feature_archive?select=match_id,match_date,league,feature_data"
+            f"&match_date=gte.{urllib.parse.quote(str(learning_started_at), safe='')}"
+            f"&order=match_date.asc&limit=5000"
+        )
+        try:
+            ml_res = await client.get(archive_url, headers=supa_headers())
+            ml_res.raise_for_status()
+            ratings_map["_ml_model"] = train_residual_model(ml_res.json())
+        except Exception as exc:
+            ratings_map["_ml_model"] = {
+                "enabled": False, "reason": f"training_data_unavailable:{type(exc).__name__}"
+            }
+    else:
+        ratings_map["_ml_model"] = {"enabled": False, "reason": "learning_epoch_not_configured"}
 
     return matches_map, snaps_map, ratings_map
 
@@ -4074,11 +4114,13 @@ async def execute_single_match_update(
             client, league_slug, home_team_id, home_team, match_date,
             target_is_home=True, ratings_map=ratings_map,
             existing_matches=existing_matches, existing_snaps=existing_snaps,
+            learning_start_at=(ratings_map or {}).get("_learning_started_at"),
         ),
         fetch_team_recent_form(
             client, league_slug, away_team_id, away_team, match_date,
             target_is_home=False, ratings_map=ratings_map,
             existing_matches=existing_matches, existing_snaps=existing_snaps,
+            learning_start_at=(ratings_map or {}).get("_learning_started_at"),
         ),
     )
 
