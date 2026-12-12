@@ -1804,27 +1804,63 @@ def compute_team_lineup_rotation(
 
 
 def _espn_flatten_player_stats(payload: Any) -> Dict[str, float]:
-    """Flatten ESPN athlete statistics payloads across common category shapes."""
-    out: Dict[str, float] = {}
+    """Flatten ESPN Core v2 stats, including keyed arrays and nested categories.
 
-    def walk(node: Any) -> None:
+    ESPN soccer may expose stats as name/value objects, keyed primitive arrays,
+    or category -> stats structures. Preserve only numeric observations.
+    """
+    out: Dict[str, float] = {}
+    ignored = {
+        "id", "uid", "guid", "href", "displayvalue", "description",
+        "shortdescription", "abbreviation", "rank", "type", "season",
+        "team", "athlete", "league", "event", "statistics", "splits",
+        "categories", "labels", "names", "keys",
+    }
+
+    def put(name: Any, value: Any) -> None:
+        if name is None or value is None:
+            return
+        key = re.sub(r"[^a-z0-9]+", "", str(name).lower())
+        raw = str(value).replace(",", "").replace("%", "").replace("′", "").replace("'", "").strip()
+        if not key or raw in ("", "--", "-"):
+            return
+        try:
+            number = float(raw)
+            if math.isfinite(number):
+                out[key] = number
+        except (TypeError, ValueError):
+            return
+
+    def walk(node: Any, inherited_keys: Optional[List[Any]] = None) -> None:
         if isinstance(node, dict):
-            name = node.get("name") or node.get("displayName") or node.get("abbreviation")
+            name = node.get("name") or node.get("displayName") or node.get("key") or node.get("abbreviation") or node.get("label")
             value = node.get("value")
             if value is None:
                 value = node.get("displayValue")
-            if name is not None and value is not None:
-                raw = str(value).replace(",", "").replace("%", "").strip()
-                try:
-                    out[re.sub(r"[^a-z0-9]+", "", str(name).lower())] = float(raw)
-                except (TypeError, ValueError):
-                    pass
+            put(name, value)
+
+            node_keys = node.get("keys") or node.get("names") or node.get("labels") or inherited_keys or []
             for key, child in node.items():
-                if key not in ("athlete", "team", "season", "league", "event"):
-                    walk(child)
+                norm = re.sub(r"[^a-z0-9]+", "", str(key).lower())
+                if norm in ignored or key.startswith("$"):
+                    continue
+                if isinstance(child, (str, int, float)) and not isinstance(child, bool):
+                    put(key, child)
+                elif isinstance(child, (dict, list)):
+                    walk(child, node_keys if isinstance(node_keys, list) else inherited_keys)
+            # Some ESPN payloads pair keys with a primitive stats array.
+            stats = node.get("stats")
+            keys = node.get("keys") or node.get("names") or node.get("labels") or []
+            if isinstance(stats, list) and keys and all(not isinstance(x, (dict, list)) for x in stats):
+                for stat_key, stat_value in zip(keys, stats):
+                    put(stat_key, stat_value)
         elif isinstance(node, list):
-            for item in node:
-                walk(item)
+            if inherited_keys and node and all(not isinstance(x, (dict, list)) for x in node):
+                for stat_key, stat_value in zip(inherited_keys, node):
+                    put(stat_key, stat_value)
+            else:
+                for item in node:
+                    walk(item, inherited_keys)
 
     walk(payload)
     return out
@@ -1861,10 +1897,10 @@ def _build_player_performance_profile(raw_stats: Dict[str, float]) -> Optional[D
     shots = rate("total shots", "shots", "shots total")
     shots_on_target = rate("shots on target", "shots on goal", "shotsontarget")
     key_passes = rate("key passes", "chances created", "goal creating actions")
-    tackles = rate("tackles", "total tackles")
-    interceptions = rate("interceptions")
-    clearances = rate("clearances")
-    blocks = rate("blocked shots", "blocks")
+    tackles = rate("tackles", "total tackles", "won tackles", "tackles won", "effective tackles", "TKL")
+    interceptions = rate("interceptions", "total interceptions", "INT")
+    clearances = rate("clearances", "total clearances", "effective clearance", "CLR")
+    blocks = rate("blocked shots", "shots blocked", "blocks", "BLK")
     progressive_passes = rate("progressive passes")
     progressive_carries = rate("progressive carries")
     successful_dribbles = rate("successful dribbles", "dribbles completed")
@@ -2007,29 +2043,60 @@ async def fetch_espn_player_profiles(
         }
 
     async def fetch_one(name: str, athlete_id: str) -> None:
-        cache_key = f"{league_slug}:{athlete_id}"
+        # Bump the cache namespace so old profiles created by the early-return
+        # collector cannot hide newly collected defensive fields.
+        cache_key = f"{league_slug}:{athlete_id}:defense-merge-v2"
         cached = _PLAYER_PROFILE_CACHE.get(cache_key)
         if cached and now - cached[0] < _PLAYER_PROFILE_CACHE_TTL:
             result[name] = cached[1]
             return
+
+        base = f"https://sports.core.api.espn.com/v2/sports/soccer/leagues/{league_slug}/athletes/{athlete_id}"
+        current_season = now.year
         urls = [
-            f"https://sports.core.api.espn.com/v2/sports/soccer/leagues/{league_slug}/athletes/{athlete_id}/statistics",
-            f"https://sports.core.api.espn.com/v2/sports/soccer/leagues/{league_slug}/athletes/{athlete_id}/statisticslog",
-            f"https://site.web.api.espn.com/apis/common/v3/sports/soccer/{league_slug}/athletes/{athlete_id}/stats",
+            (f"{base}/statistics?season={current_season}", "core_v2_current_season"),
+            (f"{base}/statistics", "core_v2_career_fallback"),
+            (f"{base}/statisticslog", "core_v2_statisticslog"),
+            (f"https://site.web.api.espn.com/apis/common/v3/sports/soccer/{league_slug}/athletes/{athlete_id}/stats", "common_v3_fallback"),
         ]
+        combined: Dict[str, float] = {}
+        successful_sources: List[str] = []
+        failed_sources: List[str] = []
         async with semaphore:
-            for url in urls:
+            # Do not stop after the first non-empty response: defensive stats can
+            # be present in a different split/category or season response.
+            for url, source_name in urls:
                 try:
-                    response = await client.get(url, timeout=5.0, headers=ESPN_HEADERS)
+                    response = await client.get(url, timeout=6.0, headers=ESPN_HEADERS)
                     if response.status_code != 200:
+                        failed_sources.append(f"{source_name}:{response.status_code}")
                         continue
-                    profile = _build_player_performance_profile(_espn_flatten_player_stats(response.json()))
-                    if profile:
-                        _PLAYER_PROFILE_CACHE[cache_key] = (now, profile)
-                        result[name] = profile
-                        return
-                except Exception:
+                    payload = response.json()
+                    flattened = _espn_flatten_player_stats(payload)
+                    if flattened:
+                        combined.update(flattened)
+                        successful_sources.append(source_name)
+                    elif source_name != "core_v2_statisticslog":
+                        failed_sources.append(f"{source_name}:empty_parse")
+                except Exception as exc:
+                    failed_sources.append(f"{source_name}:{type(exc).__name__}")
                     continue
+
+        profile = _build_player_performance_profile(combined)
+        if profile:
+            defensive_keys = {
+                "tackles", "totaltackles", "wontackles", "tackleswon",
+                "interceptions", "totalinterceptions", "clearances",
+                "totalclearances", "effectiveclearance", "blockedshots", "blocks",
+            }
+            profile["defensive_source_fields"] = sorted(defensive_keys.intersection(combined))
+            profile["defensive_data_available"] = bool(profile["defensive_source_fields"])
+            profile["source"] = "espn_core_v2_multi_endpoint"
+            profile["source_endpoints"] = successful_sources
+            profile["source_failures"] = failed_sources
+            profile["profile_version"] = "espn_player_profile_defense_merge_v2"
+            _PLAYER_PROFILE_CACHE[cache_key] = (now, profile)
+            result[name] = profile
 
     await asyncio.gather(*(fetch_one(name, athlete_id) for name, athlete_id in athletes.items()))
     return result
