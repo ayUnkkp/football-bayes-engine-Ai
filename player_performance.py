@@ -399,14 +399,14 @@ def build_archived_player_profiles(
             bucket = totals.setdefault(key, {
                 "name": name, "position": record.get("position"),
                 "athlete_id": record.get("athlete_id"),
-                "weighted_minutes": 0.0, "recent_weighted_minutes": 0.0,
+                "raw_minutes": 0.0, "weighted_minutes": 0.0, "recent_weighted_minutes": 0.0,
                 "appearances": 0, "starts": 0, "sub_appearances": 0,
                 "sums": {}, "metric_minutes": {},
                 "recent_sums": {}, "recent_metric_minutes": {},
                 "save_pct_weighted": 0.0, "save_pct_minutes": 0.0,
                 "recent_save_pct_weighted": 0.0, "recent_save_pct_minutes": 0.0,
             })
-            bucket["weighted_minutes"] += minutes * long_weight
+            bucket["raw_minutes"] += minutes\n            bucket["weighted_minutes"] += minutes * long_weight
             bucket["recent_weighted_minutes"] += minutes * recent_weight
             bucket["appearances"] += 1
             if record.get("starter") is True:
@@ -560,14 +560,14 @@ def build_archived_player_profiles(
             "recent_rates_per90": recent_rates,
             "reliability": long_reliability,
             "recent_reliability": recent_reliability,
-            "minutes": round(long_minutes, 2),
+            "minutes": round(float(bucket["raw_minutes"]), 2),\n            "effective_weighted_minutes": round(long_minutes, 2),
             "recent_weighted_minutes": round(recent_minutes, 2),
             "appearances": float(bucket["appearances"]),
             "matches": bucket["appearances"],
             "starts": bucket["starts"],
             "sub_appearances": bucket["sub_appearances"],
             "athlete_id": bucket.get("athlete_id"),
-            "source": "dfis_archived_match_performances_v2_time_decay_role_adjusted",
+            "source": "dfis_archived_match_performances",\n            "profile_version": "v2_time_decay_role_adjusted",
             "stat_fields": len(available),
             "position": bucket.get("position"),
             "profile_method": {
