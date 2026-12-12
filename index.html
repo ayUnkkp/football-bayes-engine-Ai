@@ -2100,6 +2100,7 @@
         renderProbabilityChart(m, snaps, ev);
       } catch (err) {
         console.error("renderDetailPanel 渲染异常:", err);
+
         const preservedChartWrap = panel.querySelector("#probabilityChartWrap");
         panel.innerHTML = `
           <div class="p-5 rounded-2xl bg-rose-950/30 border border-rose-700/50 text-xs text-rose-200 space-y-1">
