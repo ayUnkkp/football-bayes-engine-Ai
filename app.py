@@ -555,6 +555,19 @@ def compute_outcome_and_matrix(
         calibrated_phi_a=calibrated_phi_a,
         calibrated_weight=calibrated_weight,
     )
+    environment_state_weights = (
+        {
+            state: round(weight, 6)
+            for weight, _, _, state in _build_match_env_states(
+                lam_h=lam_h_rem,
+                lam_a=lam_a_rem,
+                gamma=gamma,
+                openness_score=openness_score,
+            )
+        }
+        if (is_live or PREMATCH_ENV_MIXTURE_ENABLED)
+        else {"PREMATCH_BASELINE": 1.0}
+    )
 
     p_home = 0.0
     p_draw = 0.0
@@ -616,6 +629,7 @@ def compute_outcome_and_matrix(
         "negbin_r_a": r_a,
         "openness_score": openness_score,
         "uncertainty_score": uncertainty_score,
+        "environment_state_weights": environment_state_weights,
         "probability_model_version": "DFIS-NB-env-mixture-v1" if (is_live or PREMATCH_ENV_MIXTURE_ENABLED) else "DFIS-NB-independent-v1",
         "prematch_env_mixture_enabled": bool((not is_live) and PREMATCH_ENV_MIXTURE_ENABLED),
     }
@@ -4034,6 +4048,9 @@ async def persist_match_feature_archive(
         "prematch_negbin_r_h": prematch_meta.get("negbin_r_h"),
         "prematch_negbin_r_a": prematch_meta.get("negbin_r_a"),
         "prematch_env_coupling_gamma": prematch_meta.get("env_coupling_gamma"),
+        "prematch_environment_state_weights": prematch_meta.get("environment_state_weights") or {},
+        "prematch_most_likely_score": prematch_meta.get("most_likely_score"),
+        "prematch_most_likely_score_probability": prematch_meta.get("most_likely_score_probability"),
         "prematch_openness_score": prematch_meta.get("openness_score"),
         "prematch_uncertainty_score": prematch_meta.get("uncertainty_score"),
         "actual_outcome": (
@@ -5683,20 +5700,28 @@ async def probability_backtest():
     if not SUPABASE_URL or not SUPABASE_KEY:
         return {"status": "error", "error": "Missing SUPABASE_URL or SUPABASE_SERVICE_KEY"}
     async with httpx.AsyncClient(timeout=90.0) as client:
-        response = await client.get(
-            f"{SUPABASE_URL}/rest/v1/match_feature_archive"
-            "?select=match_id,match_date,league,feature_data"
-            "&order=match_date.asc&limit=10000",
-            headers=supa_headers(),
-        )
-        if response.status_code != 200:
-            return {
-                "status": "error",
-                "error": "Could not read match_feature_archive",
-                "http_status": response.status_code,
-                "detail": response.text[:500],
-            }
-        result = evaluate_probability_archive(response.json())
+        archive_rows = []
+        page_size = 1000
+        for page in range(10):
+            response = await client.get(
+                f"{SUPABASE_URL}/rest/v1/match_feature_archive"
+                f"?select=match_id,match_date,league,feature_data"
+                f"&order=match_date.asc&limit={page_size}&offset={page * page_size}",
+                headers=supa_headers(),
+            )
+            if response.status_code != 200:
+                return {
+                    "status": "error",
+                    "error": "Could not read match_feature_archive",
+                    "http_status": response.status_code,
+                    "detail": response.text[:500],
+                }
+            page_rows = response.json()
+            archive_rows.extend(page_rows)
+            if len(page_rows) < page_size:
+                break
+        result = evaluate_probability_archive(archive_rows)
+        result["archive_rows_scanned"] = len(archive_rows)
     result["status"] = "ok"
     result["probability_model_version"] = "DFIS-NB-env-mixture-v1"
     result["note"] = "Only completed matches with a saved pre-match forecast from this probability model are evaluated."
