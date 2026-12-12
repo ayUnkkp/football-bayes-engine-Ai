@@ -1031,7 +1031,10 @@ def _apply_probability_calibration_to_joint(
 
     adjusted_matrix = scale_scorelines(score_matrix)
     adjusted_tail = dict(tail or {})
-    adjusted_overflow = scale_scorelines(\n        adjusted_tail.get("overflow_scorelines")\n        if isinstance(adjusted_tail.get("overflow_scorelines"), dict) else {}\n    )
+    adjusted_overflow = scale_scorelines(
+        adjusted_tail.get("overflow_scorelines")
+        if isinstance(adjusted_tail.get("overflow_scorelines"), dict) else {}
+    )
     adjusted_tail["overflow_scorelines"] = adjusted_overflow
 
     # Rebuild every overflow partition from its scorelines after class scaling.
