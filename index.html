@@ -7,6 +7,28 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <style>
+    /* Prevent a list/home flash while restoring a mobile match-detail session. */
+    html.dfis-restoring-detail #matchListSection { display: none !important; }
+    html.dfis-restoring-detail #detailPanel {
+      display: block !important;
+      position: fixed !important;
+      inset: 0 !important;
+      z-index: 40 !important;
+      overflow-y: auto !important;
+      overscroll-behavior: contain;
+      padding: 0 0.75rem 2rem !important;
+      background: #020617 !important;
+    }
+    html.dfis-restoring-detail body { overflow: hidden !important; }
+    html.dfis-restoring-detail #detailPanel:empty::before {
+      content: "正在恢复比赛界面…";
+      display: block;
+      padding: 45vh 1rem 1rem;
+      text-align: center;
+      color: #94a3b8;
+      font-size: 14px;
+    }
+
     .custom-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
     .custom-scroll::-webkit-scrollbar-track { background: rgba(15, 23, 42, 0.45); border-radius: 9999px; }
     .custom-scroll::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.55); border-radius: 9999px; }
@@ -80,6 +102,16 @@
     html.theme-light .text-slate-500,
     html.theme-light .text-slate-600 { color: #94a3b8 !important; }
   </style>
+  <script>
+    // Apply the saved mobile detail layout before the first paint to avoid
+    // briefly showing the match list/home screen during a page refresh.
+    try {
+      const saved = JSON.parse(sessionStorage.getItem("dfis_ui_state_v1") || "null");
+      if (window.innerWidth < 1024 && saved?.mobileDetailOpen && saved?.selectedMatchId) {
+        document.documentElement.classList.add("dfis-restoring-detail");
+      }
+    } catch (_) {}
+  </script>
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen">
   <script>
@@ -232,6 +264,7 @@
         }
         window.scrollTo(0, Math.max(0, Number(saved.pageScrollY) || 0));
         uiStateRestored = true;
+        document.documentElement.classList.remove("dfis-restoring-detail");
         saveUiState();
       });
     }
@@ -518,6 +551,7 @@
       } catch (err) {
         console.error("loadAllData 失败:", err);
         document.getElementById("lastSyncText").textContent = "同步失败";
+        document.documentElement.classList.remove("dfis-restoring-detail");
       }
     }
 
