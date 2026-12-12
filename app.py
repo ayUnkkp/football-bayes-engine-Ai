@@ -23,7 +23,7 @@ from learning_queue import finished_matches_pending_learning
 from comeback_momentum import comeback_features
 from lead_fragility import lead_fragility_features
 from snapshot_persistence import ensure_successful_writes
-from player_performance import extract_player_match_performances
+from player_performance import extract_player_match_performances, build_archived_player_profiles
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -5559,6 +5559,30 @@ async def execute_single_match_update(
     box_stats["league_slug"] = league_slug
     box_stats["team_ids"] = [home_team_id, away_team_id]
     player_profiles = await fetch_espn_player_profiles(client, league_slug, summary_data, box_stats)
+    # Learn player ability only from archived matches strictly before this kickoff.
+    # This prevents current/future match leakage and lets each completed match
+    # improve future starting-XI and substitution evaluations.
+    archived_player_profiles = build_archived_player_profiles(
+        (ratings_map or {}).get("_match_feature_archive", []),
+        match_date,
+    )
+    for player_key, archived_profile in archived_player_profiles.items():
+        season_profile = player_profiles.get(player_key)
+        if season_profile is None:
+            season_profile = next(
+                (value for name, value in player_profiles.items()
+                 if _clean_player_key(name) == player_key),
+                None,
+            )
+        # ESPN season totals and our archived match rows overlap. Use the
+        # better-supported source; never add the same performances twice.
+        if (
+            season_profile is None
+            or float(archived_profile.get("reliability") or 0.0)
+            >= float(season_profile.get("reliability") or 0.0)
+        ):
+            player_profiles[player_key] = archived_profile
+    box_stats["archived_player_profile_count"] = len(archived_player_profiles)
     all_events = extract_concrete_events(summary_data, home_team_id, home_team, away_team)
 
     # Keep visible live shot counters coherent with the goal-event ledger.

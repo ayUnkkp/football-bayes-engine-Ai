@@ -118,5 +118,45 @@ class PlayerMatchPerformanceTests(unittest.TestCase):
         self.assertEqual(extract_player_match_performances({}, "100"), {})
 
 
+
+    def test_archived_player_profiles_use_only_prior_matches_and_observed_metrics(self):
+        from player_performance import build_archived_player_profiles
+
+        archives = [
+            {
+                "match_date": "2026-12-01T18:00:00Z",
+                "feature_data": {"player_performances": {"11": {
+                    "name": "A Striker", "position": "ST",
+                    "metrics": {
+                        "minutes": 90, "goals": 1, "assists": 0, "shots": 4,
+                        "shots_on_target": 2, "key_passes": 1,
+                        "tackles": 0, "interceptions": 0, "clearances": 0,
+                        "blocked_shots": 0, "progressive_passes": 3,
+                        "progressive_carries": 1, "successful_dribbles": 1,
+                        "passes_completed": 20, "saves": None,
+                        "save_percentage": None, "clean_sheets": None,
+                        "goals_against": None,
+                    },
+                }}},
+            },
+            {
+                "match_date": "2026-12-20T18:00:00Z",
+                "feature_data": {"player_performances": {"11": {
+                    "name": "A Striker", "metrics": {"minutes": 90, "goals": 9},
+                }}},
+            },
+        ]
+        profiles = build_archived_player_profiles(archives, "2026-12-12T12:00:00Z")
+        self.assertIn("astriker", profiles)
+        self.assertEqual(profiles["astriker"]["matches"], 1)
+        self.assertEqual(profiles["astriker"]["minutes"], 90)
+        self.assertEqual(profiles["astriker"]["source"], "dfis_archived_match_performances")
+        self.assertIsNone(profiles["astriker"]["goalkeeping"])
+
+    def test_archived_profiles_fail_closed_without_target_date(self):
+        from player_performance import build_archived_player_profiles
+        self.assertEqual(build_archived_player_profiles([], None), {})
+
+
 if __name__ == "__main__":
     unittest.main()
