@@ -1,6 +1,6 @@
 import unittest
 
-from bayesian_evidence import (\n    reconcile_cumulative_counter, reconcile_delayed_goal_sot, reconcile_shot_sot_counters,\n)
+from bayesian_evidence import reconcile_cumulative_counter, reconcile_delayed_goal_sot, reconcile_shot_sot_counters
 
 
 class CumulativeCounterTests(unittest.TestCase):
