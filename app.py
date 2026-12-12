@@ -4542,6 +4542,7 @@ async def persist_match_feature_archive(
         "player_performance_status": final_meta.get("player_performance_status"),
         "player_performance_collected_at": final_meta.get("player_performance_collected_at"),
         "player_performance_backfill_attempted_at": final_meta.get("player_performance_backfill_attempted_at"),
+        "player_performance_parser_version": final_meta.get("player_performance_parser_version"),
         "home_starters": prematch_meta.get("home_starters") or final_meta.get("home_starters") or [],
         "away_starters": prematch_meta.get("away_starters") or final_meta.get("away_starters") or [],
         "home_bench": prematch_meta.get("home_bench") or final_meta.get("home_bench") or [],
@@ -4702,7 +4703,7 @@ async def backfill_recent_player_performances(
             feature_data.get("player_performance_backfill_attempted_at")
             or feature_data.get("player_performance_collected_at")
         )
-        if attempted:
+        if attempted and feature_data.get("player_performance_parser_version") == "espn-rosters-v2":
             try:
                 attempted_at = _parse_iso_utc(str(attempted))
                 if attempted_at and now_utc - attempted_at < timedelta(hours=6):
@@ -4768,6 +4769,7 @@ async def backfill_recent_player_performances(
             )
             meta["player_performance_collected_at"] = attempted_at
             meta["player_performance_backfill_attempted_at"] = attempted_at
+            meta["player_performance_parser_version"] = "espn-rosters-v2"
             if error:
                 meta["player_performance_backfill_error"] = error[:240]
             else:
