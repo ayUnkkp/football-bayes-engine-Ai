@@ -343,6 +343,9 @@ class ESPNPlayerRosterPerformanceTests(unittest.TestCase):
         self.assertGreater(profile["recent_reliability"], 0)
         self.assertEqual(profile["profile_version"], "v2_time_decay_role_adjusted")
         self.assertEqual(profile["starts"], 2)
+        self.assertIsNone(profile["creation"])
+        self.assertIsNone(profile["defense"])
+        self.assertIsNone(profile["progression"])
 
     def test_role_specific_reference_rates_are_not_identical(self):
         common = {"minutes": 90, "goals": 0, "shots": 2, "shots_on_target": 1, "assists": 0}
