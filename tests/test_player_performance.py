@@ -235,6 +235,32 @@ class ESPNPlayerRosterPerformanceTests(unittest.TestCase):
         self.assertEqual(rows["201"]["metrics"]["minutes"], 90.0)
         self.assertIsNone(rows["201"]["metrics"]["goals"])
 
+    def test_reads_nested_stat_categories_and_common_defensive_aliases(self):
+        summary = {
+            "rosters": [{
+                "homeAway": "home",
+                "team": {"id": "10", "displayName": "Home FC"},
+                "roster": [{
+                    "athlete": {"id": "401", "displayName": "Nested Defender"},
+                    "starter": True,
+                    "stats": [{
+                        "name": "Defensive",
+                        "statistics": [
+                            {"displayName": "Tackles Won", "displayValue": "4"},
+                            {"name": "Total Interceptions", "value": 3},
+                            {"abbreviation": "clearances", "value": 7},
+                            {"name": "Shots Blocked", "value": 2},
+                        ],
+                    }],
+                }],
+            }],
+        }
+        row = extract_player_match_performances(summary, "10")["401"]
+        self.assertEqual(row["metrics"]["tackles"], 4.0)
+        self.assertEqual(row["metrics"]["interceptions"], 3.0)
+        self.assertEqual(row["metrics"]["clearances"], 7.0)
+        self.assertEqual(row["metrics"]["blocked_shots"], 2.0)
+
     def test_missing_roster_stats_are_not_fabricated_as_zero(self):
         summary = {
             "rosters": [{
