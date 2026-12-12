@@ -12,7 +12,8 @@ from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
-from ml_engine import (apply_residual_model, train_residual_model,\n                       apply_probability_calibrator, train_probability_calibrator)
+from ml_engine import (apply_residual_model, train_residual_model,
+                       apply_probability_calibrator, train_probability_calibrator)
 from matchup_backtest import evaluate_opponent_matchup_rows
 from probability_backtest import evaluate_probability_archive
 from form_adjustment import calculate_recent_form_lambdas
@@ -1062,7 +1063,8 @@ def _apply_probability_calibration_to_joint(
             float(adjusted_tail["most_likely_score_probability"]) * factors[top_idx], 8)
     adjusted_tail["probability_calibration"] = diagnostics
     return calibrated[0], calibrated[1], calibrated[2], adjusted_matrix, adjusted_tail, diagnostics
-\ndef compute_goal_market_probs(
+
+def compute_goal_market_probs(
     lam_h_rem: float,
     lam_a_rem: float,
     cur_h: int = 0,
