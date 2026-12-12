@@ -490,10 +490,24 @@
         nextSnapshotsByMatch[snap.match_id].push(snap);
       }
       snapshotsByMatch = nextSnapshotsByMatch;
-      lastSnapshotFetchAt = Date.now();
 
-      // 历史统计和比赛详情在完整快照到达后更新；不阻塞比赛列表首屏。
-      renderHistoryStatsPanel();
+      // 历史统计独立渲染；即使某条旧档案导致统计组件异常，也不能让顶部区域永久停留在加载态。
+      lastSnapshotFetchAt = Date.now();
+      try {
+        renderHistoryStatsPanel();
+      } catch (renderErr) {
+        console.error("历史统计面板渲染失败:", renderErr);
+        const panel = document.getElementById("historyStatsPanel");
+        const finishedCount = (allMatches || []).filter(m => m.status === "FINISHED").length;
+        const snapshotCount = Array.isArray(snapsData) ? snapsData.length : 0;
+        if (panel) {
+          panel.innerHTML = `
+            <div class="p-3.5 rounded-2xl bg-slate-900/70 border border-amber-700/50 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div class="text-slate-200 font-medium">📊 历史战绩统计总览</div>
+              <div class="text-slate-400">历史数据已加载：${finishedCount} 场完赛 · ${snapshotCount} 条预测快照。统计面板正在恢复，比赛列表与预测数据不受影响。</div>
+            </div>`;
+        }
+      }
       lastFinishedDetailRenderKey = null;
       if (selectedMatchId) renderDetailPanel();
       const syncEl = document.getElementById("lastSyncText");
@@ -540,10 +554,19 @@
 
           syncResponsiveContainers();
           if (!lastSnapshotFetchAt) {
-            document.getElementById("historyStatsPanel").innerHTML =
-              '<div class="text-xs text-slate-400 p-3">历史预测档案正在后台加载，比赛列表已可使用…</div>';
+            const finishedCount = allMatches.filter(m => m.status === "FINISHED").length;
+            document.getElementById("historyStatsPanel").innerHTML = `
+              <div class="p-3.5 rounded-2xl bg-slate-900/60 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div class="text-slate-300 font-medium">📊 历史战绩统计总览</div>
+                <div class="text-slate-400">已读取 ${allMatches.length} 场比赛（其中完赛 ${finishedCount} 场）；完整预测档案正在后台加载…</div>
+              </div>`;
           } else {
-            renderHistoryStatsPanel();
+            try { renderHistoryStatsPanel(); }
+            catch (renderErr) {
+              console.error("历史统计面板渲染失败:", renderErr);
+              document.getElementById("historyStatsPanel").innerHTML =
+                '<div class="text-xs text-amber-300 p-3 rounded-xl bg-amber-950/30 border border-amber-800/50">历史统计组件暂时无法渲染；比赛列表与预测数据仍可使用。</div>';
+            }
           }
           renderMatchList();
 
