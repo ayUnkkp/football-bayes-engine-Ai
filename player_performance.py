@@ -466,8 +466,16 @@ def build_archived_player_profiles(
             # not by a tiny exact-code allowlist.
             is_goalkeeper = pos in ("G", "GK", "GOALKEEPER")
             is_forward = (
-                pos == "F" or pos in ("ST", "CF", "FW", "LW", "RW")
-                or pos.startswith(("ST-", "CF-", "FW-", "LW-", "RW-"))
+                pos in ("F", "ST", "CF", "FW", "LW", "RW", "RF", "LF", "SS")
+                or pos.startswith(("ST-", "CF-", "FW-", "LW-", "RW-", "RF-", "LF-", "SS-"))
+            )
+            is_attacking_midfielder = (
+                pos in ("AM", "CAM", "LAM", "RAM")
+                or pos.startswith(("AM-", "CAM-", "LAM-", "RAM-"))
+            )
+            is_defensive_midfielder = (
+                pos in ("DM", "CDM", "LDM", "RDM")
+                or pos.startswith(("DM-", "CDM-", "LDM-", "RDM-"))
             )
             is_defender = (
                 pos in ("CB", "DF", "LB", "RB", "LWB", "RWB", "D", "WB")
@@ -485,6 +493,18 @@ def build_archived_player_profiles(
                         "interceptions": 0.55, "clearances": 0.8,
                         "progressive_passes": 3.5, "progressive_carries": 1.5,
                         "successful_dribbles": 1.35, "passes_completed": 25.0}
+            elif is_attacking_midfielder:
+                refs = {"goals": 0.27, "shots": 2.2, "shots_on_target": 0.75,
+                        "assists": 0.22, "key_passes": 1.8, "tackles": 1.35,
+                        "interceptions": 0.8, "clearances": 1.5,
+                        "progressive_passes": 5.2, "progressive_carries": 1.9,
+                        "successful_dribbles": 1.45, "passes_completed": 42.0}
+            elif is_defensive_midfielder:
+                refs = {"goals": 0.10, "shots": 1.0, "shots_on_target": 0.3,
+                        "assists": 0.12, "key_passes": 0.9, "tackles": 2.2,
+                        "interceptions": 1.5, "clearances": 2.3,
+                        "progressive_passes": 5.2, "progressive_carries": 1.0,
+                        "successful_dribbles": 0.75, "passes_completed": 55.0}
             elif is_defender:
                 refs = {"goals": 0.08, "shots": 0.9, "shots_on_target": 0.3,
                         "assists": 0.10, "key_passes": 0.65, "tackles": 2.0,
