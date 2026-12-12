@@ -47,6 +47,21 @@ class RecentFormAdjustmentTests(unittest.TestCase):
         self.assertAlmostEqual(result["lambda_home"], 1.50, places=6)
         self.assertAlmostEqual(result["lambda_away"], 1.10, places=6)
 
+    def test_defensive_form_uses_opposite_venue_scoring_baseline(self):
+        # Home team's conceded goals are benchmarked against away scoring;
+        # away team's conceded goals are benchmarked against home scoring.
+        result = calculate_recent_form_lambdas(
+            1.50, 1.10,
+            {"has_data": True, "avg_gf": 1.50, "avg_ga": 1.10,
+             "recent_lines": ["a", "b", "c", "d", "e"]},
+            {"has_data": True, "avg_gf": 1.10, "avg_ga": 1.50,
+             "recent_lines": ["a", "b", "c", "d", "e"]},
+        )
+        self.assertAlmostEqual(result["home_defence_effective_factor"], 1.0, places=6)
+        self.assertAlmostEqual(result["away_defence_effective_factor"], 1.0, places=6)
+        self.assertAlmostEqual(result["lambda_home"], 1.50, places=6)
+        self.assertAlmostEqual(result["lambda_away"], 1.10, places=6)
+
 
 if __name__ == "__main__":
     unittest.main()
