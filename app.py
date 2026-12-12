@@ -1543,7 +1543,9 @@ def build_player_profile(
     key = _clean_player_key(raw_tag)
     pos = _extract_pos_from_tag(raw_tag)
     is_freq = key in set(frequent_starters or [])
-    core_tier = 1.04 if is_freq else 0.98
+    # Historical repeated starts are the only player-specific signal currently
+    # available. Keep the uplift modest; do not infer star quality from names.
+    core_tier = 1.08 if is_freq else 0.98
 
     if pos in ("FW", "ST", "CF", "LW", "RW"):
         return PlayerProfile(
@@ -1690,7 +1692,7 @@ def calculate_live_lineup_strength(
             progression=incoming.progression,
             fitness=0.98,
             position_fit=incoming.position_fit,
-            core_tier=max(incoming.core_tier, 1.05 if is_key_in else incoming.core_tier),
+            core_tier=max(incoming.core_tier, 1.08 if is_key_in else incoming.core_tier),
         )
         fresh_incoming.entry_minute = event_minute
 
@@ -2006,8 +2008,11 @@ def _lineup_confidence_scale(report: Optional[LineupStrengthReport]) -> float:
         return 0.0
     return {
         DataConfidence.OBSERVED.value: 0.55,
-        DataConfidence.ESTIMATED.value: 0.35,
-        DataConfidence.LOW_CONFIDENCE.value: 0.18,
+        # XI names/positions and substitution events are provider-observed, while
+        # individual ability remains estimated. Give this evidence useful but
+        # still conservative influence on the remaining-goal hazard.
+        DataConfidence.ESTIMATED.value: 0.50,
+        DataConfidence.LOW_CONFIDENCE.value: 0.22,
         DataConfidence.MISSING.value: 0.0,
     }.get(str(report.confidence), 0.0)
 
@@ -2022,15 +2027,16 @@ def _lineup_log_rate_adjustment(
     own = lineup_self or LineupStrengthReport(confidence=DataConfidence.MISSING.value)
     opp = lineup_opp or LineupStrengthReport(confidence=DataConfidence.MISSING.value)
     own_weights = (
-        (0.32, own.attack_index),
-        (0.24, own.creation_index),
+        (0.36, own.attack_index),
+        (0.26, own.creation_index),
         (0.18, own.finishing_index),
         (0.12, own.progression_index),
     )
     own_log = sum(weight * math.log(clamp(index, 0.75, 1.15)) for weight, index in own_weights)
-    opp_def_log = -0.30 * math.log(clamp(opp.defense_index, 0.75, 1.15))
+    # Opponent defensive-XI quality changes the same side's scoring hazard.
+    opp_def_log = -0.38 * math.log(clamp(opp.defense_index, 0.75, 1.15))
     adjustment = _lineup_confidence_scale(own) * own_log + _lineup_confidence_scale(opp) * opp_def_log
-    return clamp(adjustment, -0.16, 0.16)
+    return clamp(adjustment, -0.18, 0.18)
 
 
 def _state_for_score_difference(
@@ -2337,8 +2343,10 @@ def _hazard_rate_at_minute(
             fatigue_u += 0.10 * clamp((u_min - 75.0) / 15.0, 0.0, 1.0)
 
     lineup_log = _lineup_log_rate_adjustment(lineup_self, lineup_opp)
-    # AI 换人系数作为低权重残差使用，并严格限幅，避免与本地 XI 指标重复放大。
-    sub_log = 0.30 * math.log(clamp(float(substitution_mod_self), 0.90, 1.10))
+    # Substitutions are already represented by the reconstructed live XI above.
+    # Applying a second scalar (especially an AI guess) would double-count the
+    # same event and could reward every ordinary substitution with a fixed boost.
+    sub_log = 0.0
     # Late-game pressure is a conservative residual, active only while the simulated score remains level.
     pressure_log = math.log(clamp(1.0 + 0.15 * float(pressure_warning_self), 1.0, 1.15)) if (
         u_min >= 80.0 and state_self.score_state == "EVEN"
@@ -4636,21 +4644,12 @@ async def execute_single_match_update(
         away_rot=away_rot,
     )
 
-    prev_sub_h = float(prev_meta.get("bench_mod_h") or 1.0)
-    prev_sub_a = float(prev_meta.get("bench_mod_a") or 1.0)
     new_subs = [e for e in new_events if e["type"] == "sub"]
-    cum_sub_h, cum_sub_a = await evaluate_substitutions_mod_with_ai(
-        client=client,
-        league_cn=league_cn,
-        home_team=home_team,
-        away_team=away_team,
-        clock_label=clock_label,
-        home_score=home_score,
-        away_score=away_score,
-        new_subs=new_subs,
-        prev_sub_mod_h=prev_sub_h,
-        prev_sub_mod_a=prev_sub_a,
-    )
+    # The live-XI reconstruction below compares the actual on-pitch players
+    # against the team's historical core XI. Do not add a second AI scalar:
+    # it has no verified player-level data and duplicates the same substitutions.
+    cum_sub_h = 1.0
+    cum_sub_a = 1.0
 
     h_mod = float(prev_match.get("ai_home_mod") or 1.0)
     a_mod = float(prev_match.get("ai_away_mod") or 1.0)
@@ -4730,8 +4729,18 @@ async def execute_single_match_update(
                 pressure_warning_h=pressure_payload["pressure_warning_h"],
                 pressure_warning_a=pressure_payload["pressure_warning_a"],
             )
-            extra["bench_mod_h"] = round(cum_sub_h, 3)
-            extra["bench_mod_a"] = round(cum_sub_a, 3)
+            extra["bench_mod_h"] = 1.0
+            extra["bench_mod_a"] = 1.0
+            extra["substitution_model"] = "live_xi_reconstruction_v2"
+            extra["substitution_ai_scalar_applied"] = False
+            extra["lineup_attack_index_h"] = round(lineup_h.attack_index, 4)
+            extra["lineup_attack_index_a"] = round(lineup_a.attack_index, 4)
+            extra["lineup_defense_index_h"] = round(lineup_h.defense_index, 4)
+            extra["lineup_defense_index_a"] = round(lineup_a.defense_index, 4)
+            extra["lineup_rate_adjustment_log_h"] = round(_lineup_log_rate_adjustment(lineup_h, lineup_a), 5)
+            extra["lineup_rate_adjustment_log_a"] = round(_lineup_log_rate_adjustment(lineup_a, lineup_h), 5)
+            extra["lineup_confidence_h"] = lineup_h.confidence
+            extra["lineup_confidence_a"] = lineup_a.confidence
             # The full distribution is consumed here; do not duplicate it inside every persisted snapshot.
             scoreline_distribution = extra.pop("scoreline_distribution", None) or {}
             if scoreline_distribution:
