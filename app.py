@@ -668,11 +668,21 @@ def select_realistic_score(
     home_team: str = "主队",
     away_team: str = "客队",
     tail_summary: Optional[Dict[str, Any]] = None,
+    home_form: Optional[Dict[str, Any]] = None,
+    away_form: Optional[Dict[str, Any]] = None,
+    lineup_home: Optional[Dict[str, Any]] = None,
+    lineup_away: Optional[Dict[str, Any]] = None,
+    openness_score: Optional[float] = None,
+    uncertainty_score: Optional[float] = None,
 ) -> Optional[Dict[str, Any]]:
     """
-    Select the most likely exact score directly from the normalized joint
-    distribution (0-15 goal support per side). The 1X2 probabilities and lambdas
-    are diagnostics only and must not force the exact-score pick.
+    Choose a data-informed representative score, not the global single-cell mode.
+
+    1) Select the most supported 1X2 outcome.
+    2) Within that outcome, rank scores by exact joint mass, same-outcome
+       neighbourhood support, and fit to the expected total-goal / goal-difference
+       centre. Recent form and lineup strength provide small, reliability-shrunk
+       context adjustments. The underlying matrix and 1X2 probabilities are untouched.
     """
     try:
         lh = max(0.0, float(lam_h))
@@ -685,88 +695,178 @@ def select_realistic_score(
     except (TypeError, ValueError):
         return None
 
-    # Prefer the exact argmax from the complete 0-15 joint distribution.
-    # Older snapshots/callers without this summary fall back to the visible 0-7 matrix.
-    selected: Optional[Tuple[int, int, float]] = None
     summary = tail_summary or {}
-    top_key = str(summary.get("most_likely_score") or "").strip()
-    top_match = re.fullmatch(r"(\d+)-(\d+)", top_key)
+    candidates: List[Dict[str, Any]] = []
+    for key, raw_prob in (score_matrix or {}).items():
+        match = re.fullmatch(r"(\d+)-(\d+)", str(key).strip())
+        if not match:
+            continue
+        try:
+            h, a = int(match.group(1)), int(match.group(2))
+            probability = max(0.0, float(raw_prob))
+        except (TypeError, ValueError):
+            continue
+        if probability > 0.0:
+            candidates.append({"home": h, "away": a, "probability": probability})
+
+    # The complete distribution can contain scores beyond the visible 8x8 matrix.
+    model_top_score = str(summary.get("most_likely_score") or "").strip()
+    model_top_probability = 0.0
+    top_match = re.fullmatch(r"(\d+)-(\d+)", model_top_score)
     if top_match:
         try:
             top_h, top_a = int(top_match.group(1)), int(top_match.group(2))
-            top_p = max(0.0, float(summary.get("most_likely_score_probability") or 0.0))
-            if top_p > 0.0:
-                selected = (top_h, top_a, top_p)
+            model_top_probability = max(0.0, float(summary.get("most_likely_score_probability") or 0.0))
+            if model_top_probability > 0.0 and not any(
+                item["home"] == top_h and item["away"] == top_a for item in candidates
+            ):
+                candidates.append({
+                    "home": top_h, "away": top_a,
+                    "probability": model_top_probability,
+                })
         except (TypeError, ValueError):
-            selected = None
+            model_top_score = ""
+            model_top_probability = 0.0
 
-    if selected is None:
-        candidates: List[Tuple[int, int, float]] = []
-        for key, raw_prob in (score_matrix or {}).items():
-            match = re.fullmatch(r"(\d+)-(\d+)", str(key).strip())
-            if not match:
-                continue
-            h, a = int(match.group(1)), int(match.group(2))
-            if h > 7 or a > 7:
-                continue
-            try:
-                probability = max(0.0, float(raw_prob))
-            except (TypeError, ValueError):
-                continue
-            if probability > 0.0:
-                candidates.append((h, a, probability))
-        if not candidates:
-            return None
-        selected = max(candidates, key=lambda item: item[2])
+    if not candidates:
+        return None
 
-    selected_h, selected_a, selected_probability = selected
+    if not model_top_score:
+        matrix_top = max(candidates, key=lambda item: item["probability"])
+        model_top_score = f'{matrix_top["home"]}-{matrix_top["away"]}'
+        model_top_probability = matrix_top["probability"]
 
     best_outcome, best_outcome_prob = max(probs.items(), key=lambda item: item[1])
     second_outcome_prob = sorted(probs.values(), reverse=True)[1]
     direction_gap = max(0.0, best_outcome_prob - second_outcome_prob)
-    outcome_labels = {
-        "HOME": f"{home_team}胜方向",
-        "DRAW": "平局方向",
-        "AWAY": f"{away_team}胜方向",
-    }
-    direction_label = outcome_labels[best_outcome]
+
+    def outcome_of(item: Dict[str, Any]) -> str:
+        h, a = item["home"], item["away"]
+        return "HOME" if h > a else ("DRAW" if h == a else "AWAY")
+
+    # Do not ban draws: if the draw is the strongest 1X2 outcome, the realistic
+    # score is selected from draw candidates. Otherwise avoid letting a draw cell
+    # win solely because it is the largest individual cell in the full matrix.
+    outcome_candidates = [item for item in candidates if outcome_of(item) == best_outcome]
+    if not outcome_candidates:
+        outcome_candidates = candidates
+
+    def form_net(form: Optional[Dict[str, Any]]) -> Optional[float]:
+        f = form or {}
+        if not f.get("has_data"):
+            return None
+        try:
+            return float(f.get("avg_gf") or 0.0) - float(f.get("avg_ga") or 0.0)
+        except (TypeError, ValueError):
+            return None
+
+    h_form_net = form_net(home_form)
+    a_form_net = form_net(away_form)
+    form_signal = (
+        0.5 * (h_form_net - a_form_net)
+        if h_form_net is not None and a_form_net is not None else 0.0
+    )
+
+    lh_report = lineup_home or {}
+    la_report = lineup_away or {}
+    try:
+        lineup_signal = (
+            (float(lh_report.get("attack_index", 1.0)) - float(la_report.get("defense_index", 1.0)))
+            - (float(la_report.get("attack_index", 1.0)) - float(lh_report.get("defense_index", 1.0)))
+        )
+    except (TypeError, ValueError):
+        lineup_signal = 0.0
+
+    openness = clamp(float(openness_score if openness_score is not None else summary.get("openness_score", 0.5)), 0.0, 1.0)
+    uncertainty = clamp(float(uncertainty_score if uncertainty_score is not None else summary.get("uncertainty_score", 0.35)), 0.0, 1.0)
+    context_reliability = 1.0 - 0.5 * uncertainty
+
+    # λ remains the primary scoring centre. Form and lineup are deliberately
+    # small, confidence-shrunk adjustments so the same evidence is not counted twice.
+    target_total = max(0.15, lh + la + 0.10 * (openness - 0.5))
+    target_difference = (
+        (lh - la)
+        + context_reliability * 0.12 * clamp(form_signal, -2.0, 2.0)
+        + context_reliability * 0.16 * clamp(lineup_signal, -1.0, 1.0)
+    )
+    goal_scale = math.sqrt(target_total + 1.0)
+
+    def score_outcome_label(outcome: str) -> str:
+        return {
+            "HOME": f"{home_team}胜方向",
+            "DRAW": "平局方向",
+            "AWAY": f"{away_team}胜方向",
+        }[outcome]
+
+    for item in outcome_candidates:
+        h, a = item["home"], item["away"]
+        neighbourhood_mass = sum(
+            other["probability"] for other in outcome_candidates
+            if abs(other["home"] - h) <= 1 and abs(other["away"] - a) <= 1
+        )
+        total_error = abs((h + a) - target_total) / goal_scale
+        difference_error = abs((h - a) - target_difference) / goal_scale
+        goal_fit = math.exp(-0.45 * total_error - 0.55 * difference_error)
+
+        # Geometric score keeps each evidence channel meaningful and bounded.
+        # This is a ranking score, not a probability.
+        item["neighbourhood_mass"] = neighbourhood_mass
+        item["goal_fit"] = goal_fit
+        item["selection_score"] = (
+            max(item["probability"], 1e-12) ** 0.50
+            * max(neighbourhood_mass, 1e-12) ** 0.25
+            * max(goal_fit, 1e-12) ** 0.25
+        )
+
+    selected = max(outcome_candidates, key=lambda item: item["selection_score"])
+    selected_h, selected_a = selected["home"], selected["away"]
+    selected_probability = selected["probability"]
+    score_outcome = outcome_of(selected)
+
     confidence_label = (
         "方向较明确" if direction_gap >= 0.15
         else ("方向有倾向" if direction_gap >= 0.08 else "方向接近")
     )
-    score_outcome = (
-        "HOME" if selected_h > selected_a
-        else ("DRAW" if selected_h == selected_a else "AWAY")
-    )
-    score_outcome_label = outcome_labels[score_outcome]
+    same_as_top = f"{selected_h}-{selected_a}" == model_top_score
+    form_available = h_form_net is not None and a_form_net is not None
+    lineup_available = bool(lineup_home or lineup_away)
 
     return {
         "home_goals": selected_h,
         "away_goals": selected_a,
         "score": f"{selected_h}-{selected_a}",
-        "matrix_probability": round(selected_probability, 6),
-        "model_top_score": f"{selected_h}-{selected_a}",
-        "model_top_probability": round(selected_probability, 6),
-        "same_as_model_top": True,
+        "matrix_probability": round(selected_probability, 8),
+        "model_top_score": model_top_score,
+        "model_top_probability": round(model_top_probability, 8),
+        "same_as_model_top": same_as_top,
+        "local_support_probability": round(selected["neighbourhood_mass"], 8),
+        "goal_fit_score": round(selected["goal_fit"], 6),
+        "selection_score": round(selected["selection_score"], 8),
         "preferred_outcome": best_outcome,
         "preferred_outcome_probability": round(best_outcome_prob, 6),
         "score_outcome": score_outcome,
-        "score_outcome_label": score_outcome_label,
+        "score_outcome_label": score_outcome_label(score_outcome),
         "direction_is_clear": direction_gap >= 0.05,
         "direction_gap": round(direction_gap, 6),
-        "direction_label": direction_label,
+        "direction_label": score_outcome_label(best_outcome),
         "direction_confidence": confidence_label,
-        "target_total_goals": round(lh + la, 3),
-        "target_goal_difference": round(lh - la, 3),
+        "target_total_goals": round(target_total, 3),
+        "target_goal_difference": round(target_difference, 3),
         "lambda_home": round(lh, 3),
         "lambda_away": round(la, 3),
-        "method": "joint_scoreline_argmax_v2",
-        "is_probability_prediction": True,
+        "openness_score": round(openness, 4),
+        "uncertainty_score": round(uncertainty, 4),
+        "form_signal": round(form_signal, 4) if form_available else None,
+        "lineup_signal": round(lineup_signal, 4) if lineup_available else None,
+        "method": "outcome_conditioned_cluster_representative_v3",
+        "is_probability_prediction": False,
         "reason": (
-            f"直接选择联合比分矩阵中概率最高的精确比分 {selected_h}-{selected_a} "
-            f"（{selected_probability * 100:.2f}%）；不因胜平负方向、"
-            "预期总进球或净胜球中枢而强制改写。"
-            f"λ 中枢为 {lh:.2f}-{la:.2f}，仅作解释参考。"
+            f"先按胜平负分布选择 {score_outcome_label(best_outcome)} "
+            f"（{best_outcome_prob * 100:.1f}%），再在该结果方向内综合精确比分概率、"
+            "相邻比分（双方各±1球）支持度，以及 λ 总进球/净胜球中枢进行排序；"
+            f"近期攻防状态{'已纳入' if form_available else '数据不足未纳入'}，"
+            f"首发攻防强度{'已纳入' if lineup_available else '数据不足未纳入'}。"
+            "这是数据综合代表比分，不是单一矩阵格子的概率排名；原始概率矩阵不变。"
         ),
     }
 
@@ -4602,6 +4702,12 @@ async def execute_single_match_update(
             home_team=home_team,
             away_team=away_team,
             tail_summary=live_extra,
+            home_form=home_form,
+            away_form=away_form,
+            lineup_home=asdict(lineup_h),
+            lineup_away=asdict(lineup_a),
+            openness_score=openness_score,
+            uncertainty_score=uncertainty_score,
         )
 
     # 仅在本次确实由固定15分钟节点触发时，才将该节点标记为完成。
