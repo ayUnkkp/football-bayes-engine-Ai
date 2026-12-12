@@ -460,14 +460,32 @@ def build_archived_player_profiles(
             return rates
 
         def compose(rates: Dict[str, Optional[float]]) -> Dict[str, Optional[float]]:
-            pos = str(bucket.get("position") or "").upper()
-            if pos in ("ST", "CF", "FW", "LW", "RW", "F"):
+            pos = str(bucket.get("position") or "").upper().replace(" ", "")
+            # ESPN position abbreviations vary by competition and roster feed
+            # (e.g. CF-R, CF-L, CD-R, CM-L). Classify by positional family,
+            # not by a tiny exact-code allowlist.
+            is_goalkeeper = pos in ("G", "GK", "GOALKEEPER")
+            is_forward = (
+                pos == "F" or pos in ("ST", "CF", "FW", "LW", "RW")
+                or pos.startswith(("ST-", "CF-", "FW-", "LW-", "RW-"))
+            )
+            is_defender = (
+                pos in ("CB", "DF", "LB", "RB", "LWB", "RWB", "D", "WB")
+                or pos.startswith(("CB-", "CD-", "LB-", "RB-", "LWB-", "RWB-", "DF-"))
+            )
+            if is_goalkeeper:
+                refs = {"goals": 0.02, "shots": 0.05, "shots_on_target": 0.02,
+                        "assists": 0.02, "key_passes": 0.05, "tackles": 0.05,
+                        "interceptions": 0.05, "clearances": 0.1,
+                        "progressive_passes": 0.1, "progressive_carries": 0.05,
+                        "successful_dribbles": 0.02, "passes_completed": 20.0}
+            elif is_forward:
                 refs = {"goals": 0.42, "shots": 3.2, "shots_on_target": 1.25,
                         "assists": 0.20, "key_passes": 0.95, "tackles": 0.9,
                         "interceptions": 0.55, "clearances": 0.8,
                         "progressive_passes": 3.5, "progressive_carries": 1.5,
                         "successful_dribbles": 1.35, "passes_completed": 25.0}
-            elif pos in ("CB", "DF", "LB", "RB", "LWB", "RWB", "D"):
+            elif is_defender:
                 refs = {"goals": 0.08, "shots": 0.9, "shots_on_target": 0.3,
                         "assists": 0.10, "key_passes": 0.65, "tackles": 2.0,
                         "interceptions": 1.25, "clearances": 3.6,
