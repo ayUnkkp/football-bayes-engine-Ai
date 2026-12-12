@@ -107,7 +107,7 @@ class CompleteFeaturePipelineTests(unittest.TestCase):
         self.assertFalse(diagnostics["applied"])
 
     def test_1x2_calibration_preserves_joint_mass_and_zero_goal_marginals(self):
-        matrix = {"1-0": 0.40, "0-0": 0.20, "0-1": 0.10, "1-1": 0.05}
+        matrix = {"1-0": 0.21, "2-0": 0.19, "0-0": 0.24, "1-1": 0.01, "0-1": 0.10}
         tail = {
             "tail_home_8plus": 0.10, "tail_away_8plus": 0.10,
             "tail_joint_8plus": 0.05, "tail_other_overflow": 0.25,
@@ -148,6 +148,7 @@ class CompleteFeaturePipelineTests(unittest.TestCase):
             + adjusted_tail["home_zero_goals_away_win_component"],
             places=8,
         )
+        self.assertEqual(adjusted_tail["most_likely_score"], "1-0")
 
 
 if __name__ == "__main__":
