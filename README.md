@@ -71,7 +71,7 @@ DFIS 的目标是让每次预测都能追溯到输入数据、公式和参数，
 | 功能 | 当前状态 | 说明 |
 |---|---|---|
 | ESPN 赛事读取 | 已实现 | 后端请求代码配置的赛事 scoreboard 和比赛详情 |
-| 赛前 λ | 已实现 | 联赛基准、近期状态、球队评级、档案 GF/GA 和射正率 |
+| 赛前 λ | 已实现 | 联赛主客场基准、双方近期状态、动态球队评级、保守对手修正及独立残差 ML |
 | 负二项比分分布 | 已实现 | 允许方差大于均值 |
 | Dixon–Coles | 暂停用于正式波胆 | 固定 rho=-0.10 已关闭，避免未经校准地抬高 0-0/1-1 |
 | 五态环境混合 | 部分启用 | 赛前波胆先使用单一基准分布；滚球仍保留五态混合 |
@@ -251,7 +251,7 @@ lambda_a = (1 - w_form) × avg_a + w_form × form_lambda_a
 
 杯赛会先把近期 GF/GA 向赛事基准均值收缩，减少跨赛事环境差异造成的极端值影响。
 
-## 5.3 动态球队评级
+## 5.3 动态球队评级与对手修正（当前 app.py）
 
 team_ratings 保存：
 
@@ -260,65 +260,74 @@ team_ratings 保存：
 - matches_learned：累计学习场次。
 - updated_at：更新时间。
 
-评级对应的期望进球：
+每支球队的评级可靠度独立收缩：
 
 ~~~text
-learned_lambda_h = avg_h × home_attack × away_defense_weakness
-learned_lambda_a = avg_a × away_attack × home_defense_weakness
+R_i = n_i / (n_i + 5)
+
+attack_effective_i = 1 + R_i × (attack_raw_i - 1)
+defense_effective_i = 1 + R_i × (defense_raw_i - 1)
 ~~~
 
-学习权重：
+原始攻防系数限制在 0.60–1.75。新球队 n=0 时有效系数为 1.0，不会因缺少样本被当作强队或弱队。
+
+对手 matchup 因子：
 
 ~~~text
-w_learn = min(max_w, min(home_n, away_n) / 10 × max_w)
-
-普通联赛 max_w = 0.65
-杯赛     max_w = 0.55
+M_home = home_attack_effective × away_defense_weakness_effective
+M_away = away_attack_effective × home_defense_weakness_effective
 ~~~
 
-双方样本越多，球队评级参与程度越高；样本少时仍更多依赖联赛基准和近期状态。
-
-## 5.4 长期进球与失球档案
-
-team_feature_profiles 提供球队平均进球和平均失球。双方档案样本都至少 3 场且数据齐全时才启用。
+当前版本保留原有近期状态 λ 作为基准，不再用一套独立 λ 替换它：
 
 ~~~text
-long_h = sqrt(
-  clamp(home_avg_goals / avg_h, 0.70, 1.35)
-  × clamp(away_avg_conceded / avg_a, 0.70, 1.35)
-)
+baseline_lambda_home = existing_form_lambda_home
+baseline_lambda_away = existing_form_lambda_away
 
-long_a = sqrt(
-  clamp(away_avg_goals / avg_a, 0.70, 1.35)
-  × clamp(home_avg_conceded / avg_h, 0.70, 1.35)
-)
+max_matchup_weight = 0.35（普通联赛）
+max_matchup_weight = 0.30（杯赛）
 
-long_weight = 0.20 × min(
-  home_n / (home_n + 10),
-  away_n / (away_n + 10)
-)
+w = max_matchup_weight × max(R_home, R_away)
+
+adjustment_home = clamp(1 + w × (M_home - 1), 0.78, 1.22)
+adjustment_away = clamp(1 + w × (M_away - 1), 0.78, 1.22)
+
+matchup_lambda_home = baseline_lambda_home × adjustment_home
+matchup_lambda_away = baseline_lambda_away × adjustment_away
 ~~~
 
-长期档案最多以 20% 权重参与修正，并随样本量增加而增强。
+这里使用 max(R_home, R_away)，允许已有评级的一方先提供有限信息；另一方的未知评级仍收缩到中性 1.0。对手修正幅度另受 0.78–1.22 限制。
 
-## 5.5 历史射正率修正
+## 5.4 近期状态基准
 
-射正率向 0.30 的中性先验收缩：
+只有主客双方均取得有效近期记录时，才计算近期形式 λ。每队取最近最多 5 场，并按比赛日期半衰期、赛事、主客场、对手强度、红牌和轮换信息加权。近期进攻和对手近期失球共同决定本场基础 λ：
 
 ~~~text
-reliability = n / (n + 12)
-shrunk_accuracy =
-  0.30 × (1 - reliability) + observed_accuracy × reliability
+form_lambda_home = avg_home × sqrt(home_attack_form × away_defence_form)
+form_lambda_away = avg_away × sqrt(away_attack_form × home_defence_form)
 
-accuracy_factor = clamp(
-  1 + (shrunk_accuracy - 0.30) × 0.22,
-  0.94,
-  1.06
-)
+lambda_baseline = (1 - w_form) × league_average
+                  + w_form × form_lambda
+w_form = 0.55（普通联赛）
+w_form = 0.45（杯赛）
 ~~~
 
-有效射正率样本至少 3 场才启用，最终乘数限制在 0.94–1.06。
+杯赛近期 GF/GA 会先向赛事均值收缩。若双方没有同时具备有效近期数据，则基础 λ 保持联赛主客场均值，再进入评级对手修正层。
 
+## 5.5 独立残差 ML 层
+
+对手修正后的 λ 作为 ML 的输入基准。ML 不替代 λ 引擎，也不修改 team_ratings。
+
+- ml_base_lambda_h/a：对手修正后、ML 修正前的 λ。
+- prematch_lambda_h/a：ML 修正后的赛前 λ。
+- ML 训练使用比赛档案中的赛前 λ、赛事类别和完赛进球。
+- 使用 Ridge 正则化和按比赛日期排序的训练/验证切分。
+- 至少 100 场训练样本和 25 场后续验证样本；验证误差改善超过 1% 才启用。
+- 启用后修正仍按样本量收缩，并将每侧 λ 的变化限制在 12%。
+
+## 5.6 档案统计的用途与边界
+
+team_feature_profiles 汇总射门、射正、进球、失球、控球和角球，供诊断与数据分析使用。当前 estimate_base_lambdas() 不把平均进球/失球和历史射正率再作为额外乘数叠加到 λ，避免与近期状态及 team_ratings 重复计算。
 ## 5.6 λ 边界
 
 最终主队 λ 限制在 0.25–5.20，客队 λ 限制在 0.20–4.80。该边界用于数值保护，不代表真实进球的硬范围。
@@ -1310,16 +1319,24 @@ POST /learn-bootstrap
 
 GET `/ml-status` 返回当前学习纪元、评级球队数量、ML 样本数、时间切分验证结果和模型启用状态。ML 未通过验证时 `enabled=false`，正式预测不会应用 ML 修正。
 
-## 20.6 回测评估
+## 20.6 通用回测评估
 
 GET /evaluate-backtest 或 POST /evaluate-backtest
 
-当前接口计算已加载完赛比赛和快照中的评估指标，涉及 Brier、Log Loss、进球误差 MAE、概率校准分桶，以及部分滚球/换人评估数据。
+当前接口计算已加载完赛比赛和快照中的评估指标，涉及 Brier、Log Loss、进球误差 MAE、概率校准分桶，以及部分滚球/换人评估数据。结果受当前加载的历史样本、快照质量和样本口径影响，不自动构成严格的时间切分样本外测试。
 
-结果受当前加载的历史样本、快照质量和样本口径影响，不自动构成严格的时间切分样本外测试。
+## 20.7 对手修正专项诊断
 
----
+GET /evaluate-opponent-matchup
 
+从 match_feature_archive 读取当前学习纪元内的比赛，只评估包含 DFIS-feature-archive-v3-conservative-matchup 赛前档案的比赛。对每场比赛使用当时存下来的基础 λ、对手修正后（ML 之前）的 λ 和终场进球，比较：
+
+- λ MAE、RMSE 和平均偏差。
+- Poisson 均值 NLL 诊断值。
+- 总体改善幅度和联赛分组结果。
+- 有效样本数、日期范围及被排除档案数量。
+
+该接口只读，不修改球队评级、修正权重或 ML 参数。样本不足 30 场时明确返回样本不足。Poisson NLL 只是 λ 均值的辅助诊断，不代表生产环境的负二项比分分布完整似然。该专项诊断也不是从头重建所有历史时点评级的完整 rolling-origin 回测。
 # 21. 回测与验证
 
 不能因为模型在某几场比赛中命中，或球队评级已经更新，就宣称模型准确率提高。
