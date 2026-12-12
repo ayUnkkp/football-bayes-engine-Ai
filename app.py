@@ -214,6 +214,80 @@ def supa_headers() -> Dict[str, str]:
     }
 
 
+async def sync_finished_match_to_canonical_table(
+    client: httpx.AsyncClient,
+    match_row: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Mirror a verified ESPN full-time result into the normalized matches table.
+
+    This is deliberately separate from team/player learning: a mirror failure
+    must never block either learning pipeline or change its idempotency state.
+    """
+    legacy_id = str(match_row.get("match_id") or "")
+    provider_match_id = legacy_id[len("espn_"):] if legacy_id.startswith("espn_") else legacy_id
+    if not provider_match_id:
+        return {"status": "unmapped", "reason": "missing_provider_match_id"}
+
+    try:
+        source_resp = await client.get(
+            f"{SUPABASE_URL}/rest/v1/match_sources",
+            params={
+                "select": "match_id",
+                "provider": "eq.espn",
+                "provider_match_id": f"eq.{provider_match_id}",
+                "limit": "2",
+            },
+            headers=supa_headers(),
+        )
+        source_resp.raise_for_status()
+        source_rows = source_resp.json()
+        if len(source_rows) != 1:
+            return {
+                "status": "unmapped" if not source_rows else "ambiguous",
+                "provider_match_id": provider_match_id,
+            }
+
+        canonical_id = str(source_rows[0].get("match_id") or "")
+        if not canonical_id:
+            return {"status": "unmapped", "provider_match_id": provider_match_id}
+
+        patch_body: Dict[str, Any] = {"status": "finished"}
+        for field in ("home_score", "away_score"):
+            value = match_row.get(field)
+            if value is not None:
+                patch_body[field] = int(value)
+
+        match_resp = await client.patch(
+            f"{SUPABASE_URL}/rest/v1/matches",
+            params={"match_id": f"eq.{canonical_id}"},
+            headers=supa_headers(),
+            json=patch_body,
+        )
+        match_resp.raise_for_status()
+        updated_rows = match_resp.json() if match_resp.content else []
+        if not updated_rows:
+            return {
+                "status": "not_found",
+                "canonical_match_id": canonical_id,
+                "provider_match_id": provider_match_id,
+            }
+        return {
+            "status": "synced",
+            "canonical_match_id": canonical_id,
+            "provider_match_id": provider_match_id,
+            "home_score": patch_body.get("home_score"),
+            "away_score": patch_body.get("away_score"),
+        }
+    except Exception as exc:
+        # Keep canonical mirroring best-effort so team and player learning
+        # continue even if the secondary normalized table is temporarily down.
+        return {
+            "status": "error",
+            "provider_match_id": provider_match_id,
+            "error": f"{type(exc).__name__}: {str(exc)[:240]}",
+        }
+
+
 def clamp(val: float, low: float, high: float) -> float:
     return max(low, min(high, float(val)))
 
@@ -5026,8 +5100,14 @@ async def persist_learned_match(
         return None
 
     archive_result = await persist_match_feature_archive(client, match_row, snaps, ratings_map)
+    canonical_sync = await sync_finished_match_to_canonical_table(client, match_row)
     if match_row.get("is_learned"):
-        return {"match_id": match_row.get("match_id"), "archive": archive_result, "already_learned": True}
+        return {
+            "match_id": match_row.get("match_id"),
+            "archive": archive_result,
+            "canonical_sync": canonical_sync,
+            "already_learned": True,
+        }
 
     home_team = str(match_row.get("home_team") or "").strip()
     away_team = str(match_row.get("away_team") or "").strip()
