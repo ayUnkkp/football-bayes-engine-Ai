@@ -341,7 +341,7 @@ class ESPNPlayerRosterPerformanceTests(unittest.TestCase):
         profile = profiles["formstriker"]
         self.assertGreater(profile["recent_form"]["attack"], profile["long_term"]["attack"])
         self.assertGreater(profile["recent_reliability"], 0)
-        self.assertEqual(profile["profile_version"], "v2_time_decay_role_adjusted")
+        self.assertEqual(profile["profile_version"], "v3_role_time_decay_sparse_safe")
         self.assertEqual(profile["starts"], 2)
         self.assertIsNone(profile["creation"])
         self.assertIsNone(profile["defense"])
