@@ -376,8 +376,13 @@ def estimate_match_openness_and_uncertainty(
     rot_a = float((away_rot or {}).get("rotated_count") or 0)
     rot_unc = clamp((rot_h + rot_a) / 14.0, 0.0, 0.45)
 
-    inj_cnt = len(st.get("espn_injuries") or [])
-    inj_unc = clamp(inj_cnt * 0.06, 0.0, 0.30)
+    if st.get("injury_data_available"):
+        inj_cnt = len(st.get("espn_injuries") or [])
+        inj_unc = clamp(inj_cnt * 0.06, 0.0, 0.30)
+    else:
+        # Missing injury feed increases forecast uncertainty; it is not treated
+        # as a verified clean bill of health.
+        inj_unc = 0.06
 
     red_unc = 0.25 if (int(st.get("red_h") or 0) > 0 or int(st.get("red_a") or 0) > 0) else 0.0
     cup_unc = 0.12 if prof["kind"] == "CUP" else 0.0
@@ -4540,7 +4545,7 @@ async def persist_match_feature_archive(
         "prematch_tail_joint_draw": prematch_meta.get("tail_joint_draw"),
         "prematch_tail_joint_away_win": prematch_meta.get("tail_joint_away_win"),
         "prematch_lineup_confirmed": bool(prematch_meta.get("lineup_confirmed")),
-        "prematch_injury_context": matchup_context.get("pre_match_context", {}).get("injury_context"),
+        "prematch_injury_context": (matchup_context.get("pre_match_context") or {}).get("injury_context"),
         "actual_outcome": (
             "H" if int(match_row.get("home_score") or 0) > int(match_row.get("away_score") or 0)
             else ("A" if int(match_row.get("home_score") or 0) < int(match_row.get("away_score") or 0) else "D")
@@ -5522,10 +5527,16 @@ async def execute_single_match_update(
             "lineup_confirmed": bool(box_stats.get("lineup_confirmed")),
             "injury_context": {
                 "available": bool(box_stats.get("injury_data_available")),
-                "home": {"count": sum(1 for item in (box_stats.get("espn_injuries") or [])
-                                      if str(item).casefold().startswith(f"{home_team}:".casefold()))},
-                "away": {"count": sum(1 for item in (box_stats.get("espn_injuries") or [])
-                                      if str(item).casefold().startswith(f"{away_team}:".casefold()))},
+                "home": {"count": (
+                    sum(1 for item in (box_stats.get("espn_injuries") or [])
+                        if str(item).casefold().startswith(f"{home_team}:".casefold()))
+                    if box_stats.get("injury_data_available") else None
+                )},
+                "away": {"count": (
+                    sum(1 for item in (box_stats.get("espn_injuries") or [])
+                        if str(item).casefold().startswith(f"{away_team}:".casefold()))
+                    if box_stats.get("injury_data_available") else None
+                )},
             },
             "home_lineup": asdict(calculate_live_lineup_strength(
                 starters=box_stats["home_starters"], bench=box_stats["home_bench"],
