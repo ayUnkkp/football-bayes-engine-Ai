@@ -4935,6 +4935,42 @@ async def execute_single_match_update(
     box_stats["team_ids"] = [home_team_id, away_team_id]
     player_profiles = await fetch_espn_player_profiles(client, league_slug, summary_data, box_stats)
     all_events = extract_concrete_events(summary_data, home_team_id, home_team, away_team)
+
+    # Keep visible live shot counters coherent with the goal-event ledger.
+    # A credited non-own goal is necessarily a shot on target, even when the
+    # provider's cumulative SOT counter is one refresh behind the score event.
+    # Preserve raw provider values for auditing; never count own goals as shots.
+    for side, side_key in (("h", "HOME"), ("a", "AWAY")):
+        raw_sot = box_stats.get(f"sot_{side}")
+        raw_shots = box_stats.get(f"shots_{side}")
+        event_goals = sum(
+            1 for event in all_events
+            if event.get("type") == "goal"
+            and not event.get("is_own_goal")
+            and event.get("side_key") == side_key
+        )
+        try:
+            provider_sot = max(0, int(raw_sot)) if raw_sot is not None else 0
+        except (TypeError, ValueError):
+            provider_sot = 0
+        try:
+            provider_shots = max(0, int(raw_shots)) if raw_shots is not None else 0
+        except (TypeError, ValueError):
+            provider_shots = 0
+        reconciled_sot = max(provider_sot, event_goals)
+        box_stats[f"provider_sot_{side}"] = raw_sot
+        box_stats[f"provider_shots_{side}"] = raw_shots
+        if raw_sot is not None or event_goals > 0:
+            box_stats[f"sot_{side}"] = reconciled_sot
+        if raw_shots is not None or event_goals > 0:
+            box_stats[f"shots_{side}"] = max(provider_shots, reconciled_sot)
+        box_stats[f"sot_goal_reconciliation_{side}"] = {
+            "provider_sot": raw_sot,
+            "non_own_goal_events": event_goals,
+            "display_sot": box_stats.get(f"sot_{side}"),
+            "applied": reconciled_sot > provider_sot,
+        }
+
     home_rot = compute_team_lineup_rotation(
         team_name=home_team, current_starters=box_stats["home_starters"],
         current_match_id=match_id, current_match_date=match_date,
