@@ -42,23 +42,20 @@ BEGIN
     RAISE EXCEPTION 'Invalid home/away team names for match %', p_match_id;
   END IF;
 
-  SELECT COALESCE(matches_learned, 0)
-    INTO v_home_count
-    FROM public.team_ratings
-   WHERE team_name = v_home_team
-   FOR UPDATE;
-  IF NOT FOUND THEN
-    v_home_count := 0;
+  -- Advisory locks also cover teams without a team_ratings row yet.
+  -- Acquire both in deterministic order to avoid lock-order deadlocks.
+  IF v_home_team < v_away_team THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended(v_home_team, 0));
+    PERFORM pg_advisory_xact_lock(hashtextextended(v_away_team, 0));
+  ELSE
+    PERFORM pg_advisory_xact_lock(hashtextextended(v_away_team, 0));
+    PERFORM pg_advisory_xact_lock(hashtextextended(v_home_team, 0));
   END IF;
 
-  SELECT COALESCE(matches_learned, 0)
-    INTO v_away_count
-    FROM public.team_ratings
-   WHERE team_name = v_away_team
-   FOR UPDATE;
-  IF NOT FOUND THEN
-    v_away_count := 0;
-  END IF;
+  SELECT COALESCE((SELECT matches_learned FROM public.team_ratings WHERE team_name = v_home_team), 0)
+    INTO v_home_count;
+  SELECT COALESCE((SELECT matches_learned FROM public.team_ratings WHERE team_name = v_away_team), 0)
+    INTO v_away_count;
 
   IF v_home_count <> COALESCE(p_expected_home_matches, 0)
      OR v_away_count <> COALESCE(p_expected_away_matches, 0) THEN
