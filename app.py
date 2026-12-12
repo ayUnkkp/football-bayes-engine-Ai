@@ -19,7 +19,7 @@ from match_context import apply_pre_match_context, team_schedule_context
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="DFIS Football Narrative Engine", version="4.0.0-context-aware-lambda")
+app = FastAPI(title="DFIS Football Narrative Engine", version="4.1.0-lineup-conditioned-learning")
 
 app.add_middleware(
     CORSMiddleware,
@@ -140,6 +140,12 @@ class LineupStrengthReport:
     finishing_index: float = 1.0
     defense_index: float = 1.0
     progression_index: float = 1.0
+    bench_strength_index: float = 1.0
+    bench_attack_index: float = 1.0
+    bench_defense_index: float = 1.0
+    starter_count: int = 0
+    bench_count: int = 0
+    rotation_count: int = 0
     avg_fitness: float = 1.0
     key_starters_in_count: int = 0
     confidence: str = DataConfidence.ESTIMATED.value
@@ -1717,6 +1723,10 @@ def calculate_live_lineup_strength(
     def_idx = round(clamp(_xi_score(active_xi, "defense", True) / max(0.35, _xi_score(full_xi, "defense", False)), 0.75, 1.15), 3)
     prg_idx = round(clamp(_xi_score(active_xi, "progression", True) / max(0.35, _xi_score(full_xi, "progression", False)), 0.75, 1.15), 3)
     avg_fit = round(sum(p.fitness for p in active_xi) / max(1, len(active_xi)), 3)
+    # Bench quality is kept separate from starting-XI quality.
+    bench_strength_idx = round(clamp(_xi_score(bench_profiles, "balanced", False) / full_ref, 0.75, 1.15), 3) if bench_profiles else 1.0
+    bench_attack_idx = round(clamp(_xi_score(bench_profiles, "attack", False) / max(0.35, _xi_score(full_xi, "attack", False)), 0.75, 1.15), 3) if bench_profiles else 1.0
+    bench_defense_idx = round(clamp(_xi_score(bench_profiles, "defense", False) / max(0.35, _xi_score(full_xi, "defense", False)), 0.75, 1.15), 3) if bench_profiles else 1.0
 
     # Official names/positions are observed, but individual ability is not.
     # This lineup index is therefore an estimate even with a confirmed XI.
@@ -1732,6 +1742,12 @@ def calculate_live_lineup_strength(
         finishing_index=fin_idx,
         defense_index=def_idx,
         progression_index=prg_idx,
+        bench_strength_index=bench_strength_idx,
+        bench_attack_index=bench_attack_idx,
+        bench_defense_index=bench_defense_idx,
+        starter_count=len(starters[:11]),
+        bench_count=len(bench_profiles),
+        rotation_count=int(rotated_count or 0),
         avg_fitness=avg_fit,
         key_starters_in_count=key_in_count,
         confidence=conf,
@@ -3868,6 +3884,8 @@ def estimate_base_lambdas(
         all_profiles=(ratings_map or {}).get("_feature_profiles", {}),
         home_schedule=(match_context or {}).get("home_schedule"),
         away_schedule=(match_context or {}).get("away_schedule"),
+        home_lineup=(match_context or {}).get("home_lineup"),
+        away_lineup=(match_context or {}).get("away_lineup"),
     )
     lam_h = float(context_result["lambda_home"])
     lam_a = float(context_result["lambda_away"])
@@ -3966,7 +3984,7 @@ def estimate_base_lambdas(
     if ratings_map is not None and match_id:
         ratings_map.setdefault("_ml_base_lambda_by_match", {})[str(match_id)] = [ml_base_h, ml_base_a]
     lam_h, lam_a, ml_diagnostics = apply_residual_model(
-        ml_model, lam_h, lam_a, league=league_cn or league_slug
+        ml_model, lam_h, lam_a, league=league_cn or league_slug, context=matchup_context
     )
     matchup_context["prematch_lambda_home_final"] = round(lam_h, 4)
     matchup_context["prematch_lambda_away_final"] = round(lam_a, 4)
@@ -4347,6 +4365,21 @@ async def execute_single_match_update(
     comp_prof = get_comp_profile(league_slug, league_cn)
     base_disp = float(comp_prof["tail_disp"])
 
+    # Extract official starters and substitutes before calculating prematch lambdas.
+    box_stats = extract_all_boxscore_stats(summary_data, home_team_id)
+    box_stats["league_slug"] = league_slug
+    all_events = extract_concrete_events(summary_data, home_team_id, home_team, away_team)
+    home_rot = compute_team_lineup_rotation(
+        team_name=home_team, current_starters=box_stats["home_starters"],
+        current_match_id=match_id, current_match_date=match_date,
+        existing_matches=existing_matches, existing_snaps=existing_snaps,
+    )
+    away_rot = compute_team_lineup_rotation(
+        team_name=away_team, current_starters=box_stats["away_starters"],
+        current_match_id=match_id, current_match_date=match_date,
+        existing_matches=existing_matches, existing_snaps=existing_snaps,
+    )
+
     base_h, base_a = estimate_base_lambdas(
         comp,
         home_comp,
@@ -4362,12 +4395,21 @@ async def execute_single_match_update(
         match_context={
             "home_schedule": team_schedule_context(home_team, match_id, match_date, existing_matches),
             "away_schedule": team_schedule_context(away_team, match_id, match_date, existing_matches),
+            "home_lineup": asdict(calculate_live_lineup_strength(
+                starters=box_stats["home_starters"], bench=box_stats["home_bench"],
+                all_events=[], side_key="HOME", minute=0, rotated_count=home_rot["rotated_count"],
+                frequent_starters=home_rot.get("frequent_starters"), team_rating=(ratings_map or {}).get(home_team),
+                frequent_starter_tags=home_rot.get("frequent_starter_tags"),
+            )),
+            "away_lineup": asdict(calculate_live_lineup_strength(
+                starters=box_stats["away_starters"], bench=box_stats["away_bench"],
+                all_events=[], side_key="AWAY", minute=0, rotated_count=away_rot["rotated_count"],
+                frequent_starters=away_rot.get("frequent_starters"), team_rating=(ratings_map or {}).get(away_team),
+                frequent_starter_tags=away_rot.get("frequent_starter_tags"),
+            )),
         },
     )
 
-    box_stats = extract_all_boxscore_stats(summary_data, home_team_id)
-    box_stats["league_slug"] = league_slug
-    all_events = extract_concrete_events(summary_data, home_team_id, home_team, away_team)
     prev_seen_uids = set(prev_meta.get("seen_event_uids") or [])
     new_events = [e for e in all_events if e["uid"] not in prev_seen_uids]
     current_seen_uids = [e["uid"] for e in all_events]
@@ -4505,23 +4547,6 @@ async def execute_single_match_update(
                 narrative_mode = "LIVE_TICK"
             else:
                 return None
-
-    home_rot = compute_team_lineup_rotation(
-        team_name=home_team,
-        current_starters=box_stats["home_starters"],
-        current_match_id=match_id,
-        current_match_date=match_date,
-        existing_matches=existing_matches,
-        existing_snaps=existing_snaps,
-    )
-    away_rot = compute_team_lineup_rotation(
-        team_name=away_team,
-        current_starters=box_stats["away_starters"],
-        current_match_id=match_id,
-        current_match_date=match_date,
-        existing_matches=existing_matches,
-        existing_snaps=existing_snaps,
-    )
 
     lineup_h = calculate_live_lineup_strength(
         starters=box_stats["home_starters"],
@@ -4849,6 +4874,8 @@ async def execute_single_match_update(
         "away_starters": box_stats["away_starters"],
         "home_bench": box_stats["home_bench"],
         "away_bench": box_stats["away_bench"],
+        "home_prematch_lineup_context": ((ratings_map or {}).get("_matchup_context_by_match") or {}).get(str(match_id), {}).get("pre_match_context", {}).get("home_lineup_context", {}),
+        "away_prematch_lineup_context": ((ratings_map or {}).get("_matchup_context_by_match") or {}).get(str(match_id), {}).get("pre_match_context", {}).get("away_lineup_context", {}),
         "home_recent_lines": home_form.get("recent_lines", []),
         "away_recent_lines": away_form.get("recent_lines", []),
         "home_rotation_count": home_rot["rotated_count"],
