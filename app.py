@@ -2050,6 +2050,31 @@ async def fetch_espn_player_profiles(
             result[name] = cached[1]
             return
 
+        # Durable season-profile cache survives Render restarts. These rows are
+        # explicitly season-level and are never mixed into match-level archives.
+        profile_version = "espn_player_profile_defense_merge_v2"
+        season = now.year
+        try:
+            db_url = (
+                f"{SUPABASE_URL}/rest/v1/player_profile_archive"
+                f"?league_slug=eq.{urllib.parse.quote(league_slug, safe='')}"
+                f"&athlete_id=eq.{urllib.parse.quote(athlete_id, safe='')}"
+                f"&season=eq.{season}&granularity=eq.season"
+                f"&profile_version=eq.{profile_version}&limit=1"
+            )
+            db_resp = await client.get(db_url, timeout=5.0, headers=supa_headers())
+            if db_resp.status_code == 200 and db_resp.json():
+                saved = db_resp.json()[0]
+                collected_at = _parse_iso_utc(str(saved.get("collected_at") or ""), fallback=now)
+                if now - collected_at < timedelta(hours=24):
+                    saved_profile = saved.get("profile_data") or {}
+                    if saved_profile:
+                        _PLAYER_PROFILE_CACHE[cache_key] = (now, saved_profile)
+                        result[name] = saved_profile
+                        return
+        except Exception:
+            pass
+
         base = f"https://sports.core.api.espn.com/v2/sports/soccer/leagues/{league_slug}/athletes/{athlete_id}"
         current_season = now.year
         urls = [
@@ -2093,9 +2118,34 @@ async def fetch_espn_player_profiles(
             profile["source"] = "espn_core_v2_multi_endpoint"
             profile["source_endpoints"] = successful_sources
             profile["source_failures"] = failed_sources
-            profile["profile_version"] = "espn_player_profile_defense_merge_v2"
+            profile["profile_version"] = profile_version
             _PLAYER_PROFILE_CACHE[cache_key] = (now, profile)
             result[name] = profile
+            try:
+                archive_row = {
+                    "league_slug": league_slug,
+                    "athlete_id": athlete_id,
+                    "player_name": name,
+                    "season": season,
+                    "granularity": "season",
+                    "source": "espn_core_v2_multi_endpoint",
+                    "profile_version": profile_version,
+                    "profile_data": profile,
+                    "source_endpoints": successful_sources,
+                    "source_failures": failed_sources,
+                    "collected_at": now.isoformat(),
+                    "updated_at": now.isoformat(),
+                }
+                archive_headers = dict(supa_headers())
+                archive_headers["Prefer"] = "resolution=merge-duplicates,return=minimal"
+                await client.post(
+                    f"{SUPABASE_URL}/rest/v1/player_profile_archive?on_conflict=league_slug,athlete_id,season,granularity,profile_version",
+                    headers=archive_headers,
+                    json=[archive_row],
+                    timeout=6.0,
+                )
+            except Exception:
+                pass
 
     await asyncio.gather(*(fetch_one(name, athlete_id) for name, athlete_id in athletes.items()))
     return result
