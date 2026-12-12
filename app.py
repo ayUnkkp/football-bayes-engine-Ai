@@ -1020,14 +1020,14 @@ def _apply_probability_calibration_to_joint(
     # Recompute zero-goal marginals from the adjusted joint distribution.
     adjusted_tail["prob_home_zero_goals"] = round(
         sum(value for key, value in adjusted_matrix.items()
-            if re.fullmatch(r"(\\d+)-(\\d+)", key) and key.split("-")[0] == "0")
+            if re.fullmatch(r"(\d+)-(\d+)", key) and key.split("-")[0] == "0")
         + float(adjusted_tail.get("tail_away_8plus") or 0.0), 8)
     adjusted_tail["prob_away_zero_goals"] = round(
         sum(value for key, value in adjusted_matrix.items()
-            if re.fullmatch(r"(\\d+)-(\\d+)", key) and key.split("-")[1] == "0")
+            if re.fullmatch(r"(\d+)-(\d+)", key) and key.split("-")[1] == "0")
         + float(adjusted_tail.get("tail_home_8plus") or 0.0), 8)
     top_score = str(adjusted_tail.get("most_likely_score") or "")
-    top_match = re.fullmatch(r"(\\d+)-(\\d+)", top_score)
+    top_match = re.fullmatch(r"(\d+)-(\d+)", top_score)
     if top_match and adjusted_tail.get("most_likely_score_probability") is not None:
         top_idx = outcome_index(int(top_match.group(1)), int(top_match.group(2)))
         adjusted_tail["most_likely_score_probability"] = round(
