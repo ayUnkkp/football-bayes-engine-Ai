@@ -382,7 +382,19 @@ def estimate_match_openness_and_uncertainty(
     red_unc = 0.25 if (int(st.get("red_h") or 0) > 0 or int(st.get("red_a") or 0) > 0) else 0.0
     cup_unc = 0.12 if prof["kind"] == "CUP" else 0.0
 
-    uncertainty = clamp(0.45 * sample_unc + 0.35 * rot_unc + inj_unc + red_unc + cup_unc, 0.08, 0.95)
+    # Historical discipline is a low-weight uncertainty signal, not a direct
+    # goal-rate bonus. Red cards observed in the current match are live evidence
+    # and are not fed back into this pre-match calculation.
+    h_disc = (ratings_map or {}).get(home_team, {}).get("discipline_profile") or {}
+    a_disc = (ratings_map or {}).get(away_team, {}).get("discipline_profile") or {}
+    yellow_rate = float(h_disc.get("yellow_per_match") or 0.0) + float(a_disc.get("yellow_per_match") or 0.0)
+    red_rate = float(h_disc.get("red_per_match") or 0.0) + float(a_disc.get("red_per_match") or 0.0)
+    discipline_unc = clamp(0.10 * red_rate + 0.02 * max(0.0, yellow_rate - 3.0), 0.0, 0.12)
+
+    uncertainty = clamp(
+        0.45 * sample_unc + 0.35 * rot_unc + inj_unc + red_unc + cup_unc + discipline_unc,
+        0.08, 0.95,
+    )
     return round(openness, 4), round(uncertainty, 4)
 
 
@@ -4269,6 +4281,7 @@ def compute_updated_ratings_pair(
             "offsides": bounded_signal(numeric("offsides"), 2.0, 2.0, 0.10) if numeric("offsides") is not None else None,
             "saves": bounded_signal(numeric("saves"), 3.0, 2.5, 0.10) if numeric("saves") is not None else None,
             "fouls": bounded_signal(numeric("fouls"), 12.0, 6.0, 0.08) if numeric("fouls") is not None else None,
+            "yellow_cards": bounded_signal(numeric("yellow"), 1.5, 1.5, 0.06) if numeric("yellow") is not None else None,
         }
 
     hp, ap = side_process("h"), side_process("a")
@@ -4278,7 +4291,7 @@ def compute_updated_ratings_pair(
             "shot_accuracy": 0.10, "possession": 0.06,
             "corners": 0.06, "proxy_xg": 0.35,
             "pass_accuracy": 0.05, "offsides": 0.03,
-            "saves": 0.04, "fouls": 0.02,
+            "saves": 0.04, "fouls": 0.02, "yellow_cards": 0.01,
         }
         available_weight = sum(weights[key] for key, value in parts.items() if value is not None)
         if available_weight <= 0.0:
@@ -4337,12 +4350,45 @@ def compute_updated_ratings_pair(
     h_process_profile = update_process_profile(h_rec, hp)
     a_process_profile = update_process_profile(a_rec, ap)
 
+    def update_discipline_profile(record: Dict[str, Any], side: str) -> Dict[str, Any]:
+        previous = record.get("discipline_profile") if isinstance(record.get("discipline_profile"), dict) else {}
+        count = max(0, int(previous.get("matches") or 0))
+        alpha = 1.0 / min(count + 1, 20)
+        result = {key: value for key, value in previous.items()
+                  if key not in ("matches", "last_updated")}
+        observed = {
+            "yellow_per_match": pf.get(f"yellow_{side}"),
+            "red_per_match": pf.get(f"red_{side}"),
+            "fouls_per_match": pf.get(f"fouls_{side}"),
+        }
+        for key, raw in observed.items():
+            try:
+                value = float(raw) if raw is not None else None
+            except (TypeError, ValueError):
+                value = None
+            if value is None or not math.isfinite(value):
+                continue
+            old_value = previous.get(key)
+            result[key] = round(value if old_value is None else float(old_value) + alpha * (value - float(old_value)), 4)
+        result["matches"] = count + 1
+        result["last_updated"] = now_iso
+        return result
+
+    h_discipline_profile = update_discipline_profile(h_rec, "h")
+    a_discipline_profile = update_discipline_profile(a_rec, "a")
+
     h_rec.update({
         "league": league_cn if prof["kind"] == "LEAGUE" else (h_rec.get("league") or league_cn),
         "attack_strength": round(new_h_atk, 4),
         "defense_weakness": round(new_h_def, 4),
         "matches_learned": h_n + 1,
         "process_profile": h_process_profile,
+        "discipline_profile": h_discipline_profile,
+        "last_match_learning_context": {
+            "red_card_events": red_events,
+            "red_card_learning_reliability": round(red_rel_h, 4),
+            "opponent_red_card_learning_reliability": round(red_rel_a, 4),
+        },
         "updated_at": now_iso,
     })
     a_rec.update({
@@ -4351,6 +4397,12 @@ def compute_updated_ratings_pair(
         "defense_weakness": round(new_a_def, 4),
         "matches_learned": a_n + 1,
         "process_profile": a_process_profile,
+        "discipline_profile": a_discipline_profile,
+        "last_match_learning_context": {
+            "red_card_events": red_events,
+            "red_card_learning_reliability": round(red_rel_a, 4),
+            "opponent_red_card_learning_reliability": round(red_rel_h, 4),
+        },
         "updated_at": now_iso,
     })
 
@@ -4580,6 +4632,8 @@ async def persist_learned_match(
                 "saves_a": get_snap_meta(snaps[-1]).get("saves_a"),
                 "fouls_h": get_snap_meta(snaps[-1]).get("fouls_h"),
                 "fouls_a": get_snap_meta(snaps[-1]).get("fouls_a"),
+                "yellow_h": get_snap_meta(snaps[-1]).get("yellow_h"),
+                "yellow_a": get_snap_meta(snaps[-1]).get("yellow_a"),
                 "offsides_h": get_snap_meta(snaps[-1]).get("offsides_h"),
                 "offsides_a": get_snap_meta(snaps[-1]).get("offsides_a"),
                 "pass_pct_h": get_snap_meta(snaps[-1]).get("pass_pct_h"),
