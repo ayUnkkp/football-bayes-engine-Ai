@@ -3859,9 +3859,15 @@ async def fetch_existing_data(
     learning_started_at = None
     if epoch_res.status_code == 200 and epoch_res.json():
         learning_started_at = epoch_res.json()[0].get("learning_started_at")
+    epoch_configured = bool(learning_started_at)
+    if not epoch_configured:
+        # Fail closed: never fall back to pre-epoch team ratings or historical form.
+        ratings_map = {k: v for k, v in ratings_map.items() if str(k).startswith("_")}
+        learning_started_at = datetime.now(timezone.utc).isoformat()
     ratings_map["_learning_started_at"] = learning_started_at
+    ratings_map["_learning_epoch_configured"] = epoch_configured
 
-    if learning_started_at:
+    if epoch_configured:
         archive_url = (
             f"{SUPABASE_URL}/rest/v1/match_feature_archive?select=match_id,match_date,league,feature_data"
             f"&match_date=gte.{urllib.parse.quote(str(learning_started_at), safe='')}"
@@ -5013,6 +5019,7 @@ async def ml_status():
     return {
         "status": "ok",
         "learning_epoch_started_at": ratings_map.get("_learning_started_at"),
+        "learning_epoch_configured": bool(ratings_map.get("_learning_epoch_configured")),
         "rated_teams": sum(1 for k, v in ratings_map.items() if not str(k).startswith("_") and isinstance(v, dict)),
         "ml": {
             "enabled": bool(model.get("enabled")),
@@ -5039,15 +5046,14 @@ async def learn_bootstrap():
         existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client)
 
         learning_start_at = ratings_map.get("_learning_started_at")
-        epoch_dt = _parse_iso_utc(learning_start_at) if learning_start_at else None
+        epoch_dt = _parse_iso_utc(learning_start_at) if ratings_map.get("_learning_epoch_configured") else None
         finished_matches = sorted(
             [
                 m for m in existing_matches.values()
-                if m.get("status") == "FINISHED"
-                and (
-                    epoch_dt is None
-                    or _parse_iso_utc(str(m.get("match_date") or "")) >= epoch_dt
-                )
+                if ratings_map.get("_learning_epoch_configured")
+                and m.get("status") == "FINISHED"
+                and epoch_dt is not None
+                and _parse_iso_utc(str(m.get("match_date") or "")) >= epoch_dt
             ],
             key=lambda x: str(x.get("match_date") or ""),
         )
