@@ -2917,14 +2917,14 @@ async def fetch_team_recent_form(
         "avg_ga": None,
         "win_rate": None,
     }
-    if not league_slug or league_slug == "db_fallback":
-        return empty_res
-
+    # Database history is also a valid source when ESPN cannot resolve the
+    # competition/team. Do not return early: that would silently force every
+    # affected club back to the same league-average lambdas.
+    use_espn = bool(league_slug and league_slug != "db_fallback")
     resolved_id = str(team_id or "").strip()
-    if not resolved_id:
+    if use_espn and not resolved_id:
         resolved_id = await _resolve_espn_team_id(client, league_slug, team_name)
-    if not resolved_id:
-        return empty_res
+    use_espn = use_espn and bool(resolved_id)
 
     cutoff_dt = _parse_iso_utc(before_iso)
 
@@ -2940,7 +2940,10 @@ async def fetch_team_recent_form(
         except ValueError:
             return None
 
-    slugs_to_check = list(dict.fromkeys([league_slug, "uefa.champions", "uefa.europa"]))
+    slugs_to_check = (
+        list(dict.fromkeys([league_slug, "uefa.champions", "uefa.europa"]))
+        if use_espn else []
+    )
     seen_ids = set()
     completed: List[Dict[str, Any]] = []
 
@@ -3047,8 +3050,6 @@ async def fetch_team_recent_form(
             if len(completed) >= 5:
                 break
             if str(row.get("status") or "").upper() != "FINISHED":
-                continue
-            if str(row.get("match_id") or db_id) == str(match_id if "match_id" in locals() else ""):
                 continue
             row_date = row.get("match_date")
             if not row_date:
