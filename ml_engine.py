@@ -23,8 +23,8 @@ def _num(value: Any, default: float = 0.0) -> float:
 
 
 def feature_vector(example: Dict[str, Any]) -> List[float]:
-    lh = max(0.20, _num(example.get("prematch_lambda_h"), 1.45))
-    la = max(0.20, _num(example.get("prematch_lambda_a"), 1.15))
+    lh = max(0.20, _num(example.get("ml_base_lambda_h", example.get("prematch_lambda_h")), 1.45))
+    la = max(0.20, _num(example.get("ml_base_lambda_a", example.get("prematch_lambda_a")), 1.15))
     ph = _num(example.get("prematch_prob_home"), 0.0)
     pd = _num(example.get("prematch_prob_draw"), 0.0)
     pa = _num(example.get("prematch_prob_away"), 0.0)
