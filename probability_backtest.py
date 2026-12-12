@@ -5,7 +5,7 @@ import math
 from collections import defaultdict
 from typing import Any, Dict, Iterable, Optional
 
-PROBABILITY_MODEL_VERSION = "DFIS-NB-env-mixture-v1"
+PROBABILITY_MODEL_VERSION = "DFIS-NB-env-mixture-v2-form-defence-baseline"
 OUTCOMES = ("H", "D", "A")
 
 
