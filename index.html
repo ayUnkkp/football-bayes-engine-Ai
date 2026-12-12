@@ -171,6 +171,7 @@
     let showArchivedHistory = false;
     let mobileDetailOpen = false;
     let probChartInstance = null;
+    let probChartDataContext = null;
     // 保存折线图的横轴视窗，详情面板轮询重绘时恢复用户缩放/拖动位置。
     let probChartViewState = null;
     // 完赛详情保持静态；只有最终数据变化时才重新渲染，避免轮询反复销毁/重建图表。
@@ -1805,7 +1806,8 @@
       try {
         const m = (allMatches || []).find(item => item.match_id === selectedMatchId);
         if (!m) {
-          panel.innerHTML = `<div class="p-8 rounded-2xl bg-slate-900/70 border border-slate-800 text-center text-slate-400 text-sm">未找到比赛详情</div>`;
+          const preservedChartWrap = panel.querySelector("#probabilityChartWrap");
+        panel.innerHTML = `<div class="p-8 rounded-2xl bg-slate-900/70 border border-slate-800 text-center text-slate-400 text-sm">未找到比赛详情</div>`;
           return;
         }
 
@@ -2092,6 +2094,10 @@
           </div>
         `;
 
+        const newChartWrap = panel.querySelector("#probabilityChartWrap");
+        if (preservedChartWrap && newChartWrap && preservedChartWrap !== newChartWrap) {
+          newChartWrap.replaceWith(preservedChartWrap);
+        }
         renderProbabilityChart(m, snaps, ev);
       } catch (err) {
         console.error("renderDetailPanel 渲染异常:", err);
@@ -2107,6 +2113,61 @@
     function renderProbabilityChart(m, snaps, ev) {
       const canvas = document.getElementById("probTrendChart");
       if (!canvas) return;
+
+      probChartDataContext = { m, snaps, ev, fullTitles: [], pointRadii: [] };
+      const isMobile = window.innerWidth < 640;
+      const isLight = currentTheme === "light";
+      const tickColor = isLight ? "#475569" : "#94a3b8";
+
+      const labelsNow = snaps.map((snap, idx) => {
+        const meta = getMeta(snap);
+        const isPre = isPrematchSnapshot(snap);
+        const star = (ev && ev.maxSwingIdx === idx) ? "★" : "";
+        if (!isPre) {
+          const minStr = meta.clock_label && meta.clock_label !== "赛前"
+            ? meta.clock_label
+            : (Number(snap.minute || 0) > 0 ? `${snap.minute}'` : fmtTimeShort(snap.created_at));
+          return `${star}${minStr}`;
+        }
+        return `${star}${fmtTimeShort(snap.created_at)}`;
+      });
+      probChartDataContext.probChartDataContext.fullTitles = snaps.map((snap, idx) => {
+        const meta = getMeta(snap);
+        const t = fmtTimeShort(snap.created_at);
+        const clkPart = meta.clock_label ? ` ${meta.clock_label}` : (Number(snap.minute || 0) > 0 ? ` ${snap.minute}'` : "");
+        const phaseTag = isPrematchSnapshot(snap) ? "[赛前]" : "[赛中]";
+        const hasConcreteEvent = Array.isArray(meta.new_events) && meta.new_events.length > 0;
+        const star = (probChartDataContext.ev && probChartDataContext.ev.maxSwingIdx === idx) ? "★" : (hasConcreteEvent ? "●" : "");
+        return `${star}${phaseTag}${t}${clkPart} · ${snap.stage_label || "节点"}`;
+      });
+      probChartDataContext.probChartDataContext.pointRadii = snaps.map((snap, idx) => {
+        const meta = getMeta(snap);
+        const hasConcreteEvent = Array.isArray(meta.new_events) && meta.new_events.length > 0;
+        if (probChartDataContext.ev && probChartDataContext.ev.maxSwingIdx === idx) return 5.5;
+        if ((ev && ev.turningIndices && ev.turningIndices.has(idx)) || hasConcreteEvent) return 4;
+        return 2.5;
+      });
+
+      if (probChartInstance && probChartInstance.canvas === canvas) {
+        const chart = probChartInstance;
+        const oldLength = chart.data.labels.length;
+        const oldMax = chart.options.scales?.x?.max;
+        const wasFollowingLatest = oldMax == null || Number(oldMax) >= oldLength - 1;
+        chart.data.labels = labelsNow;
+        chart.data.datasets[0].data = probChartDataContext.snaps.map(s => Number(((s.prob_home || 0) * 100).toFixed(1)));
+        chart.data.datasets[1].data = probChartDataContext.snaps.map(s => Number(((s.prob_draw || 0) * 100).toFixed(1)));
+        chart.data.datasets[2].data = probChartDataContext.snaps.map(s => Number(((s.prob_away || 0) * 100).toFixed(1)));
+        for (const dataset of chart.data.datasets) {
+          dataset.pointRadius = isMobile ? 0 : probChartDataContext.probChartDataContext.pointRadii;
+        }
+        if (wasFollowingLatest) {
+          chart.options.scales.x.min = undefined;
+          chart.options.scales.x.max = undefined;
+        }
+        chart.update("none");
+        return;
+      }
+
       if (probChartInstance) {
         probChartInstance.destroy();
         probChartInstance = null;
@@ -2118,17 +2179,17 @@
       const gridColor = isLight ? "rgba(148, 163, 184, 0.25)" : "rgba(51, 65, 85, 0.28)";
       const legendColor = isLight ? "#1e293b" : "#cbd5e1";
 
-      const preFlags = snaps.map(s => isPrematchSnapshot(s));
+      const preFlags = probChartDataContext.snaps.map(s => isPrematchSnapshot(s));
       let firstLiveIdx = preFlags.findIndex(isPre => !isPre);
-      if (firstLiveIdx === -1 && snaps.length > 0 && (m.status === "IN_PLAY" || m.status === "PAUSED" || m.status === "FINISHED")) {
-        firstLiveIdx = snaps.length > 1 ? 1 : 0;
+      if (firstLiveIdx === -1 && probChartDataContext.snaps.length > 0 && (m.status === "IN_PLAY" || m.status === "PAUSED" || m.status === "FINISHED")) {
+        firstLiveIdx = probChartDataContext.snaps.length > 1 ? 1 : 0;
       }
 
       const phaseBackgroundPlugin = {
         id: "dfisPhaseBackground",
         beforeDatasetsDraw(chart) {
           const { ctx, chartArea, scales } = chart;
-          if (!chartArea || !scales?.x || snaps.length === 0) return;
+          if (!chartArea || !scales?.x || probChartDataContext.snaps.length === 0) return;
 
           ctx.save();
           const top = chartArea.top;
@@ -2207,7 +2268,7 @@
             markerGroups.get(idx).push(marker);
           };
 
-          snaps.forEach((snap, sourceIdx) => {
+          probChartDataContext.snaps.forEach((snap, sourceIdx) => {
             const meta = getMeta(snap);
             const events = Array.isArray(meta.new_events) ? meta.new_events : [];
 
@@ -2226,7 +2287,7 @@
               if (minuteMatch) {
                 const eventMinute = Number(minuteMatch[1]);
                 let bestDistance = Infinity;
-                snaps.forEach((candidate, candidateIdx) => {
+                probChartDataContext.snaps.forEach((candidate, candidateIdx) => {
                   const candidateMinute = minuteOf(candidate);
                   if (candidateMinute === null) return;
                   const distance = Math.abs(candidateMinute - eventMinute);
@@ -2243,7 +2304,7 @@
             else if (meta.narrative_mode === "FULLTIME") addMarker(sourceIdx, { icon: "🏁", color: "#059669" });
             else if (meta.narrative_mode === "LINEUP") addMarker(sourceIdx, { icon: "📋", color: "#6366f1" });
             else if (meta.narrative_mode === "PREMATCH_INTEL") addMarker(sourceIdx, { icon: "📡", color: "#0891b2" });
-            if (ev && ev.maxSwingIdx === sourceIdx) addMarker(sourceIdx, { icon: "⭐", color: "#d97706" });
+            if (probChartDataContext.ev && probChartDataContext.ev.maxSwingIdx === sourceIdx) addMarker(sourceIdx, { icon: "⭐", color: "#d97706" });
           });
 
           ctx.save();
@@ -2284,10 +2345,10 @@
         },
       };
 
-      const labels = snaps.map((s, idx) => {
+      const labels = probChartDataContext.snaps.map((s, idx) => {
         const meta = getMeta(s);
         const isPre = isPrematchSnapshot(s);
-        const star = (ev && ev.maxSwingIdx === idx) ? "★" : "";
+        const star = (probChartDataContext.ev && probChartDataContext.ev.maxSwingIdx === idx) ? "★" : "";
         if (!isPre) {
           const minStr = meta.clock_label && meta.clock_label !== "赛前"
             ? meta.clock_label
@@ -2298,21 +2359,21 @@
       });
 
       // 完整阶段说明保留在 Tooltip 顶部标题中
-      const fullTitles = snaps.map((s, idx) => {
+      const probChartDataContext.fullTitles = probChartDataContext.snaps.map((s, idx) => {
         const meta = getMeta(s);
         const t = fmtTimeShort(s.created_at);
         const clkPart = meta.clock_label ? ` ${meta.clock_label}` : (Number(s.minute || 0) > 0 ? ` ${s.minute}'` : "");
         const phaseTag = isPrematchSnapshot(s) ? "[赛前]" : "[赛中]";
         const hasConcreteEvent = Array.isArray(meta.new_events) && meta.new_events.length > 0;
-        const star = (ev && ev.maxSwingIdx === idx) ? "★" : (hasConcreteEvent ? "●" : "");
+        const star = (probChartDataContext.ev && probChartDataContext.ev.maxSwingIdx === idx) ? "★" : (hasConcreteEvent ? "●" : "");
         return `${star}${phaseTag}${t}${clkPart} · ${s.stage_label || "节点"}`;
       });
 
-      const pointRadii = snaps.map((s, idx) => {
+      const probChartDataContext.pointRadii = probChartDataContext.snaps.map((s, idx) => {
         const meta = getMeta(s);
         const hasConcreteEvent = Array.isArray(meta.new_events) && meta.new_events.length > 0;
-        if (ev && ev.maxSwingIdx === idx) return 5.5;
-        if ((ev && ev.turningIndices && ev.turningIndices.has(idx)) || hasConcreteEvent) return 4;
+        if (probChartDataContext.ev && probChartDataContext.ev.maxSwingIdx === idx) return 5.5;
+        if ((probChartDataContext.ev && probChartDataContext.ev.turningIndices && probChartDataContext.ev.turningIndices.has(idx)) || hasConcreteEvent) return 4;
         return 2.5;
       });
 
@@ -2333,38 +2394,38 @@
           datasets: [
             {
               label: `${m.home_team} 胜 (%)`,
-              data: snaps.map(s => Number(((s.prob_home || 0) * 100).toFixed(1))),
+              data: probChartDataContext.snaps.map(s => Number(((s.prob_home || 0) * 100).toFixed(1))),
               borderColor: isLight ? "#0284c7" : "#38bdf8",
               backgroundColor: gradHome,
               fill: true,
               borderWidth: 2.2,
               tension: 0.48,
               cubicInterpolationMode: "monotone",
-              pointRadius: isMobile ? 0 : pointRadii,
+              pointRadius: isMobile ? 0 : probChartDataContext.pointRadii,
               pointHoverRadius: isMobile ? 0 : 6,
             },
             {
               label: "平局 (%)",
-              data: snaps.map(s => Number(((s.prob_draw || 0) * 100).toFixed(1))),
+              data: probChartDataContext.snaps.map(s => Number(((s.prob_draw || 0) * 100).toFixed(1))),
               borderColor: isLight ? "#64748b" : "#94a3b8",
               backgroundColor: "rgba(148, 163, 184, 0.06)",
               fill: false,
               borderWidth: 1.9,
               tension: 0.48,
               cubicInterpolationMode: "monotone",
-              pointRadius: isMobile ? 0 : pointRadii,
+              pointRadius: isMobile ? 0 : probChartDataContext.pointRadii,
               pointHoverRadius: isMobile ? 0 : 5.5,
             },
             {
               label: `${m.away_team} 胜 (%)`,
-              data: snaps.map(s => Number(((s.prob_away || 0) * 100).toFixed(1))),
+              data: probChartDataContext.snaps.map(s => Number(((s.prob_away || 0) * 100).toFixed(1))),
               borderColor: isLight ? "#d97706" : "#fbbf24",
               backgroundColor: gradAway,
               fill: true,
               borderWidth: 2.2,
               tension: 0.48,
               cubicInterpolationMode: "monotone",
-              pointRadius: isMobile ? 0 : pointRadii,
+              pointRadius: isMobile ? 0 : probChartDataContext.pointRadii,
               pointHoverRadius: isMobile ? 0 : 6,
             },
           ],
@@ -2398,12 +2459,12 @@
                 title(items) {
                   if (!items || !items.length) return "";
                   const idx = items[0].dataIndex;
-                  return fullTitles[idx] || items[0].label || "";
+                  return probChartDataContext.fullTitles[idx] || items[0].label || "";
                 },
                 afterBody(items) {
                   if (!items || !items.length) return [];
                   const idx = items[0].dataIndex;
-                  const snap = snaps[idx];
+                  const snap = probChartDataContext.snaps[idx];
                   if (!snap) return [];
                   const meta = getMeta(snap);
                   const dyn = extractMatchDynamics(snap);
@@ -2470,7 +2531,7 @@
       const expandBtn = document.getElementById("probChartExpand");
 
       let viewMin = 0;
-      let viewMax = Math.max(0, snaps.length - 1);
+      let viewMax = Math.max(0, probChartDataContext.snaps.length - 1);
       const applyView = () => {
         probChartInstance.options.scales.x.min = viewMin;
         probChartInstance.options.scales.x.max = viewMax;
@@ -2478,12 +2539,12 @@
       };
       const zoomBy = (factor) => {
         const currentRange = Math.max(2, viewMax - viewMin);
-        const nextRange = Math.max(2, Math.min(snaps.length - 1, currentRange * factor));
+        const nextRange = Math.max(2, Math.min(probChartDataContext.snaps.length - 1, currentRange * factor));
         const center = (viewMin + viewMax) / 2;
         viewMin = Math.max(0, center - nextRange / 2);
-        viewMax = Math.min(snaps.length - 1, center + nextRange / 2);
-        if (viewMin === 0) viewMax = Math.min(snaps.length - 1, nextRange);
-        if (viewMax === snaps.length - 1) viewMin = Math.max(0, viewMax - nextRange);
+        viewMax = Math.min(probChartDataContext.snaps.length - 1, center + nextRange / 2);
+        if (viewMin === 0) viewMax = Math.min(probChartDataContext.snaps.length - 1, nextRange);
+        if (viewMax === probChartDataContext.snaps.length - 1) viewMin = Math.max(0, viewMax - nextRange);
         applyView();
       };
 
@@ -2491,7 +2552,7 @@
       zoomOutBtn?.addEventListener("click", () => zoomBy(1.4));
       resetBtn?.addEventListener("click", () => {
         viewMin = 0;
-        viewMax = Math.max(0, snaps.length - 1);
+        viewMax = Math.max(0, probChartDataContext.snaps.length - 1);
         applyView();
       });
       expandBtn?.addEventListener("click", () => {
@@ -2555,7 +2616,7 @@
           const distance = Math.max(1, distanceBetween(pair[0], pair[1]));
           const midpoint = midpointBetween(pair[0], pair[1]);
           const areaWidth = Math.max(1, probChartInstance.chartArea?.width || chartCanvas.clientWidth);
-          const fullRange = Math.max(2, snaps.length - 1);
+          const fullRange = Math.max(2, probChartDataContext.snaps.length - 1);
           const initialRange = Math.max(2, pinchStart.max - pinchStart.min);
           const nextRange = Math.max(2, Math.min(fullRange, initialRange * pinchStart.distance / distance));
           const midpointShift = (pinchStart.midpointX - midpoint.x) / areaWidth * initialRange;
@@ -2566,11 +2627,11 @@
           return;
         }
 
-        if (!panStart || viewMax - viewMin >= snaps.length - 1) return;
+        if (!panStart || viewMax - viewMin >= probChartDataContext.snaps.length - 1) return;
         const areaWidth = Math.max(1, probChartInstance.chartArea?.width || chartCanvas.clientWidth);
         const shift = (panStart.x - event.clientX) / areaWidth * (panStart.max - panStart.min);
         const range = panStart.max - panStart.min;
-        viewMin = Math.max(0, Math.min(snaps.length - 1 - range, panStart.min + shift));
+        viewMin = Math.max(0, Math.min(probChartDataContext.snaps.length - 1 - range, panStart.min + shift));
         viewMax = viewMin + range;
         applyView();
       });
