@@ -518,9 +518,14 @@ def build_archived_player_profiles(
                         "progressive_passes": 5.0, "progressive_carries": 1.6,
                         "successful_dribbles": 1.1, "passes_completed": 48.0}
 
-            def weighted(parts: List[Tuple[Optional[float], float, float]]) -> Optional[float]:
+            def weighted(
+                parts: List[Tuple[Optional[float], float, float]],
+                min_observed: int = 1,
+            ) -> Optional[float]:
                 usable = [(value, weight, reference) for value, weight, reference in parts if value is not None]
-                if not usable:
+                # Do not let one sparse statistic stand in for an entire skill
+                # dimension (e.g. assists alone are not a creativity model).
+                if len(usable) < min_observed:
                     return None
                 total_weight = sum(weight for _, weight, _ in usable)
                 return sum((_profile_score(value, reference) or 0.72) * weight
@@ -543,28 +548,28 @@ def build_archived_player_profiles(
                 (assists, 0.28, refs["assists"]), (key_passes, 0.42, refs["key_passes"]),
                 (prog_passes, 0.18, refs["progressive_passes"]),
                 (dribbles, 0.12, refs["successful_dribbles"]),
-            ])
+            ], min_observed=2)
             defense = weighted([
                 (tackles, 0.28, refs["tackles"]), (interceptions, 0.25, refs["interceptions"]),
                 (clearances, 0.30, refs["clearances"]), (blocks, 0.17, 0.45),
-            ])
+            ], min_observed=2)
             progression = weighted([
                 (prog_passes, 0.36, refs["progressive_passes"]),
                 (prog_carries, 0.28, refs["progressive_carries"]),
                 (dribbles, 0.20, refs["successful_dribbles"]),
                 (passes, 0.16, refs["passes_completed"]),
-            ])
+            ], min_observed=2)
             conversion = max(0.0, min(0.65, goals / max(0.08, shots))) if goals is not None and shots is not None else None
             finishing = weighted([
                 (goals, 0.50, refs["goals"]), (sot, 0.25, refs["shots_on_target"]),
                 (conversion, 0.25, 0.12),
-            ])
+            ], min_observed=2)
             save_rate = save_pct / 100.0 if save_pct is not None and save_pct > 1.0 else save_pct
             goalkeeping = weighted([
                 (saves, 0.40, 3.0), (save_rate, 0.35, 0.70),
                 (clean_sheets, 0.15, 0.30),
                 (None if goals_against is None else max(0.0, 1.0 - goals_against), 0.10, 0.50),
-            ])
+            ], min_observed=2)
             return {"attack": attack, "creation": creation, "defense": defense,
                     "progression": progression, "finishing": finishing,
                     "goalkeeping": goalkeeping}
@@ -616,6 +621,7 @@ def build_archived_player_profiles(
                 "recent_form_half_life_days": 45,
                 "recent_blend_cap": 0.30,
                 "opponent_adjustment": "not_applied_without_reliable_match_level_opponent_features",
+                "dimension_min_observed_metrics": 2,
             },
         }
     return profiles
