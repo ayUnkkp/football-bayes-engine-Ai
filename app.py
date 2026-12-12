@@ -4837,25 +4837,14 @@ async def execute_single_match_update(
                 need_summary = True
                 trigger_reason = "官方首发与替补深度拆解"
                 narrative_mode = "LINEUP"
-            elif 95 < mins_to_ko <= 360 and "LINEUP" not in completed_auto_modes:
-                # Refresh prematch intelligence every six hours while inside
-                # the six-hour window. A previous PREMATCH_6H snapshot must not
-                # permanently suppress later scheduled refreshes.
-                last_6h_snap = next(
-                    (
-                        snap for snap in reversed(auto_snaps)
-                        if get_snap_meta(snap).get("narrative_mode") == "PREMATCH_6H"
-                    ),
-                    None,
-                )
-                last_6h_at = _parse_iso_utc(
-                    str((last_6h_snap or {}).get("created_at") or ""),
-                    now_utc - timedelta(days=365),
-                )
-                if (now_utc - last_6h_at).total_seconds() >= 6 * 60 * 60:
-                    need_summary = True
-                    trigger_reason = "赛前6小时周期情报校准"
-                    narrative_mode = "PREMATCH_6H"
+            elif (
+                95 < mins_to_ko <= 360
+                and "PREMATCH_6H" not in completed_auto_modes
+                and "LINEUP" not in completed_auto_modes
+            ):
+                need_summary = True
+                trigger_reason = "赛前6小时最新情报校准"
+                narrative_mode = "PREMATCH_6H"
 
         elif norm_status in ("IN_PLAY", "PAUSED"):
             need_summary = True
