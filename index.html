@@ -2131,7 +2131,7 @@
         }
         return `${star}${fmtTimeShort(snap.created_at)}`;
       });
-      probChartDataContext.probChartDataContext.fullTitles = snaps.map((snap, idx) => {
+      probChartDataContext.fullTitles = snaps.map((snap, idx) => {
         const meta = getMeta(snap);
         const t = fmtTimeShort(snap.created_at);
         const clkPart = meta.clock_label ? ` ${meta.clock_label}` : (Number(snap.minute || 0) > 0 ? ` ${snap.minute}'` : "");
@@ -2140,7 +2140,7 @@
         const star = (probChartDataContext.ev && probChartDataContext.ev.maxSwingIdx === idx) ? "★" : (hasConcreteEvent ? "●" : "");
         return `${star}${phaseTag}${t}${clkPart} · ${snap.stage_label || "节点"}`;
       });
-      probChartDataContext.probChartDataContext.pointRadii = snaps.map((snap, idx) => {
+      probChartDataContext.pointRadii = snaps.map((snap, idx) => {
         const meta = getMeta(snap);
         const hasConcreteEvent = Array.isArray(meta.new_events) && meta.new_events.length > 0;
         if (probChartDataContext.ev && probChartDataContext.ev.maxSwingIdx === idx) return 5.5;
@@ -2158,7 +2158,7 @@
         chart.data.datasets[1].data = probChartDataContext.snaps.map(s => Number(((s.prob_draw || 0) * 100).toFixed(1)));
         chart.data.datasets[2].data = probChartDataContext.snaps.map(s => Number(((s.prob_away || 0) * 100).toFixed(1)));
         for (const dataset of chart.data.datasets) {
-          dataset.pointRadius = isMobile ? 0 : probChartDataContext.probChartDataContext.pointRadii;
+          dataset.pointRadius = isMobile ? 0 : probChartDataContext.pointRadii;
         }
         if (wasFollowingLatest) {
           chart.options.scales.x.min = undefined;
@@ -2180,9 +2180,9 @@
       const legendColor = isLight ? "#1e293b" : "#cbd5e1";
 
       const preFlags = probChartDataContext.snaps.map(s => isPrematchSnapshot(s));
-      let firstLiveIdx = preFlags.findIndex(isPre => !isPre);
-      if (firstLiveIdx === -1 && probChartDataContext.snaps.length > 0 && (m.status === "IN_PLAY" || m.status === "PAUSED" || m.status === "FINISHED")) {
-        firstLiveIdx = probChartDataContext.snaps.length > 1 ? 1 : 0;
+      probChartDataContext.firstLiveIdx = preFlags.findIndex(isPre => !isPre);
+      if (probChartDataContext.firstLiveIdx === -1 && snaps.length > 0 && (m.status === "IN_PLAY" || m.status === "PAUSED" || m.status === "FINISHED")) {
+        probChartDataContext.firstLiveIdx = snaps.length > 1 ? 1 : 0;
       }
 
       const phaseBackgroundPlugin = {
@@ -2195,7 +2195,7 @@
           const top = chartArea.top;
           const bottom = chartArea.bottom;
           const xAxis = scales.x;
-          const splitIdx = firstLiveIdx > 0 ? firstLiveIdx : -1;
+          const splitIdx = probChartDataContext.firstLiveIdx > 0 ? probChartDataContext.firstLiveIdx : -1;
 
           if (splitIdx !== 0) {
             const preStartX = chartArea.left;
@@ -2359,7 +2359,7 @@
       });
 
       // 完整阶段说明保留在 Tooltip 顶部标题中
-      const probChartDataContext.fullTitles = probChartDataContext.snaps.map((s, idx) => {
+      probChartDataContext.fullTitles = probChartDataContext.snaps.map((s, idx) => {
         const meta = getMeta(s);
         const t = fmtTimeShort(s.created_at);
         const clkPart = meta.clock_label ? ` ${meta.clock_label}` : (Number(s.minute || 0) > 0 ? ` ${s.minute}'` : "");
@@ -2369,7 +2369,7 @@
         return `${star}${phaseTag}${t}${clkPart} · ${s.stage_label || "节点"}`;
       });
 
-      const probChartDataContext.pointRadii = probChartDataContext.snaps.map((s, idx) => {
+      probChartDataContext.pointRadii = probChartDataContext.snaps.map((s, idx) => {
         const meta = getMeta(s);
         const hasConcreteEvent = Array.isArray(meta.new_events) && meta.new_events.length > 0;
         if (probChartDataContext.ev && probChartDataContext.ev.maxSwingIdx === idx) return 5.5;
