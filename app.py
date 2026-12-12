@@ -682,7 +682,7 @@ def select_realistic_score(
 
     candidates: List[Tuple[int, int, float]] = []
     for key, raw_prob in (score_matrix or {}).items():
-        match = re.fullmatch(r"(\\d+)-(\\d+)", str(key).strip())
+        match = re.fullmatch(r"(\d+)-(\d+)", str(key).strip())
         if not match:
             continue
         h, a = int(match.group(1)), int(match.group(2))
