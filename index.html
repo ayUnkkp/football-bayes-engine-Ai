@@ -454,10 +454,11 @@
       });
     });
 
-    function matchDetailStatusBadge(status) {
+    function matchDetailStatusBadge(status, match = null) {
       const normalized = String(status || "SCHEDULED").toUpperCase();
       if (normalized === "IN_PLAY") {
-        return `<span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-rose-300"><span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>正在比赛</span>`;
+        const clock = match ? getMatchClockText(match) : "比赛进行中";
+        return `<span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-rose-300"><span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>正在比赛</span><span data-detail-match-clock="true" class="text-sm sm:text-base font-bold font-mono tabular-nums text-white bg-rose-500/10 border border-rose-500/30 rounded-lg px-2.5 py-1">${clock}</span>`;
       }
       if (normalized === "PAUSED") {
         return `<span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-300"><span class="inline-block w-2 h-2 rounded-full bg-amber-400"></span>中场休息</span>`;
@@ -1807,8 +1808,14 @@
     }
 
     function updateMatchClockDisplay() {
-      // Match-list badges are refreshed every second; the detail header uses
-      // matchDetailStatusBadge() and intentionally does not display a running clock.
+      // Keep both match-list badges and the open match-detail clock moving every second.
+      const detailClock = document.querySelector("[data-detail-match-clock]");
+      if (detailClock) {
+        const detailMatch = (allMatches || []).find(item => item.match_id === selectedMatchId);
+        if (detailMatch && String(detailMatch.status || "").toUpperCase() === "IN_PLAY") {
+          detailClock.textContent = getMatchClockText(detailMatch);
+        }
+      }
       document.querySelectorAll("[data-match-clock]").forEach(node => {
         const card = node.closest("[data-match-id]");
         const matchId = card?.getAttribute("data-match-id");
@@ -2085,7 +2092,7 @@
                 <span>${m.match_date ? new Date(m.match_date).toLocaleString("zh-CN", { hour12: false }) : ""}</span>
               </div>
               <div class="flex flex-wrap items-center gap-2">
-                ${matchDetailStatusBadge(m.status)}
+                ${matchDetailStatusBadge(m.status, m)}
                 <div class="flex items-center gap-1.5 bg-slate-950/80 p-1 rounded-xl border border-slate-800">
                   ${modeSelectHTML}
                   <button type="button" onclick="triggerForceUpdate('${m.match_id}')" ${forceBtnDisabled}
