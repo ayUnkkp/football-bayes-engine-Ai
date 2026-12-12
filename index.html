@@ -1246,7 +1246,7 @@
           deltaXg: Number(meta.d_proxy_xg_h ?? 0),
           reliability: Number(meta.creation_reliability_h ?? meta.bayes_creation_state_h?.evidence_reliability ?? 0),
           interval: Number(meta.bayes_observation_interval_minutes ?? 0),
-          addedSot: Number(meta.d_finishing_sot_h ?? 0),
+          addedSot: Math.max(Number(meta.d_finishing_sot_h ?? 0), Number(meta.d_non_pen_goals_h ?? 0)),
           addedGoals: Number(meta.d_non_pen_goals_h ?? 0) + Number(meta.d_penalty_goals_h ?? 0),
           lastMinute: Number(meta.bayes_creation_state_h?.last_minute ?? meta.bayes_creation_minute ?? 0),
           exposure: Number(meta.bayes_creation_state_h?.exposure_min_added ?? 0)
@@ -1255,7 +1255,7 @@
           deltaXg: Number(meta.d_proxy_xg_a ?? 0),
           reliability: Number(meta.creation_reliability_a ?? meta.bayes_creation_state_a?.evidence_reliability ?? 0),
           interval: Number(meta.bayes_observation_interval_minutes ?? 0),
-          addedSot: Number(meta.d_finishing_sot_a ?? 0),
+          addedSot: Math.max(Number(meta.d_finishing_sot_a ?? 0), Number(meta.d_non_pen_goals_a ?? 0)),
           addedGoals: Number(meta.d_non_pen_goals_a ?? 0) + Number(meta.d_penalty_goals_a ?? 0),
           lastMinute: Number(meta.bayes_creation_state_a?.last_minute ?? meta.bayes_creation_minute ?? 0),
           exposure: Number(meta.bayes_creation_state_a?.exposure_min_added ?? 0)
