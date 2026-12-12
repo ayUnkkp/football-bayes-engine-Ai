@@ -5187,23 +5187,6 @@ async def execute_single_match_update(
             )
             late_game_tick = (minute_val >= 75 and minute_val != last_min)
 
-            # A live box-score update is evidence even when no event or 15-minute
-            # boundary occurs. Compare cumulative counters with the previous
-            # persisted snapshot so new shots/SOT/corners/saves trigger a fresh
-            # posterior calculation and snapshot.
-            evidence_stat_keys = (
-                "shots_h", "shots_a", "sot_h", "sot_a",
-                "corners_h", "corners_a", "saves_h", "saves_a",
-            )
-            boxscore_evidence_changed = any(
-                box_stats.get(key) is not None
-                and (
-                    prev_meta.get(key) is None
-                    or abs(float(box_stats[key]) - float(prev_meta[key])) >= 1.0
-                )
-                for key in evidence_stat_keys
-            )
-
             if norm_status == "PAUSED" and (
                 status_changed or "HALFTIME" not in completed_auto_modes
             ):
@@ -5252,9 +5235,6 @@ async def execute_single_match_update(
                 narrative_mode = "LIVE_TICK"
             elif late_game_tick:
                 trigger_reason = f"尾声阶段战况 ({clock_label})"
-                narrative_mode = "LIVE_TICK"
-            elif boxscore_evidence_changed:
-                trigger_reason = f"比赛统计证据更新 ({clock_label})"
                 narrative_mode = "LIVE_TICK"
             elif periodic_live_tick:
                 trigger_reason = f"15分钟周期战况更新 ({clock_label})"
