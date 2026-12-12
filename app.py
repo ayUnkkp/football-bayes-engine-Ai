@@ -673,18 +673,18 @@ def compute_outcome_and_matrix(
             raw_8x8[f"{fh}-{fa}"] = raw_8x8.get(f"{fh}-{fa}", 0.0) + prob
 
     full_8x8: Dict[str, float] = {
-        f"{h}-{a}": round(raw_8x8.get(f"{h}-{a}", 0.0), 6)
+        f"{h}-{a}": round(raw_8x8.get(f"{h}-{a}", 0.0), 8)
         for h in range(8)
         for a in range(8)
     }
 
     top_exact = max(norm_entries, key=lambda item: item[4]) if norm_entries else None
     tail_summary = {
-        "tail_matrix_0_7": round(p_matrix_0_7, 6),
-        "tail_home_8plus": round(p_home_only_8plus, 6),
-        "tail_away_8plus": round(p_away_only_8plus, 6),
-        "tail_joint_8plus": round(p_joint_8plus, 6),
-        "tail_other_overflow": round(p_home_only_8plus + p_away_only_8plus + p_joint_8plus, 6),
+        "tail_matrix_0_7": round(p_matrix_0_7, 8),
+        "tail_home_8plus": round(p_home_only_8plus, 8),
+        "tail_away_8plus": round(p_away_only_8plus, 8),
+        "tail_joint_8plus": round(p_joint_8plus, 8),
+        "tail_other_overflow": round(p_home_only_8plus + p_away_only_8plus + p_joint_8plus, 8),
         "tail_home_win": round(p_tail_home_win, 8),
         "tail_draw": round(p_tail_draw, 8),
         "tail_away_win": round(p_tail_away_win, 8),
@@ -709,7 +709,7 @@ def compute_outcome_and_matrix(
         "prematch_env_mixture_enabled": bool((not is_live) and PREMATCH_ENV_MIXTURE_ENABLED),
     }
 
-    return round(p_home, 4), round(p_draw, 4), round(p_away, 4), full_8x8, tail_summary
+    return round(p_home, 8), round(p_draw, 8), round(p_away, 8), full_8x8, tail_summary
 
 
 
