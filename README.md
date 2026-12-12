@@ -921,18 +921,25 @@ new_home_defense_weakness =
 
 若检测到红牌，学习影响再乘 0.50，降低红牌对常态球队实力估计的干扰。
 
-## 14.7 持久化顺序
+## 14.7 持久化顺序与幂等保护
 
-1. 检查 FINISHED。
-2. 尝试保存 match_feature_archive。
-3. 若 is_learned 已为 true，不重复更新评级。
-4. 读取赛前 λ 和终场比分。
-5. 计算双方新评级。
-6. upsert team_ratings。
-7. 更新 matches_history.is_learned = true。
-8. 成功后更新本次运行内存中的评级映射。
+1. 检查 FINISHED，并保存比赛特征档案。
+2. 读取赛前 λ、终场比分和当前球队评级。
+3. 计算双方候选新评级。
+4. 调用数据库函数 `dfis_commit_match_learning`。
+5. 函数锁定比赛行，检查 `is_learned`，并锁定双方球队评级。
+6. 检查球队当前 `matches_learned` 是否仍等于本次计算使用的旧样本数。
+7. 在同一数据库事务中写入双方评级并将比赛标记为已学习。
 
-当前主要依赖 is_learned 防止重复学习，还没有单独的逐场学习 ledger，也没有覆盖所有部分成功场景的完整数据库事务。遇到网络中断、人工修复或重复执行 Bootstrap 时，应先检查数据库，不要假设重复运行绝对安全。
+重复请求同一场比赛会返回 `already_learned`，不会再次增加评级。若其他任务先更新了球队评级，会返回 `stale_rating_state`，本场本轮不写入，下一轮重新读取评级后再计算。评级写入或比赛标记任一步失败，整个事务回滚。数据库函数还使用按球队名称排序的事务级 advisory lock，覆盖尚未创建评级行的新球队，降低并发覆盖风险。
+
+这项保护依赖数据库迁移 `20261212_atomic_match_learning.sql` 已执行；未执行迁移时，新的后端调用会失败并保留未学习状态，不会回退到旧的非原子写入方式。
+
+## 14.8 避免重复使用历史进球信号
+
+`team_ratings` 已经通过赛前 λ 与最终进球误差学习球队攻防；近期状态也包含近期进球和失球。历史档案中的球队平均进球/失球仍然保留，用于诊断和未来训练数据，但不再作为第三个独立乘数叠加到 λ。这样避免相同比赛结果被多层重复加权。
+
+档案中的射门、射正、控球、角球和代理 xG 继续保存；它们不因这次调整而自动获得新的 λ 权重。
 
 ---
 
@@ -1105,14 +1112,16 @@ persist_learned_match()
 
 supabase/migrations/20261211_match_feature_archive.sql
 supabase/migrations/20261211_scoreline_calibration.sql
+supabase/migrations/20261212_atomic_match_learning.sql
 
-执行该迁移会创建：
+执行相应迁移会创建或更新：
 
 - public.match_feature_archive
 - public.team_feature_profiles
 - public.scoreline_calibration_profiles
 - 日期、主队、客队索引
 - service_role 对档案表的写权限和视图读取权限
+- public.dfis_commit_match_learning 原子学习事务函数
 
 档案表核心结构：
 
@@ -1130,7 +1139,7 @@ CREATE TABLE IF NOT EXISTS public.match_feature_archive (
 );
 ~~~
 
-完整 SQL 以仓库迁移文件为准。
+完整 SQL 以仓库迁移文件为准。**部署新版本 app.py 前，必须先在 Supabase SQL Editor 执行 `20261212_atomic_match_learning.sql`。**
 
 ## 18.1 team_ratings 权限
 
