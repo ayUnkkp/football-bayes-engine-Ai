@@ -435,18 +435,29 @@ def _build_match_env_states(
         "HOME_DOMINANT": -0.35 + 2.20 * max(0.0, imbalance) + 0.18 * max(0.0, lh - 1.7),
         "AWAY_DOMINANT": -0.35 + 2.20 * max(0.0, -imbalance) + 0.18 * max(0.0, la - 1.7),
     }
-    temperature = 0.75 + 0.45 * g
+    # Keep state selection temperature independent from gamma. Gamma is the
+    # environment-coupling strength and must control how far each state moves
+    # scoring rates away from the neutral multiplier (1.0).
+    temperature = 0.90
     exp_scores = {k: math.exp(clamp(v / temperature, -8.0, 8.0)) for k, v in scores.items()}
     denom = sum(exp_scores.values()) or 1.0
     weights = {k: v / denom for k, v in exp_scores.items()}
 
-    # Environment-specific changes in scoring rates.
-    profiles = {
+    # Environment-specific changes in scoring rates. Scale their amplitude
+    # smoothly with gamma; preserve a meaningful floor while preventing
+    # extreme coupling from exceeding the original state profiles.
+    base_profiles = {
         "LOW": (0.84, 0.84),
         "BALANCED": (1.00, 1.00),
         "OPEN_BOTH": (1.13, 1.13),
         "HOME_DOMINANT": (1.20, 0.86),
         "AWAY_DOMINANT": (0.86, 1.20),
+    }
+    coupling_strength = clamp(g / 0.30, 0.25, 1.0)
+    profiles = {
+        key: (1.0 + coupling_strength * (value[0] - 1.0),
+              1.0 + coupling_strength * (value[1] - 1.0))
+        for key, value in base_profiles.items()
     }
     # Normalize each side separately to preserve its unconditional mean lambda.
     mean_h = sum(weights[k] * profiles[k][0] for k in profiles)
@@ -635,7 +646,7 @@ def compute_outcome_and_matrix(
         "openness_score": openness_score,
         "uncertainty_score": uncertainty_score,
         "environment_state_weights": environment_state_weights,
-        "probability_model_version": "DFIS-NB-env-mixture-v2-form-defence-baseline" if (is_live or PREMATCH_ENV_MIXTURE_ENABLED) else "DFIS-NB-independent-v2-form-defence-baseline",
+        "probability_model_version": "DFIS-NB-env-mixture-v3-gamma-coupling-form-defence-baseline" if (is_live or PREMATCH_ENV_MIXTURE_ENABLED) else "DFIS-NB-independent-v2-form-defence-baseline",
         "prematch_env_mixture_enabled": bool((not is_live) and PREMATCH_ENV_MIXTURE_ENABLED),
     }
 
