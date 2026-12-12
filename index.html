@@ -1295,9 +1295,13 @@
         Number.isInteger(Number(reality.away_goals))
         ? (() => {
             const scoreOutcome = reality.score_outcome || reality.preferred_outcome;
-            const directionText = scoreOutcome === "HOME"
-              ? "主胜比分"
-              : (scoreOutcome === "AWAY" ? "客胜比分" : "平局比分");
+            const directionText = reality.score_outcome
+              ? (scoreOutcome === "HOME" ? "主胜比分" : (scoreOutcome === "AWAY" ? "客胜比分" : "平局比分"))
+              : (reality.direction_is_clear !== true
+                ? "均势区间"
+                : (reality.preferred_outcome === "HOME"
+                  ? "主胜方向"
+                  : (reality.preferred_outcome === "AWAY" ? "客胜方向" : "平局方向")));
             const sameAsTop = reality.same_as_model_top === true;
             const scoreProbability = Number(reality.matrix_probability || 0);
             const topProbability = Number(reality.model_top_probability || 0);
