@@ -1,11 +1,25 @@
-"""Small, deterministic helpers for correcting delayed live-match evidence.
+"""Deterministic reconciliation helpers for cumulative live-match evidence."""
+import math
+from typing import Any, Dict, Optional, Tuple
 
-A shot-on-target counter can arrive before the corresponding goal event. Until the
-goal is known, that SOT is temporarily treated as creation evidence. When the goal
-arrives later, this module removes the exact proxy-xG contribution that was stored
-for that unresolved SOT. All state is persisted in the next prediction snapshot.
-"""
-from typing import Any, Dict
+
+def reconcile_cumulative_counter(current: Any, previous: Any) -> Tuple[float, Optional[float], str]:
+    """Return (delta, next_baseline, status) without replaying missing/reset counters."""
+    def clean(value: Any) -> Optional[float]:
+        try:
+            number = float(value) if value is not None else None
+        except (TypeError, ValueError):
+            return None
+        return number if number is not None and math.isfinite(number) and number >= 0 else None
+
+    cur, prev = clean(current), clean(previous)
+    if cur is None:
+        return 0.0, prev, "MISSING_PRESERVED"
+    if prev is None:
+        return cur, cur, "BASELINE_INITIALIZED"
+    if cur < prev:
+        return 0.0, cur, "COUNTER_RESET_REBASED"
+    return cur - prev, cur, "UPDATED"
 
 
 def reconcile_delayed_goal_sot(
@@ -16,40 +30,53 @@ def reconcile_delayed_goal_sot(
     per_sot_xg: float,
     reliability: float,
 ) -> Dict[str, float]:
-    """Return new creation SOTs, one-time corrections, and unresolved SOT state."""
+    """Match goals and SOT in either arrival order; retract provisional creation once."""
     suffix = str(side).lower()
     pending_sot = max(0.0, float(prev_meta.get(f"bayes_pending_creation_sot_{suffix}") or 0.0))
     pending_xg = max(0.0, float(prev_meta.get(f"bayes_pending_creation_xg_{suffix}") or 0.0))
     pending_weighted_xg = max(
         0.0, float(prev_meta.get(f"bayes_pending_creation_weighted_xg_{suffix}") or 0.0)
     )
+    pending_goals = max(0, int(prev_meta.get(f"bayes_pending_goal_count_{suffix}") or 0))
 
     current_sot = max(0.0, float(delta_sot or 0.0))
     goals = max(0, int(goal_events or 0))
-    current_goal_sot = min(current_sot, float(goals))
-    new_creation_sot = current_sot - current_goal_sot
 
-    # Only goals in excess of this refresh's SOT delta can be delayed events
-    # reclassifying SOTs that were already stored in an earlier snapshot.
-    late_goals = max(0.0, float(goals) - current_goal_sot)
-    reclassified = min(pending_sot, late_goals)
-    fraction = (reclassified / pending_sot) if pending_sot > 0.0 else 0.0
+    # First pair events arriving in the same refresh.
+    same_tick_matches = min(current_sot, float(goals))
+    remaining_sot = current_sot - same_tick_matches
+    remaining_goals = goals - int(same_tick_matches)
+
+    # Then pair SOT arriving late for goals already seen in an earlier refresh.
+    delayed_sot_matches = min(remaining_sot, float(pending_goals))
+    remaining_sot -= delayed_sot_matches
+    pending_goals -= int(delayed_sot_matches)
+
+    # Finally, pair goals arriving late for SOTs provisionally counted as chances.
+    reclassified = min(pending_sot, float(remaining_goals))
+    fraction = reclassified / pending_sot if pending_sot > 0 else 0.0
     correction_xg = pending_xg * fraction
     correction_weighted_xg = pending_weighted_xg * fraction
 
+    new_creation_sot = remaining_sot
     pending_sot = max(0.0, pending_sot - reclassified) + new_creation_sot
     pending_xg = max(0.0, pending_xg - correction_xg) + new_creation_sot * max(0.0, float(per_sot_xg))
     pending_weighted_xg = (
         max(0.0, pending_weighted_xg - correction_weighted_xg)
-        + new_creation_sot * max(0.0, float(per_sot_xg)) * max(0.0, min(0.65, float(reliability)))
+        + new_creation_sot * max(0.0, float(per_sot_xg))
+        * max(0.0, min(0.65, float(reliability)))
     )
+    pending_goals += int(remaining_goals - reclassified)
 
     return {
         "new_creation_sot": new_creation_sot,
         "reclassified_sot": reclassified,
-        "correction_xg": correction_xg,
-        "correction_weighted_xg": correction_weighted_xg,
+        "same_tick_goal_sot": same_tick_matches,
+        "delayed_goal_sot": delayed_sot_matches,
         "pending_sot": pending_sot,
         "pending_xg": pending_xg,
         "pending_weighted_xg": pending_weighted_xg,
+        "pending_goals": pending_goals,
+        "correction_xg": correction_xg,
+        "correction_weighted_xg": correction_weighted_xg,
     }
