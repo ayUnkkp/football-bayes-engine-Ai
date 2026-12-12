@@ -105,6 +105,48 @@ class CompleteFeaturePipelineTests(unittest.TestCase):
         self.assertEqual(calibrated, [0.5, 0.25, 0.25])
         self.assertFalse(diagnostics["applied"])
 
+    def test_1x2_calibration_preserves_joint_mass_and_zero_goal_marginals(self):
+        matrix = {"1-0": 0.40, "0-0": 0.20, "0-1": 0.10, "1-1": 0.05}
+        tail = {
+            "tail_home_8plus": 0.10, "tail_away_8plus": 0.10,
+            "tail_joint_8plus": 0.05, "tail_other_overflow": 0.25,
+            "tail_home_win": 0.10, "tail_draw": 0.05, "tail_away_win": 0.10,
+            "tail_joint_home_win": 0.0, "tail_joint_draw": 0.05,
+            "tail_joint_away_win": 0.0, "tail_matrix_0_7": 0.75,
+            "home_zero_goals_draw_component": 0.20,
+            "home_zero_goals_away_win_component": 0.10,
+            "away_zero_goals_home_win_component": 0.40,
+            "away_zero_goals_draw_component": 0.20,
+            "prob_home_zero_goals": 0.30, "prob_away_zero_goals": 0.60,
+            "most_likely_score": "1-0", "most_likely_score_probability": 0.40,
+        }
+        calibrator = {
+            "enabled": True, "version": "DFIS-1X2-temp-prior-calibration-v1",
+            "sample_count": 250, "temperature": 1.0, "bias": [0.2, 0.0, -0.2],
+            "validation_improvement": 0.02,
+        }
+        ph, pd, pa, adjusted_matrix, adjusted_tail, diagnostics = _apply_probability_calibration_to_joint(
+            0.50, 0.30, 0.20, matrix, tail, calibrator
+        )
+        self.assertTrue(diagnostics["applied"])
+        home_mass = sum(v for k, v in adjusted_matrix.items()
+                        if int(k.split("-")[0]) > int(k.split("-")[1])) + adjusted_tail["tail_home_win"]
+        draw_mass = sum(v for k, v in adjusted_matrix.items()
+                        if int(k.split("-")[0]) == int(k.split("-")[1])) + adjusted_tail["tail_draw"]
+        away_mass = sum(v for k, v in adjusted_matrix.items()
+                        if int(k.split("-")[0]) < int(k.split("-")[1])) + adjusted_tail["tail_away_win"]
+        self.assertAlmostEqual(home_mass, ph, places=6)
+        self.assertAlmostEqual(draw_mass, pd, places=6)
+        self.assertAlmostEqual(away_mass, pa, places=6)
+        total_mass = sum(adjusted_matrix.values()) + adjusted_tail["tail_other_overflow"]
+        self.assertAlmostEqual(total_mass, 1.0, places=6)
+        self.assertAlmostEqual(
+            adjusted_tail["prob_home_zero_goals"],
+            adjusted_tail["home_zero_goals_draw_component"]
+            + adjusted_tail["home_zero_goals_away_win_component"],
+            places=8,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
