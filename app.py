@@ -63,6 +63,11 @@ ESPN_HEADERS = {
     "Referer": "https://www.espn.com/",
 }
 
+# Process-local cache prevents repeated athlete requests on every live tick.
+_PLAYER_PROFILE_CACHE: Dict[str, Tuple[datetime, Dict[str, Any]]] = {}
+_PLAYER_PROFILE_CACHE_TTL = timedelta(hours=18)
+_TEAM_ROSTER_CACHE: Dict[str, Tuple[datetime, Dict[str, str]]] = {}
+
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 GEMINI_PRIMARY_MODEL = "gemini-3.8-flash"
 GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite"
@@ -1318,6 +1323,7 @@ def extract_all_boxscore_stats(summary_data: Dict[str, Any], home_team_id: str) 
         "home_bench": [],
         "away_bench": [],
         "espn_injuries": [],
+        "player_ids": {},
     }
 
     box_teams = ((summary_data.get("boxscore") or {}).get("teams")) or []
@@ -1365,6 +1371,9 @@ def extract_all_boxscore_stats(summary_data: Dict[str, Any], home_team_id: str) 
         for player in r.get("roster") or []:
             ath = player.get("athlete") or {}
             p_name = ath.get("displayName") or ath.get("shortName") or ""
+            p_id = str(ath.get("id") or "")
+            if p_name and p_id:
+                stats["player_ids"][str(p_name).strip().lower()] = p_id
             pos = ((player.get("position") or {}).get("abbreviation")) or ""
             tag = f"{p_name}({pos})" if pos else p_name
             if player.get("starter"):
@@ -1527,53 +1536,285 @@ def compute_team_lineup_rotation(
     return result
 
 
+def _espn_flatten_player_stats(payload: Any) -> Dict[str, float]:
+    """Flatten ESPN athlete statistics payloads across common category shapes."""
+    out: Dict[str, float] = {}
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            name = node.get("name") or node.get("displayName") or node.get("abbreviation")
+            value = node.get("value")
+            if value is None:
+                value = node.get("displayValue")
+            if name is not None and value is not None:
+                raw = str(value).replace(",", "").replace("%", "").strip()
+                try:
+                    out[re.sub(r"[^a-z0-9]+", "", str(name).lower())] = float(raw)
+                except (TypeError, ValueError):
+                    pass
+            for key, child in node.items():
+                if key not in ("athlete", "team", "season", "league", "event"):
+                    walk(child)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(payload)
+    return out
+
+
+def _player_metric_value(stats: Dict[str, float], *aliases: str) -> Optional[float]:
+    for alias in aliases:
+        key = re.sub(r"[^a-z0-9]+", "", alias.lower())
+        if key in stats:
+            return max(0.0, float(stats[key]))
+    return None
+
+
+def _player_score_from_rate(value: Optional[float], reference: float) -> Optional[float]:
+    if value is None:
+        return None
+    return clamp(0.72 + 0.28 * (value / max(0.05, reference)), 0.48, 1.42)
+
+
+def _build_player_performance_profile(raw_stats: Dict[str, float]) -> Optional[Dict[str, Any]]:
+    """Create conservative position-neutral indicators from available season totals."""
+    minutes = _player_metric_value(raw_stats, "minutes", "minutes played", "mins")
+    appearances = _player_metric_value(raw_stats, "appearances", "games played", "matches played")
+    if minutes is None or minutes < 1:
+        minutes = max(1.0, (appearances or 1.0) * 75.0)
+    scale = 90.0 / minutes
+
+    def rate(*keys: str) -> Optional[float]:
+        value = _player_metric_value(raw_stats, *keys)
+        return None if value is None else value * scale
+
+    goals = rate("goals", "total goals")
+    assists = rate("assists", "total assists")
+    shots = rate("total shots", "shots", "shots total")
+    shots_on_target = rate("shots on target", "shots on goal", "shotsontarget")
+    key_passes = rate("key passes", "chances created", "goal creating actions")
+    tackles = rate("tackles", "total tackles")
+    interceptions = rate("interceptions")
+    clearances = rate("clearances")
+    blocks = rate("blocked shots", "blocks")
+    progressive_passes = rate("progressive passes")
+    progressive_carries = rate("progressive carries")
+    successful_dribbles = rate("successful dribbles", "dribbles completed")
+    passes_completed = rate("passes completed", "accurate passes")
+
+    saves = rate("saves", "goalkeeper saves")
+    save_pct = _player_metric_value(raw_stats, "save percentage", "save pct", "saves percentage")
+    clean_sheets = rate("clean sheets")
+    goals_against = rate("goals against", "goals conceded")
+    available = [v for v in (
+        goals, assists, shots, shots_on_target, key_passes, tackles,
+        interceptions, clearances, blocks, progressive_passes,
+        progressive_carries, successful_dribbles, passes_completed,
+        saves, save_pct, clean_sheets, goals_against,
+    ) if v is not None]
+    if not available:
+        return None
+
+    def weighted_score(parts: List[Tuple[Optional[float], float, float]]) -> Optional[float]:
+        usable = [(v, w, ref) for v, w, ref in parts if v is not None]
+        if not usable:
+            return None
+        total_w = sum(w for _, w, _ in usable)
+        return sum((_player_score_from_rate(v, ref) or 0.72) * w for v, w, ref in usable) / total_w
+
+    attack = weighted_score([
+        (goals, 0.34, 0.35), (shots, 0.28, 2.8),
+        (shots_on_target, 0.20, 1.0), (assists, 0.18, 0.20),
+    ])
+    creation = weighted_score([
+        (assists, 0.28, 0.20), (key_passes, 0.42, 1.25),
+        (progressive_passes, 0.18, 4.0), (successful_dribbles, 0.12, 1.2),
+    ])
+    defense = weighted_score([
+        (tackles, 0.28, 1.7), (interceptions, 0.25, 1.0),
+        (clearances, 0.30, 2.5), (blocks, 0.17, 0.45),
+    ])
+    progression = weighted_score([
+        (progressive_passes, 0.36, 4.0), (progressive_carries, 0.28, 1.5),
+        (successful_dribbles, 0.20, 1.2), (passes_completed, 0.16, 42.0),
+    ])
+    shot_conversion = (
+        clamp((goals or 0.0) / max(0.08, shots or 0.0), 0.0, 0.65)
+        if shots is not None else None
+    )
+    finishing = weighted_score([
+        (goals, 0.50, 0.35), (shots_on_target, 0.25, 1.0),
+        (shot_conversion, 0.25, 0.12),
+    ])
+    save_pct_rate = (save_pct / 100.0) if save_pct is not None and save_pct > 1.0 else save_pct
+    goalkeeping = weighted_score([
+        (saves, 0.40, 3.0), (save_pct_rate, 0.35, 0.70),
+        (clean_sheets, 0.15, 0.30),
+        (None if goals_against is None else max(0.0, 1.0 - goals_against), 0.10, 0.50),
+    ])
+    sample_minutes = _player_metric_value(raw_stats, "minutes", "minutes played", "mins") or 0.0
+    reliability = clamp(sample_minutes / (sample_minutes + 900.0), 0.12, 0.82)
+    return {
+        "attack": attack, "creation": creation, "defense": defense,
+        "progression": progression, "finishing": finishing,
+        "goalkeeping": goalkeeping,
+        "reliability": reliability, "minutes": sample_minutes,
+        "appearances": appearances or 0.0,
+        "source": "espn_athlete_statistics",
+        "stat_fields": len(available),
+    }
+
+
+async def fetch_espn_player_profiles(
+    client: httpx.AsyncClient,
+    league_slug: str,
+    summary_data: Dict[str, Any],
+    box_stats: Dict[str, Any],
+) -> Dict[str, Dict[str, Any]]:
+    """Fetch available ESPN athlete statistics; missing players use position fallbacks."""
+    if not league_slug or league_slug == "db_fallback":
+        return {}
+    athletes: Dict[str, str] = {}
+    for roster in summary_data.get("rosters") or []:
+        for entry in roster.get("roster") or []:
+            athlete = entry.get("athlete") or {}
+            athlete_id = str(athlete.get("id") or "").strip()
+            name = str(athlete.get("displayName") or athlete.get("shortName") or "").strip()
+            if athlete_id and name:
+                athletes[name.lower()] = athlete_id
+    for name, athlete_id in (box_stats.get("player_ids") or {}).items():
+        if athlete_id:
+            athletes[str(name).lower()] = str(athlete_id)
+
+    now = datetime.now(timezone.utc)
+    result: Dict[str, Dict[str, Any]] = {}
+    semaphore = asyncio.Semaphore(6)
+
+    async def fetch_team_roster(team_id: str) -> None:
+        cache_key = f"{league_slug}:{team_id}"
+        cached_roster = _TEAM_ROSTER_CACHE.get(cache_key)
+        if cached_roster and now - cached_roster[0] < _PLAYER_PROFILE_CACHE_TTL:
+            athletes.update(cached_roster[1])
+            return
+        try:
+            url = f"{ESPN_BASE}/{league_slug}/teams/{team_id}/roster"
+            response = await client.get(url, timeout=6.0, headers=ESPN_HEADERS)
+            if response.status_code != 200:
+                return
+            found: Dict[str, str] = {}
+            def collect(node: Any) -> None:
+                if isinstance(node, dict):
+                    athlete_id = str(node.get("id") or "").strip()
+                    name = str(node.get("displayName") or node.get("fullName") or node.get("shortName") or "").strip()
+                    if athlete_id and name:
+                        found[name.lower()] = athlete_id
+                    for child in node.values():
+                        collect(child)
+                elif isinstance(node, list):
+                    for child in node:
+                        collect(child)
+            collect(response.json())
+            if found:
+                _TEAM_ROSTER_CACHE[cache_key] = (now, found)
+                athletes.update(found)
+        except Exception:
+            return
+
+    team_ids = [str(x) for x in (box_stats.get("team_ids") or []) if str(x).strip()]
+    if team_ids:
+        await asyncio.gather(*(fetch_team_roster(team_id) for team_id in dict.fromkeys(team_ids)))
+    # Team roster can contain the whole squad. Fetch statistics only for players
+    # involved in this match, keeping first-run request volume bounded.
+    target_names = {
+        _clean_player_key(name)
+        for name in (
+            list(box_stats.get("home_starters") or []) + list(box_stats.get("away_starters") or [])
+            + list(box_stats.get("home_bench") or []) + list(box_stats.get("away_bench") or [])
+        )
+    }
+    if target_names:
+        athletes = {
+            name: athlete_id for name, athlete_id in athletes.items()
+            if _clean_player_key(name) in target_names
+        }
+
+    async def fetch_one(name: str, athlete_id: str) -> None:
+        cache_key = f"{league_slug}:{athlete_id}"
+        cached = _PLAYER_PROFILE_CACHE.get(cache_key)
+        if cached and now - cached[0] < _PLAYER_PROFILE_CACHE_TTL:
+            result[name] = cached[1]
+            return
+        urls = [
+            f"https://sports.core.api.espn.com/v2/sports/soccer/leagues/{league_slug}/athletes/{athlete_id}/statistics",
+            f"https://sports.core.api.espn.com/v2/sports/soccer/leagues/{league_slug}/athletes/{athlete_id}/statisticslog",
+            f"https://site.web.api.espn.com/apis/common/v3/sports/soccer/{league_slug}/athletes/{athlete_id}/stats",
+        ]
+        async with semaphore:
+            for url in urls:
+                try:
+                    response = await client.get(url, timeout=5.0, headers=ESPN_HEADERS)
+                    if response.status_code != 200:
+                        continue
+                    profile = _build_player_performance_profile(_espn_flatten_player_stats(response.json()))
+                    if profile:
+                        _PLAYER_PROFILE_CACHE[cache_key] = (now, profile)
+                        result[name] = profile
+                        return
+                except Exception:
+                    continue
+
+    await asyncio.gather(*(fetch_one(name, athlete_id) for name, athlete_id in athletes.items()))
+    return result
+
+
 def build_player_profile(
     raw_tag: str,
     frequent_starters: List[str],
     team_rating: Optional[Dict[str, Any]] = None,
+    player_data: Optional[Dict[str, Any]] = None,
 ) -> PlayerProfile:
-    """
-    Build a conservative role/availability proxy, not an individual player rating.
-
-    The repository has no reliable player-level performance dataset. Team ratings
-    already enter pre-match lambdas, so copying them onto every player would count
-    the same team-strength signal twice. Historical starter frequency is used only
-    as a small continuity/core-player proxy.
-    """
+    """Use ESPN individual performance where available, otherwise position and starter-history proxies."""
     key = _clean_player_key(raw_tag)
     pos = _extract_pos_from_tag(raw_tag)
     is_freq = key in set(frequent_starters or [])
-    # Historical repeated starts are the only player-specific signal currently
-    # available. Keep the uplift modest; do not infer star quality from names.
     core_tier = 1.08 if is_freq else 0.98
 
     if pos in ("FW", "ST", "CF", "LW", "RW"):
-        return PlayerProfile(
-            name=raw_tag, pos=pos,
-            attack=0.82, defense=0.48, creation=0.74,
-            finishing=0.82, progression=0.72,
-            core_tier=core_tier,
+        profile = PlayerProfile(
+            name=raw_tag, pos=pos, attack=0.82, defense=0.48, creation=0.74,
+            finishing=0.82, progression=0.72, core_tier=core_tier,
         )
-    if pos == "GK":
-        return PlayerProfile(
-            name=raw_tag, pos=pos,
-            attack=0.40, defense=0.88, creation=0.54,
-            finishing=0.35, progression=0.50,
-            core_tier=core_tier,
+    elif pos == "GK":
+        profile = PlayerProfile(
+            name=raw_tag, pos=pos, attack=0.40, defense=0.88, creation=0.54,
+            finishing=0.35, progression=0.50, core_tier=core_tier,
         )
-    if pos in ("CB", "DF", "LB", "RB", "LWB", "RWB"):
-        return PlayerProfile(
-            name=raw_tag, pos=pos,
-            attack=0.58, defense=0.84, creation=0.62,
-            finishing=0.48, progression=0.70,
-            core_tier=core_tier,
+    elif pos in ("CB", "DF", "LB", "RB", "LWB", "RWB"):
+        profile = PlayerProfile(
+            name=raw_tag, pos=pos, attack=0.58, defense=0.84, creation=0.62,
+            finishing=0.48, progression=0.70, core_tier=core_tier,
         )
-    return PlayerProfile(
-        name=raw_tag, pos=pos,
-        attack=0.70, defense=0.70, creation=0.80,
-        finishing=0.65, progression=0.80,
-        core_tier=core_tier,
-    )
+    else:
+        profile = PlayerProfile(
+            name=raw_tag, pos=pos, attack=0.70, defense=0.70, creation=0.80,
+            finishing=0.65, progression=0.80, core_tier=core_tier,
+        )
+
+    data = player_data or {}
+    reliability = clamp(float(data.get("reliability") or 0.0), 0.0, 0.82)
+    if pos == "GK" and data.get("goalkeeping") is not None:
+        profile.defense = round(clamp(
+            profile.defense + reliability * (float(data["goalkeeping"]) - 0.72), 0.35, 1.45
+        ), 4)
+    for field_name in ("attack", "defense", "creation", "finishing", "progression"):
+        measured = data.get(field_name)
+        if measured is not None:
+            baseline = float(getattr(profile, field_name))
+            setattr(profile, field_name, round(
+                clamp(baseline + reliability * (float(measured) - 0.72), 0.35, 1.45), 4
+            ))
+    return profile
 
 def _event_clock_to_minute(clock_value: Any, default_minute: int) -> float:
     """Convert ESPN clocks such as 67', 45+2' or 90+4' to elapsed minutes."""
@@ -1597,8 +1838,13 @@ def calculate_live_lineup_strength(
     team_rating: Optional[Dict[str, Any]] = None,
     prev_strength_index: Optional[float] = None,
     frequent_starter_tags: Optional[List[str]] = None,
+    player_profiles: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> LineupStrengthReport:
     freq_list = frequent_starters or []
+    profile_map = player_profiles or {}
+
+    def _player_data(raw_name: str) -> Optional[Dict[str, Any]]:
+        return profile_map.get(_clean_player_key(raw_name)) or profile_map.get(str(raw_name or "").strip().lower())
     if not starters and not bench:
         conf = DataConfidence.MISSING.value
         base_str = clamp(1.0 - (0.018 * float(rotated_count or 0)), 0.78, 1.03)
@@ -1610,8 +1856,8 @@ def calculate_live_lineup_strength(
             note="无官方名单，按轮换数量估计",
         )
 
-    starter_profiles = [build_player_profile(p, freq_list, team_rating) for p in starters[:11]]
-    bench_profiles = [build_player_profile(p, freq_list, team_rating) for p in bench[:12]]
+    starter_profiles = [build_player_profile(p, freq_list, team_rating, _player_data(p)) for p in starters[:11]]
+    bench_profiles = [build_player_profile(p, freq_list, team_rating, _player_data(p)) for p in bench[:12]]
     bench_map = {_clean_player_key(p.name): p for p in bench_profiles}
 
     # 以最近多场高频首发构造“正常主力 XI”，而不是把当前首发直接当作基准。
@@ -1623,7 +1869,7 @@ def calculate_live_lineup_strength(
     for raw_tag in historical_tags:
         key = _clean_player_key(raw_tag)
         if key and key not in full_keys and len(full_xi) < 11:
-            full_xi.append(build_player_profile(raw_tag, freq_list, team_rating))
+            full_xi.append(build_player_profile(raw_tag, freq_list, team_rating, _player_data(raw_tag)))
             full_keys.add(key)
 
     if full_xi:
@@ -1678,7 +1924,7 @@ def calculate_live_lineup_strength(
             continue
 
         event_minute = _event_clock_to_minute(ev.get("clock"), minute)
-        incoming = bench_map.get(in_k) or build_player_profile(in_raw, freq_list, team_rating)
+        incoming = bench_map.get(in_k) or build_player_profile(in_raw, freq_list, team_rating, _player_data(in_raw))
         is_key_in = (in_k in set(freq_list)) or (incoming.core_tier > 1.02)
         if is_key_in:
             key_in_count += 1
@@ -1730,8 +1976,9 @@ def calculate_live_lineup_strength(
     bench_attack_idx = round(clamp(_xi_score(bench_profiles, "attack", False) / max(0.35, _xi_score(full_xi, "attack", False)), 0.75, 1.15), 3) if bench_profiles else 1.0
     bench_defense_idx = round(clamp(_xi_score(bench_profiles, "defense", False) / max(0.35, _xi_score(full_xi, "defense", False)), 0.75, 1.15), 3) if bench_profiles else 1.0
 
-    # Official names/positions are observed, but individual ability is not.
-    # This lineup index is therefore an estimate even with a confirmed XI.
+    # XI is observed; player ability is partly measured when ESPN statistics exist.
+    # Confidence remains estimated because endpoint coverage and role-level data vary.
+    measured_players = sum(1 for p in starter_profiles if _player_data(p.name))
     if len(starters) >= 10:
         conf = DataConfidence.ESTIMATED.value
     else:
@@ -1754,6 +2001,7 @@ def calculate_live_lineup_strength(
         key_starters_in_count=key_in_count,
         confidence=conf,
         note=(f"首发{len(starters)}人/替补{len(bench)}人，常规主力基准{len(full_xi)}人，"
+              f"个人数据覆盖{measured_players}/{len(starter_profiles)}名首发，"
               f"核心登场{key_in_count}次，未能匹配换人{unmatched_sub_count}次，均体能{avg_fit:.2f}"),
     )
 
@@ -4386,6 +4634,8 @@ async def execute_single_match_update(
     # Extract official starters and substitutes before calculating prematch lambdas.
     box_stats = extract_all_boxscore_stats(summary_data, home_team_id)
     box_stats["league_slug"] = league_slug
+    box_stats["team_ids"] = [home_team_id, away_team_id]
+    player_profiles = await fetch_espn_player_profiles(client, league_slug, summary_data, box_stats)
     all_events = extract_concrete_events(summary_data, home_team_id, home_team, away_team)
     home_rot = compute_team_lineup_rotation(
         team_name=home_team, current_starters=box_stats["home_starters"],
@@ -4418,12 +4668,14 @@ async def execute_single_match_update(
                 all_events=[], side_key="HOME", minute=0, rotated_count=home_rot["rotated_count"],
                 frequent_starters=home_rot.get("frequent_starters"), team_rating=(ratings_map or {}).get(home_team),
                 frequent_starter_tags=home_rot.get("frequent_starter_tags"),
+                player_profiles=player_profiles,
             )),
             "away_lineup": asdict(calculate_live_lineup_strength(
                 starters=box_stats["away_starters"], bench=box_stats["away_bench"],
                 all_events=[], side_key="AWAY", minute=0, rotated_count=away_rot["rotated_count"],
                 frequent_starters=away_rot.get("frequent_starters"), team_rating=(ratings_map or {}).get(away_team),
                 frequent_starter_tags=away_rot.get("frequent_starter_tags"),
+                player_profiles=player_profiles,
             )),
         },
     )
@@ -4577,6 +4829,7 @@ async def execute_single_match_update(
         team_rating=(ratings_map or {}).get(home_team),
         frequent_starter_tags=home_rot.get("frequent_starter_tags"),
         prev_strength_index=prev_meta.get("lineup_strength_h"),
+        player_profiles=player_profiles,
     )
     lineup_a = calculate_live_lineup_strength(
         starters=box_stats["away_starters"],
@@ -4589,6 +4842,7 @@ async def execute_single_match_update(
         team_rating=(ratings_map or {}).get(away_team),
         frequent_starter_tags=away_rot.get("frequent_starter_tags"),
         prev_strength_index=prev_meta.get("lineup_strength_a"),
+        player_profiles=player_profiles,
     )
 
     ctrl_h = estimate_leading_team_control_quality(
