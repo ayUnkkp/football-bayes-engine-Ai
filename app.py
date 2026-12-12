@@ -635,7 +635,7 @@ def compute_outcome_and_matrix(
         "openness_score": openness_score,
         "uncertainty_score": uncertainty_score,
         "environment_state_weights": environment_state_weights,
-        "probability_model_version": "DFIS-NB-env-mixture-v1" if (is_live or PREMATCH_ENV_MIXTURE_ENABLED) else "DFIS-NB-independent-v1",
+        "probability_model_version": "DFIS-NB-env-mixture-v2-form-defence-baseline" if (is_live or PREMATCH_ENV_MIXTURE_ENABLED) else "DFIS-NB-independent-v2-form-defence-baseline",
         "prematch_env_mixture_enabled": bool((not is_live) and PREMATCH_ENV_MIXTURE_ENABLED),
     }
 
@@ -6095,7 +6095,7 @@ async def probability_backtest():
         result = evaluate_probability_archive(archive_rows)
         result["archive_rows_scanned"] = len(archive_rows)
     result["status"] = "ok"
-    result["probability_model_version"] = "DFIS-NB-env-mixture-v1"
+    result["probability_model_version"] = "DFIS-NB-env-mixture-v2-form-defence-baseline"
     result["note"] = "Only completed matches with a saved pre-match forecast from this probability model are evaluated."
     return result
 
