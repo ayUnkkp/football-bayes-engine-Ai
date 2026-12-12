@@ -4072,7 +4072,7 @@ async def persist_match_feature_archive(
         "proxy_xg_h": number("proxy_xg_h"), "proxy_xg_a": number("proxy_xg_a"),
         "red_h": number("red_h"), "red_a": number("red_a"),
         "feature_source": "final_provider_snapshot",
-        "model_version": "DFIS-feature-archive-v4-unified-probability-learning",
+        "model_version": "DFIS-feature-archive-v3-conservative-matchup",
     }
     row = {
         "match_id": str(match_row.get("match_id") or ""),
