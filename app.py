@@ -18,6 +18,7 @@ from probability_backtest import evaluate_probability_archive
 from form_adjustment import calculate_recent_form_lambdas
 from match_context import apply_pre_match_context, team_schedule_context
 from bayesian_evidence import reconcile_delayed_goal_sot
+from learning_queue import finished_matches_pending_learning
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -6100,12 +6101,16 @@ async def run_tick():
             *[fetch_league_events(slug, cn) for slug, cn in LEAGUES]
         )
 
+        processed_scoreboard_match_ids = set()
         for league_slug, league_cn, league_ok, events_by_id, last_err in league_results:
             if not league_ok:
                 errors.append(last_err or f"{league_slug} scoreboard failed")
                 continue
 
             for ev in events_by_id.values():
+                event_id = str(ev.get("id") or "")
+                if event_id:
+                    processed_scoreboard_match_ids.update({event_id, f"espn_{event_id}"})
                 scanned_count += 1
                 try:
                     triggered = await execute_single_match_update(
@@ -6125,11 +6130,35 @@ async def run_tick():
                 except Exception as exc:
                     errors.append(f"event {ev.get('id')} err: {exc}")
 
+        # Scoreboards stop returning old fixtures after the match day. Retry every
+        # persisted FINISHED/unlearned row so a missing prematch snapshot or a
+        # transient Supabase failure cannot permanently strand post-match learning.
+        postmatch_learning_results: List[Dict[str, Any]] = []
+        pending_finished = finished_matches_pending_learning(
+            existing_matches.values(),
+            processed_match_ids=processed_scoreboard_match_ids,
+        )
+        for finished_row in pending_finished:
+            match_id = str(finished_row["match_id"])
+            try:
+                result = await persist_learned_match(
+                    client=client,
+                    match_row=finished_row,
+                    snaps=existing_snaps.get(match_id) or [],
+                    ratings_map=ratings_map,
+                )
+                if result:
+                    postmatch_learning_results.append(result)
+            except Exception as exc:
+                errors.append(f"postmatch learning retry {match_id} err: {type(exc).__name__}: {exc}")
+
     return {
         "status": "ok",
         "time": now_utc.isoformat(),
         "matches_scanned": scanned_count,
         "triggered_count": len(triggered_events),
+        "postmatch_learning_retry_count": len(postmatch_learning_results),
+        "postmatch_learning_results": postmatch_learning_results,
         "events": triggered_events,
         "errors": errors,
     }
