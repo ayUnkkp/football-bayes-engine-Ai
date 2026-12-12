@@ -3856,7 +3856,7 @@ async def fetch_existing_data(
         archive_url = (
             f"{SUPABASE_URL}/rest/v1/match_feature_archive?select=match_id,match_date,league,feature_data"
             f"&match_date=gte.{urllib.parse.quote(str(learning_started_at), safe='')}"
-            f"&order=match_date.asc&limit=5000"
+            f"&order=match_date.desc&limit=5000"
         )
         try:
             ml_res = await client.get(archive_url, headers=supa_headers())
@@ -4990,6 +4990,32 @@ async def evaluate_backtest():
             "count": len(special_trailing_after_rot),
             "samples": special_trailing_after_rot[:20],
         },
+    }
+
+
+@app.get("/ml-status")
+async def ml_status():
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        return {"status": "error", "error": "Missing SUPABASE_URL or SUPABASE_SERVICE_KEY"}
+    async with httpx.AsyncClient(timeout=90.0) as client:
+        _, _, ratings_map = await fetch_existing_data(client)
+    model = ratings_map.get("_ml_model") or {}
+    return {
+        "status": "ok",
+        "learning_epoch_started_at": ratings_map.get("_learning_started_at"),
+        "rated_teams": sum(1 for k, v in ratings_map.items() if not str(k).startswith("_") and isinstance(v, dict)),
+        "ml": {
+            "enabled": bool(model.get("enabled")),
+            "version": model.get("version"),
+            "sample_count": model.get("sample_count", 0),
+            "validation_count": model.get("validation_count", 0),
+            "reason": model.get("reason"),
+            "validation_improvement": model.get("validation_improvement"),
+            "trained_through": model.get("trained_through"),
+            "features": model.get("features", []),
+        },
+        "ml_role": "bounded_pre_match_lambda_residual_only",
+        "team_ratings_modified_by_ml": False,
     }
 
 
