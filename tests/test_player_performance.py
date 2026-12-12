@@ -357,5 +357,20 @@ class ESPNPlayerRosterPerformanceTests(unittest.TestCase):
         self.assertNotEqual(profiles["rolestriker"]["attack"], profiles["roledefender"]["attack"])
 
 
+    def test_compound_espn_position_codes_map_to_correct_role_family(self):
+        metrics = {"minutes": 90, "goals": 0, "shots": 2, "shots_on_target": 1, "assists": 0}
+        archives = [{
+            "match_date": "2026-12-11T12:00:00Z",
+            "feature_data": {"player_performances": {
+                "cf": {"name": "Wide Forward", "position": "CF-R", "metrics": metrics},
+                "cd": {"name": "Centre Defender", "position": "CD-L", "metrics": metrics},
+                "cm": {"name": "Central Midfielder", "position": "CM-L", "metrics": metrics},
+            }},
+        }]
+        profiles = build_archived_player_profiles(archives, "2026-12-12T12:00:00Z")
+        self.assertNotEqual(profiles["wideforward"]["attack"], profiles["centredefender"]["attack"])
+        self.assertNotEqual(profiles["centredefender"]["attack"], profiles["centralmidfielder"]["attack"])
+
+
 if __name__ == "__main__":
     unittest.main()
