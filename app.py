@@ -4848,6 +4848,7 @@ async def backfill_recent_player_performances(
     existing_matches: Dict[str, Dict[str, Any]],
     existing_snaps: Dict[str, List[Dict[str, Any]]],
     ratings_map: Dict[str, Any],
+    force_match_ids: Optional[set] = None,
 ) -> Dict[str, Any]:
     """Recover missing player match rows from ESPN without re-running team learning."""
     archive_rows = (ratings_map or {}).get("_match_feature_archive") or []
@@ -4867,7 +4868,10 @@ async def backfill_recent_player_performances(
             match_date = _parse_iso_utc(str(match_row.get("match_date") or ""))
         except Exception:
             continue
-        if match_date is None or match_date < cutoff or match_date > now_utc + timedelta(hours=2):
+        forced_refresh = bool(force_match_ids and match_id in force_match_ids)
+        if match_date is None or (
+            not forced_refresh and (match_date < cutoff or match_date > now_utc + timedelta(hours=2))
+        ):
             continue
         archive = archive_by_id.get(match_id) or {}
         feature_data = archive.get("feature_data") or {}
@@ -4886,11 +4890,11 @@ async def backfill_recent_player_performances(
         # One-time targeted refresh: re-read existing Man City match archives with
         # the nested ESPN parser, but never create a second match/archive row.
         parser_v4 = "espn-rosters-v4-nested"
-        if parser_version == parser_v4 and (
+        if not forced_refresh and parser_version == parser_v4 and (
             existing_count > 0 or feature_data.get("player_performance_status") == "collected"
         ):
             continue
-        if parser_version == "espn-rosters-v3" and not is_manchester_city and (
+        if not forced_refresh and parser_version == "espn-rosters-v3" and not is_manchester_city and (
             existing_count > 0 or feature_data.get("player_performance_status") == "collected"
         ):
             continue
@@ -7361,6 +7365,40 @@ async def force_match_update(
         "status": "not_found",
         "error": f"数据库中不存在比赛记录 {actual_db_match_id}",
     }
+
+
+@app.get("/force-player-backfill/{match_id}")
+@app.post("/force-player-backfill/{match_id}")
+async def force_player_backfill(match_id: str):
+    """Refresh player match statistics for one existing match only.
+
+    Reuses the existing final snapshot and upserts the existing feature archive;
+    it never inserts a match row or runs team post-match learning.
+    """
+    now_utc = datetime.now(timezone.utc)
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        return {"status": "error", "error": "Missing Supabase configuration"}
+    clean_id = match_id.strip()
+    raw_id = clean_id.replace("espn_", "").strip()
+    target_id = clean_id if clean_id.startswith("espn_") else f"espn_{raw_id}"
+    async with httpx.AsyncClient(timeout=90.0) as client:
+        existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client)
+        match_row = existing_matches.get(target_id)
+        if not match_row:
+            return {"status": "not_found", "match_id": target_id}
+        if str(match_row.get("status") or "").upper() != "FINISHED":
+            return {"status": "skipped", "reason": "match_not_finished", "match_id": target_id}
+        if not existing_snaps.get(target_id):
+            return {"status": "skipped", "reason": "no_existing_snapshots", "match_id": target_id}
+        result = await backfill_recent_player_performances(
+            client=client,
+            now_utc=now_utc,
+            existing_matches={target_id: match_row},
+            existing_snaps={target_id: existing_snaps[target_id]},
+            ratings_map=ratings_map,
+            force_match_ids={target_id},
+        )
+        return {"status": "ok", "duplicate_match_created": False, "team_learning_rerun": False, **result}
 
 
 @app.get("/tick")
