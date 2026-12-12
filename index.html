@@ -2291,15 +2291,16 @@
         },
       };
 
-      // Position by match minute, not snapshot index: one-minute polling late in the match
-      // must not distort the horizontal time proportions.
+      // Keep real match time as the source, but compress only dense one-minute
+      // polling intervals. Wider gaps (normal updates / key events) retain their spacing.
       const kickoffX = 0;
       const preCount = Math.max(1, plotPreFlags.filter(Boolean).length);
+      let lastLiveMinute = kickoffX;
       let lastLiveX = kickoffX;
+      const liveTimeMap = [];
       const chartXValues = snaps.map((s, idx) => {
         if (plotPreFlags[idx]) {
           const preIndex = plotPreFlags.slice(0, idx + 1).filter(Boolean).length;
-          // Prematch snapshots occupy a compact lead-in before kickoff.
           return -7 + (preIndex / (preCount + 1)) * 6;
         }
         const meta = getMeta(s);
@@ -2312,12 +2313,34 @@
         const minute = clockMinute !== null
           ? clockMinute
           : (Number.isFinite(directMinute) && directMinute > 0 ? directMinute : null);
-        // Missing clock data must not fall back to snapshot index: polling frequency
-        // is not elapsed match time. Keep that point at the last known match minute.
-        const rawX = minute !== null ? minute : lastLiveX;
-        lastLiveX = Math.max(lastLiveX, rawX);
+        const actualMinute = minute !== null ? Math.max(lastLiveMinute, minute) : lastLiveMinute;
+        if (liveTimeMap.length === 0) {
+          lastLiveX = actualMinute;
+        } else {
+          const elapsed = Math.max(0, actualMinute - lastLiveMinute);
+          // A one-minute auto-refresh point gets 35% of normal horizontal spacing.
+          // All other intervals remain proportional to their actual elapsed minutes.
+          lastLiveX += elapsed > 0 && elapsed <= 1.1 ? elapsed * 0.35 : elapsed;
+        }
+        lastLiveMinute = actualMinute;
+        liveTimeMap.push({ x: lastLiveX, minute: actualMinute });
         return lastLiveX;
       });
+      const minuteForChartX = value => {
+        if (value <= 0 || liveTimeMap.length === 0) return value;
+        if (value <= liveTimeMap[0].x) return liveTimeMap[0].minute;
+        for (let i = 1; i < liveTimeMap.length; i++) {
+          const left = liveTimeMap[i - 1];
+          const right = liveTimeMap[i];
+          if (value <= right.x) {
+            const span = right.x - left.x;
+            const ratio = span > 0 ? (value - left.x) / span : 0;
+            return left.minute + (right.minute - left.minute) * ratio;
+          }
+        }
+        const last = liveTimeMap[liveTimeMap.length - 1];
+        return last.minute + (value - last.x);
+      };
       const labels = snaps.map((s, idx) => {
         const meta = getMeta(s);
         const isPre = plotPreFlags[idx];
@@ -2481,7 +2504,7 @@
                 maxTicksLimit: isMobile ? 5 : 8,
                 callback: (value, index) => {
                   if (value < kickoffX) return index === 0 ? "赛前" : "";
-                  return `${Math.max(0, Math.round(value - kickoffX))}'`;
+                  return `${Math.max(0, Math.round(minuteForChartX(value) - kickoffX))}'`;
                 },
                 padding: 4,
                 font: { size: 10 },
