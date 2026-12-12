@@ -45,19 +45,29 @@ def comeback_features(
 
     def pressure(side: str) -> float:
         other = "a" if side == "h" else "h"
-        try:
-            shots = max(0.0, float(stats.get(f"shots_{side}") or 0.0))
-            sot = max(0.0, float(stats.get(f"sot_{side}") or 0.0))
-            corners = max(0.0, float(stats.get(f"corners_{side}") or 0.0))
-        except (TypeError, ValueError):
-            return 0.0
+        parts = []
+        for key, weight, scale in (
+            (f"sot_{side}", 0.45, 6.0),
+            (f"shots_{side}", 0.35, 16.0),
+            (f"corners_{side}", 0.20, 8.0),
+        ):
+            raw = stats.get(key)
+            if raw is None:
+                continue
+            try:
+                value = float(raw)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(value) or value < 0.0:
+                continue
+            parts.append((weight, min(value / scale, 1.0)))
         # These are explicitly cumulative fallback context features.
+        # Missing fields are excluded and remaining weights are renormalized.
+        total_weight = sum(weight for weight, _ in parts)
         return _clamp(
-            0.45 * min(sot / 6.0, 1.0)
-            + 0.35 * min(shots / 16.0, 1.0)
-            + 0.20 * min(corners / 8.0, 1.0),
+            sum(weight * value for weight, value in parts) / total_weight,
             0.0, 1.0,
-        )
+        ) if total_weight > 0.0 else 0.0
 
     pressure_h, pressure_a = pressure("h"), pressure("a")
     vulnerability_h = _clamp(
