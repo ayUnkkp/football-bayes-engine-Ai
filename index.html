@@ -556,9 +556,27 @@
           if (!lastSnapshotFetchAt) {
             const finishedCount = allMatches.filter(m => m.status === "FINISHED").length;
             document.getElementById("historyStatsPanel").innerHTML = `
-              <div class="p-3 rounded-xl bg-slate-900/45 border border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div class="text-slate-300 font-medium">📊 历史战绩统计总览</div>
-                <div class="text-slate-400">比赛列表已就绪（${allMatches.length} 场，完赛 ${finishedCount} 场）。历史命中率正在后台汇总，完成后会自动显示；无需等待，也不影响下方比赛详情和实时概率。</div>
+              <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+                <div class="p-3 sm:p-3.5 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-2">
+                  <div class="text-[11px] text-slate-400">首发后主方向命中率</div>
+                  <div class="text-xl font-extrabold text-slate-500 animate-pulse">计算中…</div>
+                  <div class="text-[11px] text-slate-500">正在读取完整历史预测档案</div>
+                </div>
+                <div class="p-3 sm:p-3.5 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-2">
+                  <div class="text-[11px] text-slate-400">冷门场次统计</div>
+                  <div class="text-xl font-extrabold text-slate-500 animate-pulse">统计中…</div>
+                  <div class="text-[11px] text-slate-500">${finishedCount} 场完赛记录</div>
+                </div>
+                <div class="p-3 sm:p-3.5 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-2 col-span-2 lg:col-span-1">
+                  <div class="text-[11px] text-slate-400">近期战绩表现</div>
+                  <div class="text-xl font-extrabold text-slate-500 animate-pulse">整理中…</div>
+                  <div class="text-[11px] text-slate-500">历史快照加载后自动填充</div>
+                </div>
+                <div class="p-3 sm:p-3.5 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-2 col-span-2 lg:col-span-1">
+                  <div class="text-[11px] text-slate-400">热门波胆与连中纪录</div>
+                  <div class="text-xl font-extrabold text-slate-500 animate-pulse">计算中…</div>
+                  <div class="text-[11px] text-slate-500">共 ${allMatches.length} 场比赛 · 后台同步</div>
+                </div>
               </div>`;
           } else {
             try { renderHistoryStatsPanel(); }
