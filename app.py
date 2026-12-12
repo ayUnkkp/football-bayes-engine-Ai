@@ -3613,6 +3613,8 @@ async def persist_learned_match(
     # Commit both team ratings and the learned flag in one database transaction.
     # The RPC also checks the expected prior sample counts to prevent stale
     # concurrent workers from overwriting a newer team rating.
+    expected_home_matches = max(0, int(h_rec.get("matches_learned") or 1) - 1)
+    expected_away_matches = max(0, int(a_rec.get("matches_learned") or 1) - 1)
     try:
         commit_resp = await client.post(
             f"{SUPABASE_URL}/rest/v1/rpc/dfis_commit_match_learning",
@@ -3621,8 +3623,8 @@ async def persist_learned_match(
                 "p_match_id": str(match_row["match_id"]),
                 "p_home_rating": h_rec,
                 "p_away_rating": a_rec,
-                "p_expected_home_matches": h_n,
-                "p_expected_away_matches": a_n,
+                "p_expected_home_matches": expected_home_matches,
+                "p_expected_away_matches": expected_away_matches,
             },
         )
         commit_resp.raise_for_status()
