@@ -6549,6 +6549,56 @@ async def run_tick():
             flush=True,
         )
 
+
+        # Scoreboards stop returning old fixtures after the match day. Retry every
+        # persisted FINISHED/unlearned row so a missing prematch snapshot or a
+        # transient Supabase failure cannot permanently strand post-match learning.
+        postmatch_learning_results: List[Dict[str, Any]] = []
+        pending_finished = finished_matches_pending_learning(
+            existing_matches.values(),
+        )
+        print(
+            "DFIS_POSTMATCH_QUEUE",
+            {"count": len(pending_finished), "ids": [str(r.get("match_id")) for r in pending_finished]},
+            flush=True,
+        )
+        for finished_row in pending_finished:
+            match_id = str(finished_row["match_id"])
+            match_snaps = existing_snaps.get(match_id) or []
+            prematch_expected = _get_prematch_expected_goals(finished_row, match_snaps)
+            print(
+                "DFIS_POSTMATCH_BEGIN",
+                {
+                    "match_id": match_id,
+                    "status": finished_row.get("status"),
+                    "is_learned": finished_row.get("is_learned"),
+                    "snapshots": len(match_snaps),
+                    "prematch_expected": prematch_expected,
+                    "home_team": finished_row.get("home_team"),
+                    "away_team": finished_row.get("away_team"),
+                    "home_rating_n": (ratings_map.get(str(finished_row.get("home_team") or "")) or {}).get("matches_learned"),
+                    "away_rating_n": (ratings_map.get(str(finished_row.get("away_team") or "")) or {}).get("matches_learned"),
+                },
+                flush=True,
+            )
+            try:
+                result = await persist_learned_match(
+                    client=client,
+                    match_row=finished_row,
+                    snaps=match_snaps,
+                    ratings_map=ratings_map,
+                )
+                print("DFIS_POSTMATCH_RESULT", {"match_id": match_id, "result": result}, flush=True)
+                if result:
+                    postmatch_learning_results.append(result)
+            except Exception as exc:
+                print(
+                    "DFIS_POSTMATCH_EXCEPTION",
+                    {"match_id": match_id, "type": type(exc).__name__, "error": str(exc)},
+                    flush=True,
+                )
+                errors.append(f"postmatch learning retry {match_id} err: {type(exc).__name__}: {exc}")
+
         sem = asyncio.Semaphore(4)
 
         async def fetch_league_events(league_slug: str, league_cn: str):
@@ -6627,54 +6677,6 @@ async def run_tick():
                 except Exception as exc:
                     errors.append(f"event {ev.get('id')} err: {exc}")
 
-        # Scoreboards stop returning old fixtures after the match day. Retry every
-        # persisted FINISHED/unlearned row so a missing prematch snapshot or a
-        # transient Supabase failure cannot permanently strand post-match learning.
-        postmatch_learning_results: List[Dict[str, Any]] = []
-        pending_finished = finished_matches_pending_learning(
-            existing_matches.values(),
-        )
-        print(
-            "DFIS_POSTMATCH_QUEUE",
-            {"count": len(pending_finished), "ids": [str(r.get("match_id")) for r in pending_finished]},
-            flush=True,
-        )
-        for finished_row in pending_finished:
-            match_id = str(finished_row["match_id"])
-            match_snaps = existing_snaps.get(match_id) or []
-            prematch_expected = _get_prematch_expected_goals(finished_row, match_snaps)
-            print(
-                "DFIS_POSTMATCH_BEGIN",
-                {
-                    "match_id": match_id,
-                    "status": finished_row.get("status"),
-                    "is_learned": finished_row.get("is_learned"),
-                    "snapshots": len(match_snaps),
-                    "prematch_expected": prematch_expected,
-                    "home_team": finished_row.get("home_team"),
-                    "away_team": finished_row.get("away_team"),
-                    "home_rating_n": (ratings_map.get(str(finished_row.get("home_team") or "")) or {}).get("matches_learned"),
-                    "away_rating_n": (ratings_map.get(str(finished_row.get("away_team") or "")) or {}).get("matches_learned"),
-                },
-                flush=True,
-            )
-            try:
-                result = await persist_learned_match(
-                    client=client,
-                    match_row=finished_row,
-                    snaps=match_snaps,
-                    ratings_map=ratings_map,
-                )
-                print("DFIS_POSTMATCH_RESULT", {"match_id": match_id, "result": result}, flush=True)
-                if result:
-                    postmatch_learning_results.append(result)
-            except Exception as exc:
-                print(
-                    "DFIS_POSTMATCH_EXCEPTION",
-                    {"match_id": match_id, "type": type(exc).__name__, "error": str(exc)},
-                    flush=True,
-                )
-                errors.append(f"postmatch learning retry {match_id} err: {type(exc).__name__}: {exc}")
 
     return {
         "status": "ok",
