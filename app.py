@@ -980,7 +980,7 @@ def _apply_probability_calibration_to_joint(
         return 0 if home > away else (1 if home == away else 2)
     adjusted_matrix: Dict[str, float] = {}
     for key, raw in (score_matrix or {}).items():
-        match = re.fullmatch(r"(\\d+)-(\\d+)", str(key))
+        match = re.fullmatch(r"(\d+)-(\d+)", str(key))
         if not match:
             adjusted_matrix[str(key)] = float(raw)
             continue
