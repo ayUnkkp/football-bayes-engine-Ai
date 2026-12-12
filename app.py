@@ -2465,7 +2465,7 @@ def update_bayesian_creation_state(
         beta = max(0.01, float(old_creation.get("beta", prior_beta)))
         last_minute = float(old_creation.get("last_minute", legacy_minute))
         elapsed_min = max(0.0, float(minute) - last_minute)
-        reliability = clamp(float(reliability or 0.0), 0.0, 0.65)
+        reliability = clamp(float(reliability or 0.0), 0.0, 1.0)
 
         # Only accrue exposure while this side's shot feed is actually present.
         # Missing feed time advances the clock but is not interpreted as zero chances.
