@@ -4570,6 +4570,8 @@ def estimate_base_lambdas(
     target_date = _parse_iso_utc(str((match_context or {}).get("match_date") or ""))
     h2h_rows = []
     for archived in archive_rows:
+        if target_date is None:
+            break
         if str(archived.get("match_id") or "") == str(match_id):
             continue
         row_date = _parse_iso_utc(str(archived.get("match_date") or ""))
