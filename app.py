@@ -1603,10 +1603,15 @@ def _build_player_performance_profile(raw_stats: Dict[str, float]) -> Optional[D
     successful_dribbles = rate("successful dribbles", "dribbles completed")
     passes_completed = rate("passes completed", "accurate passes")
 
+    saves = rate("saves", "goalkeeper saves")
+    save_pct = _player_metric_value(raw_stats, "save percentage", "save pct", "saves percentage")
+    clean_sheets = rate("clean sheets")
+    goals_against = rate("goals against", "goals conceded")
     available = [v for v in (
         goals, assists, shots, shots_on_target, key_passes, tackles,
         interceptions, clearances, blocks, progressive_passes,
         progressive_carries, successful_dribbles, passes_completed,
+        saves, save_pct, clean_sheets, goals_against,
     ) if v is not None]
     if not available:
         return None
@@ -1642,11 +1647,18 @@ def _build_player_performance_profile(raw_stats: Dict[str, float]) -> Optional[D
         (goals, 0.50, 0.35), (shots_on_target, 0.25, 1.0),
         (shot_conversion, 0.25, 0.12),
     ])
+    save_pct_rate = (save_pct / 100.0) if save_pct is not None and save_pct > 1.0 else save_pct
+    goalkeeping = weighted_score([
+        (saves, 0.40, 3.0), (save_pct_rate, 0.35, 0.70),
+        (clean_sheets, 0.15, 0.30),
+        (None if goals_against is None else max(0.0, 1.0 - goals_against), 0.10, 0.50),
+    ])
     sample_minutes = _player_metric_value(raw_stats, "minutes", "minutes played", "mins") or 0.0
     reliability = clamp(sample_minutes / (sample_minutes + 900.0), 0.12, 0.82)
     return {
         "attack": attack, "creation": creation, "defense": defense,
         "progression": progression, "finishing": finishing,
+        "goalkeeping": goalkeeping,
         "reliability": reliability, "minutes": sample_minutes,
         "appearances": appearances or 0.0,
         "source": "espn_athlete_statistics",
@@ -1712,6 +1724,20 @@ async def fetch_espn_player_profiles(
     team_ids = [str(x) for x in (box_stats.get("team_ids") or []) if str(x).strip()]
     if team_ids:
         await asyncio.gather(*(fetch_team_roster(team_id) for team_id in dict.fromkeys(team_ids)))
+    # Team roster can contain the whole squad. Fetch statistics only for players
+    # involved in this match, keeping first-run request volume bounded.
+    target_names = {
+        _clean_player_key(name)
+        for name in (
+            list(box_stats.get("home_starters") or []) + list(box_stats.get("away_starters") or [])
+            + list(box_stats.get("home_bench") or []) + list(box_stats.get("away_bench") or [])
+        )
+    }
+    if target_names:
+        athletes = {
+            name: athlete_id for name, athlete_id in athletes.items()
+            if _clean_player_key(name) in target_names
+        }
 
     async def fetch_one(name: str, athlete_id: str) -> None:
         cache_key = f"{league_slug}:{athlete_id}"
@@ -1777,6 +1803,10 @@ def build_player_profile(
 
     data = player_data or {}
     reliability = clamp(float(data.get("reliability") or 0.0), 0.0, 0.82)
+    if pos == "GK" and data.get("goalkeeping") is not None:
+        profile.defense = round(clamp(
+            profile.defense + reliability * (float(data["goalkeeping"]) - 0.72), 0.35, 1.45
+        ), 4)
     for field_name in ("attack", "defense", "creation", "finishing", "progression"):
         measured = data.get(field_name)
         if measured is not None:
