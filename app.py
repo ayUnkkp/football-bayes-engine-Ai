@@ -1550,7 +1550,7 @@ def calculate_live_lineup_strength(
         tot_w = 0.0
         weighted_sum = 0.0
         for p in xi:
-            w = 1.15 if p.core_tier > 1.02 else 1.0
+            w = 1.08 if p.core_tier > 1.02 else 1.0
             # composite_score 已经包含 fitness；此处不再重复乘一次体能，避免双重惩罚。
             s = p.composite_score(role_mode)
             weighted_sum += w * s
@@ -3488,11 +3488,24 @@ def compute_updated_ratings_pair(
     z_h_attack = clamp(0.92 * z_h + 0.08 * proc_h, -2.5, 2.5)
     z_a_attack = clamp(0.92 * z_a + 0.08 * proc_a, -2.5, 2.5)
 
-    new_h_atk = clamp(float(h_rec["attack_strength"]) * (1.0 + 0.55 * lr_h * z_h_attack), 0.55, 1.85)
-    new_a_def = clamp(float(a_rec["defense_weakness"]) * (1.0 + 0.45 * lr_a * z_h), 0.55, 1.85)
-
-    new_a_atk = clamp(float(a_rec["attack_strength"]) * (1.0 + 0.55 * lr_a * z_a_attack), 0.55, 1.85)
-    new_h_def = clamp(float(h_rec["defense_weakness"]) * (1.0 + 0.45 * lr_h * z_a), 0.55, 1.85)
+    # Mild mean reversion prevents multiplicative ratings from drifting away
+    # from neutral indefinitely after many noisy single-match updates.
+    new_h_atk = clamp(
+        float(h_rec["attack_strength"]) * (1.0 + 0.55 * lr_h * z_h_attack) * math.exp(-0.002),
+        0.55, 1.85,
+    )
+    new_a_def = clamp(
+        float(a_rec["defense_weakness"]) * (1.0 + 0.45 * lr_a * z_h) * math.exp(-0.002),
+        0.55, 1.85,
+    )
+    new_a_atk = clamp(
+        float(a_rec["attack_strength"]) * (1.0 + 0.55 * lr_a * z_a_attack) * math.exp(-0.002),
+        0.55, 1.85,
+    )
+    new_h_def = clamp(
+        float(h_rec["defense_weakness"]) * (1.0 + 0.45 * lr_h * z_a) * math.exp(-0.002),
+        0.55, 1.85,
+    )
 
     now_iso = datetime.now(timezone.utc).isoformat()
     h_rec.update({
