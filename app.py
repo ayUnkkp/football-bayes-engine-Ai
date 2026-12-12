@@ -547,8 +547,16 @@ def compute_outcome_and_matrix(
     p_home_only_8plus = 0.0
     p_away_only_8plus = 0.0
     p_joint_8plus = 0.0
+    # Expected goals are means, not guaranteed scoring quotas. Keep each side's
+    # full-distribution probability of finishing on zero goals, including tails.
+    p_home_zero_goals = 0.0
+    p_away_zero_goals = 0.0
 
     for _, _, fh, fa, prob in norm_entries:
+        if fh == 0:
+            p_home_zero_goals += prob
+        if fa == 0:
+            p_away_zero_goals += prob
         if fh > fa:
             p_home += prob
         elif fh == fa:
@@ -583,6 +591,8 @@ def compute_outcome_and_matrix(
         "tail_other_overflow": round(p_home_only_8plus + p_away_only_8plus + p_joint_8plus, 6),
         "most_likely_score": f"{top_exact[2]}-{top_exact[3]}" if top_exact else None,
         "most_likely_score_probability": round(top_exact[4], 8) if top_exact else None,
+        "prob_home_zero_goals": round(p_home_zero_goals, 8),
+        "prob_away_zero_goals": round(p_away_zero_goals, 8),
         "env_coupling_gamma": round(gamma, 4),
         "negbin_r_h": r_h,
         "negbin_r_a": r_a,
@@ -3629,7 +3639,15 @@ async def persist_match_feature_archive(
     prematch_expected = _get_prematch_expected_goals(match_row, snaps)
     ml_base_cache = (ratings_map or {}).get("_ml_base_lambda_by_match") or {}
     ml_base = ml_base_cache.get(str(match_row.get("match_id") or ""))
+    matchup_cache = (ratings_map or {}).get("_matchup_context_by_match") or {}
+    matchup_context = matchup_cache.get(str(match_row.get("match_id") or "")) or {}
+    prematch_meta = get_snap_meta(prematch_snap) if prematch_snap else {}
     feature_data = {
+        "opponent_matchup": matchup_context,
+        "home_opponent": match_row.get("away_team"),
+        "away_opponent": match_row.get("home_team"),
+        "prematch_prob_home_zero_goals": prematch_meta.get("prob_home_zero_goals"),
+        "prematch_prob_away_zero_goals": prematch_meta.get("prob_away_zero_goals"),
         "prematch_lambda_h": prematch_expected[0] if prematch_expected else None,
         "prematch_lambda_a": prematch_expected[1] if prematch_expected else None,
         "ml_base_lambda_h": ml_base[0] if isinstance(ml_base, (list, tuple)) and len(ml_base) == 2 else (prematch_expected[0] if prematch_expected else None),
@@ -3645,6 +3663,8 @@ async def persist_match_feature_archive(
         "corners_h": number("corners_h"), "corners_a": number("corners_a"),
         "goals_h": int(match_row.get("home_score") or 0),
         "goals_a": int(match_row.get("away_score") or 0),
+        "goal_residual_h": round(int(match_row.get("home_score") or 0) - prematch_expected[0], 4) if prematch_expected else None,
+        "goal_residual_a": round(int(match_row.get("away_score") or 0) - prematch_expected[1], 4) if prematch_expected else None,
         "proxy_xg_h": number("proxy_xg_h"), "proxy_xg_a": number("proxy_xg_a"),
         "red_h": number("red_h"), "red_a": number("red_a"),
         "feature_source": "final_provider_snapshot",
@@ -3808,15 +3828,17 @@ def estimate_base_lambdas(
 
     lam_h = avg_h
     lam_a = avg_a
-
     hf = home_form or {}
     af = away_form or {}
+
+    # Recent form is a short-horizon signal. Team ratings provide the
+    # longer-horizon opponent-specific attack-vs-defence matchup.
+    form_h_atk = form_a_def = form_a_atk = form_h_def = 1.0
     if hf.get("has_data") and af.get("has_data"):
         h_gf = float(hf["avg_gf"])
         h_ga = float(hf["avg_ga"])
         a_gf = float(af["avg_gf"])
         a_ga = float(af["avg_ga"])
-
         if is_cup:
             league_mean_gf = 0.5 * (avg_h + avg_a)
             h_gf = 0.85 * h_gf + 0.15 * league_mean_gf
@@ -3824,58 +3846,88 @@ def estimate_base_lambdas(
             h_ga = 0.85 * h_ga + 0.15 * league_mean_gf
             a_ga = 0.85 * a_ga + 0.15 * league_mean_gf
 
-        h_atk_rel = clamp(h_gf / max(0.5, avg_h), 0.65, 1.50)
-        a_def_rel = clamp(a_ga / max(0.5, avg_a), 0.65, 1.50)
-        a_atk_rel = clamp(a_gf / max(0.5, avg_a), 0.65, 1.50)
-        h_def_rel = clamp(h_ga / max(0.5, avg_h), 0.65, 1.50)
+        form_h_atk = clamp(h_gf / max(0.5, avg_h), 0.65, 1.50)
+        form_a_def = clamp(a_ga / max(0.5, avg_a), 0.65, 1.50)
+        form_a_atk = clamp(a_gf / max(0.5, avg_a), 0.65, 1.50)
+        form_h_def = clamp(h_ga / max(0.5, avg_h), 0.65, 1.50)
 
-        form_lam_h = avg_h * math.sqrt(h_atk_rel * a_def_rel)
-        form_lam_a = avg_a * math.sqrt(a_atk_rel * h_def_rel)
-
+        form_lam_h = avg_h * math.sqrt(form_h_atk * form_a_def)
+        form_lam_a = avg_a * math.sqrt(form_a_atk * form_h_def)
         w_form = 0.45 if is_cup else 0.55
         lam_h = (1.0 - w_form) * avg_h + w_form * form_lam_h
         lam_a = (1.0 - w_form) * avg_a + w_form * form_lam_a
 
-    if ratings_map and home_team in ratings_map and away_team in ratings_map:
-        hr = ratings_map[home_team]
-        ar = ratings_map[away_team]
-        h_n = int(hr.get("matches_learned") or 0)
-        a_n = int(ar.get("matches_learned") or 0)
-        if h_n > 0 and a_n > 0:
-            h_atk = clamp(float(hr.get("attack_strength") or 1.0), 0.60, 1.75)
-            h_def = clamp(float(hr.get("defense_weakness") or 1.0), 0.60, 1.75)
-            a_atk = clamp(float(ar.get("attack_strength") or 1.0), 0.60, 1.75)
-            a_def = clamp(float(ar.get("defense_weakness") or 1.0), 0.60, 1.75)
+    hr = (ratings_map or {}).get(home_team) or {}
+    ar = (ratings_map or {}).get(away_team) or {}
+    h_n = max(0, int(hr.get("matches_learned") or 0))
+    a_n = max(0, int(ar.get("matches_learned") or 0))
 
-            learned_h = avg_h * h_atk * a_def
-            learned_a = avg_a * a_atk * h_def
-            max_w = 0.55 if is_cup else 0.65
-            w_learn = min(max_w, (min(h_n, a_n) / 10.0) * max_w)
-            lam_h = (1.0 - w_learn) * lam_h + w_learn * learned_h
-            lam_a = (1.0 - w_learn) * lam_a + w_learn * learned_a
+    # Each team's rating is shrunk independently toward league average.
+    # A known attack can still count against an opponent with little/no history.
+    h_rel = h_n / (h_n + 5.0) if h_n else 0.0
+    a_rel = a_n / (a_n + 5.0) if a_n else 0.0
+    h_atk_raw = clamp(float(hr.get("attack_strength") or 1.0), 0.60, 1.75)
+    h_def_raw = clamp(float(hr.get("defense_weakness") or 1.0), 0.60, 1.75)
+    a_atk_raw = clamp(float(ar.get("attack_strength") or 1.0), 0.60, 1.75)
+    a_def_raw = clamp(float(ar.get("defense_weakness") or 1.0), 0.60, 1.75)
 
-    # Historical goal averages are retained in feature_profiles for diagnostics
-    # and future residual-model training, but are not multiplied into lambda here:
-    # those same goals already feed team_ratings and recent form, so reusing them
-    # as a third independent strength signal would double-count the outcomes.
+    h_atk_eff = 1.0 + h_rel * (h_atk_raw - 1.0)
+    h_def_eff = 1.0 + h_rel * (h_def_raw - 1.0)
+    a_atk_eff = 1.0 + a_rel * (a_atk_raw - 1.0)
+    a_def_eff = 1.0 + a_rel * (a_def_raw - 1.0)
 
-    # Shot accuracy (SOT/shots) is not finishing conversion or xG. It remains
-    # archived for diagnostics but is intentionally not used as a direct lambda
-    # multiplier until it has opponent- and shot-quality-adjusted validation.
+    # Match-specific expected goals = own attack × opponent defensive weakness.
+    matchup_lam_h = avg_h * h_atk_eff * a_def_eff
+    matchup_lam_a = avg_a * a_atk_eff * h_def_eff
+    max_w = 0.55 if is_cup else 0.65
+    w_learn = max_w * max(h_rel, a_rel)
+    lam_h = (1.0 - w_learn) * lam_h + w_learn * matchup_lam_h
+    lam_a = (1.0 - w_learn) * lam_a + w_learn * matchup_lam_a
 
-    # ML is a separate residual layer: it may only make a bounded lambda
-    # correction and never writes to team_ratings. It is disabled until it
-    # demonstrates chronological out-of-sample improvement.
+    # Store the exact pre-match matchup context for the immutable match archive.
+    matchup_context = {
+        "model_version": "DFIS-opponent-matchup-v2",
+        "league_avg_home_goals": round(avg_h, 4),
+        "league_avg_away_goals": round(avg_a, 4),
+        "home_attack_strength_raw": round(h_atk_raw, 4),
+        "home_defense_weakness_raw": round(h_def_raw, 4),
+        "away_attack_strength_raw": round(a_atk_raw, 4),
+        "away_defense_weakness_raw": round(a_def_raw, 4),
+        "home_attack_reliability": round(h_rel, 4),
+        "home_defense_reliability": round(h_rel, 4),
+        "away_attack_reliability": round(a_rel, 4),
+        "away_defense_reliability": round(a_rel, 4),
+        "home_attack_effective": round(h_atk_eff, 4),
+        "home_defense_weakness_effective": round(h_def_eff, 4),
+        "away_attack_effective": round(a_atk_eff, 4),
+        "away_defense_weakness_effective": round(a_def_eff, 4),
+        "home_recent_attack_factor": round(form_h_atk, 4),
+        "away_recent_defence_factor": round(form_a_def, 4),
+        "away_recent_attack_factor": round(form_a_atk, 4),
+        "home_recent_defence_factor": round(form_h_def, 4),
+        "home_matches_learned": h_n,
+        "away_matches_learned": a_n,
+        "matchup_lambda_home_before_ml": round(lam_h, 4),
+        "matchup_lambda_away_before_ml": round(lam_a, 4),
+        "matchup_rating_weight": round(w_learn, 4),
+    }
+
+    # ML is a separate residual layer and remains bounded.
     ml_base_h, ml_base_a = lam_h, lam_a
     ml_model = (ratings_map or {}).get("_ml_model") or {}
     if ratings_map is not None and match_id:
         ratings_map.setdefault("_ml_base_lambda_by_match", {})[str(match_id)] = [ml_base_h, ml_base_a]
-    lam_h, lam_a, _ml_diagnostics = apply_residual_model(
+    lam_h, lam_a, ml_diagnostics = apply_residual_model(
         ml_model, lam_h, lam_a, league=league_cn or league_slug
     )
+    matchup_context["prematch_lambda_home_final"] = round(lam_h, 4)
+    matchup_context["prematch_lambda_away_final"] = round(lam_a, 4)
+    matchup_context["ml_lambda_delta_home"] = round(lam_h - ml_base_h, 4)
+    matchup_context["ml_lambda_delta_away"] = round(lam_a - ml_base_a, 4)
+    matchup_context["ml_model_enabled"] = bool(ml_diagnostics.get("enabled")) if isinstance(ml_diagnostics, dict) else False
+    if ratings_map is not None and match_id:
+        ratings_map.setdefault("_matchup_context_by_match", {})[str(match_id)] = matchup_context
 
-    # Wider but still bounded scoring range: avoid suppressing genuinely elite
-    # attacks or persistently weak defences while protecting against noisy samples.
     return round(clamp(lam_h, 0.25, 5.20), 3), round(clamp(lam_a, 0.20, 4.80), 3)
 
 
@@ -4731,6 +4783,9 @@ async def execute_single_match_update(
         "lam_a": lam_a,
         "lam_total": round(lam_h + lam_a, 3),
         "realistic_score": realistic_score_pick,
+        "opponent_matchup": ((ratings_map or {}).get("_matchup_context_by_match") or {}).get(str(match_id), {}),
+        "prob_home_zero_goals": live_extra.get("prob_home_zero_goals"),
+        "prob_away_zero_goals": live_extra.get("prob_away_zero_goals"),
         "derived_process_features": derive_match_process_features(box_stats),
         "home_score": home_score,
         "away_score": away_score,
