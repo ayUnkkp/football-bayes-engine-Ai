@@ -26,6 +26,26 @@ class MatchContextTests(unittest.TestCase):
         self.assertLessEqual(out["home_context_factor"], 1.035)
         self.assertAlmostEqual(out["lambda_away"], 1.0)
 
+    def test_confirmed_lineup_changes_lambda_and_preserves_lineup_context(self):
+        strong = {"starter_count": 11, "bench_count": 8, "confidence": "estimated",
+                  "attack_index": 1.10, "creation_index": 1.08, "finishing_index": 1.06,
+                  "progression_index": 1.04, "defense_index": 1.05,
+                  "bench_attack_index": 1.04, "bench_defense_index": 1.03, "rotation_count": 1}
+        weak = {"starter_count": 11, "bench_count": 8, "confidence": "estimated",
+                "attack_index": 0.90, "creation_index": 0.92, "finishing_index": 0.94,
+                "progression_index": 0.96, "defense_index": 0.90,
+                "bench_attack_index": 0.95, "bench_defense_index": 0.94, "rotation_count": 6}
+        out = apply_pre_match_context(1.5, 1.2, home_lineup=strong, away_lineup=weak)
+        self.assertGreater(out["lambda_home"], 1.5)
+        self.assertGreater(out["home_lineup_factor"], 1.0)
+        self.assertEqual(out["home_lineup_context"]["own_lineup"]["rotation_count"], 1)
+
+    def test_unconfirmed_lineup_is_neutral(self):
+        partial = {"starter_count": 7, "confidence": "low_confidence", "attack_index": 1.15}
+        out = apply_pre_match_context(1.5, 1.2, home_lineup=partial, away_lineup=None)
+        self.assertAlmostEqual(out["lambda_home"], 1.5)
+        self.assertAlmostEqual(out["lambda_away"], 1.2)
+
     def test_rest_days_from_finished_matches(self):
         matches = {"old": {"status": "FINISHED", "home_team": "A", "away_team": "B",
                     "home_score": 1, "away_score": 0, "match_date": "2026-12-09T15:00:00Z"},
