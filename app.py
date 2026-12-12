@@ -4109,9 +4109,51 @@ def compute_updated_ratings_pair(
     # as a goal or as permanent team strength by itself.
     lfms_h = clamp(float(pf.get("lead_fragility_signal_h") or 0.0), 0.0, 1.0)
     lfms_a = clamp(float(pf.get("lead_fragility_signal_a") or 0.0), 0.0, 1.0)
-    # Shot accuracy and live control-shift evidence remain weak process proxies.
-    z_h_attack = clamp(0.88 * z_h + 0.06 * proc_h + 0.04 * momentum_h + 0.02 * lfms_h, -2.5, 2.5)
-    z_a_attack = clamp(0.88 * z_a + 0.06 * proc_a + 0.04 * momentum_a + 0.02 * lfms_a, -2.5, 2.5)
+    # Multi-dimensional full-time evidence. Each component is reliability-shrunk;
+    # proxy-xG is kept separate from shots because it is derived from live shot events.
+    def bounded_signal(value: Any, centre: float, scale: float, reliability: float = 0.35) -> float:
+        try:
+            v = float(value)
+        except (TypeError, ValueError):
+            return 0.0
+        if not math.isfinite(v):
+            return 0.0
+        return clamp((v - centre) / max(0.01, scale), -1.5, 1.5) * clamp(reliability, 0.0, 0.45)
+
+    def side_process(side: str) -> Dict[str, float]:
+        shots = pf.get(f"shots_{side}")
+        sot = pf.get(f"sot_{side}")
+        try:
+            sh, so = float(shots), float(sot)
+        except (TypeError, ValueError):
+            sh, so = 0.0, 0.0
+        shot_rel = clamp(sh / (sh + 20.0), 0.0, 0.45) if sh >= 5 else 0.0
+        possession = pf.get(f"possession_{side}")
+        corners = pf.get(f"corners_{side}")
+        proxy_xg = pf.get(f"proxy_xg_{side}")
+        return {
+            "shot_volume": bounded_signal(sh, 12.0, 7.0, shot_rel),
+            "shots_on_target": bounded_signal(so, 4.0, 3.0, shot_rel),
+            "shot_accuracy": bounded_signal(so / sh if sh > 0 else None, 0.30, 0.20, shot_rel),
+            "possession": bounded_signal(possession, 50.0, 20.0, 0.20),
+            "corners": bounded_signal(corners, 5.0, 4.0, 0.18),
+            "proxy_xg": bounded_signal(proxy_xg, 1.25, 0.85, 0.30),
+        }
+
+    hp, ap = side_process("h"), side_process("a")
+    def weighted_process(parts: Dict[str, float]) -> float:
+        weights = {"shot_volume": 0.12, "shots_on_target": 0.18,
+                   "shot_accuracy": 0.12, "possession": 0.08,
+                   "corners": 0.08, "proxy_xg": 0.42}
+        return sum(parts[k] * w for k, w in weights.items())
+
+    process_h, process_a = weighted_process(hp), weighted_process(ap)
+    # Goals remain the dominant evidence. Process stats refine attack and the
+    # opponent's defensive assessment; red-card matches are already downweighted.
+    z_h_attack = clamp(0.78 * z_h + 0.14 * process_h + 0.04 * proc_h + 0.03 * momentum_h + 0.01 * lfms_h, -2.5, 2.5)
+    z_a_attack = clamp(0.78 * z_a + 0.14 * process_a + 0.04 * proc_a + 0.03 * momentum_a + 0.01 * lfms_a, -2.5, 2.5)
+    z_h_defence = clamp(0.86 * z_h + 0.14 * process_h, -2.5, 2.5)
+    z_a_defence = clamp(0.86 * z_a + 0.14 * process_a, -2.5, 2.5)
 
     # Mild mean reversion prevents multiplicative ratings from drifting away
     # from neutral indefinitely after many noisy single-match updates.
@@ -4120,7 +4162,7 @@ def compute_updated_ratings_pair(
         0.55, 1.85,
     )
     new_a_def = clamp(
-        float(a_rec["defense_weakness"]) * (1.0 + 0.45 * lr_a * z_h) * math.exp(-0.002),
+        float(a_rec["defense_weakness"]) * (1.0 + 0.45 * lr_a * z_h_defence) * math.exp(-0.002),
         0.55, 1.85,
     )
     new_a_atk = clamp(
@@ -4128,16 +4170,32 @@ def compute_updated_ratings_pair(
         0.55, 1.85,
     )
     new_h_def = clamp(
-        float(h_rec["defense_weakness"]) * (1.0 + 0.45 * lr_h * z_a) * math.exp(-0.002),
+        float(h_rec["defense_weakness"]) * (1.0 + 0.45 * lr_h * z_a_defence) * math.exp(-0.002),
         0.55, 1.85,
     )
 
     now_iso = datetime.now(timezone.utc).isoformat()
+    def update_process_profile(record: Dict[str, Any], side_values: Dict[str, float]) -> Dict[str, Any]:
+        previous = record.get("process_profile") if isinstance(record.get("process_profile"), dict) else {}
+        count = max(0, int(previous.get("matches") or 0))
+        alpha = 1.0 / min(count + 1, 12)
+        updated = {}
+        for key, value in side_values.items():
+            old_value = previous.get(key)
+            updated[key] = round(float(value) if old_value is None else float(old_value) + alpha * (float(value) - float(old_value)), 4)
+        updated["matches"] = count + 1
+        updated["last_updated"] = now_iso
+        return updated
+
+    h_process_profile = update_process_profile(h_rec, hp)
+    a_process_profile = update_process_profile(a_rec, ap)
+
     h_rec.update({
         "league": league_cn if prof["kind"] == "LEAGUE" else (h_rec.get("league") or league_cn),
         "attack_strength": round(new_h_atk, 4),
         "defense_weakness": round(new_h_def, 4),
         "matches_learned": h_n + 1,
+        "process_profile": h_process_profile,
         "updated_at": now_iso,
     })
     a_rec.update({
@@ -4145,6 +4203,7 @@ def compute_updated_ratings_pair(
         "attack_strength": round(new_a_atk, 4),
         "defense_weakness": round(new_a_def, 4),
         "matches_learned": a_n + 1,
+        "process_profile": a_process_profile,
         "updated_at": now_iso,
     })
 
@@ -4256,7 +4315,7 @@ async def persist_match_feature_archive(
         ],
         "red_h": number("red_h"), "red_a": number("red_a"),
         "feature_source": "final_provider_snapshot",
-        "learning_pipeline_version": "DFIS-postmatch-v2-atomic",
+        "learning_pipeline_version": "DFIS-postmatch-v3-multidimensional",
         "learning_eligible": bool(prematch_expected is not None),
         "learning_block_reason": (
             None if prematch_expected is not None
@@ -4343,6 +4402,12 @@ async def persist_learned_match(
                 "shots_a": get_snap_meta(snaps[-1]).get("shots_a"),
                 "sot_h": get_snap_meta(snaps[-1]).get("sot_h"),
                 "sot_a": get_snap_meta(snaps[-1]).get("sot_a"),
+                "possession_h": get_snap_meta(snaps[-1]).get("poss_h"),
+                "possession_a": get_snap_meta(snaps[-1]).get("poss_a"),
+                "corners_h": get_snap_meta(snaps[-1]).get("corners_h"),
+                "corners_a": get_snap_meta(snaps[-1]).get("corners_a"),
+                "proxy_xg_h": get_snap_meta(snaps[-1]).get("proxy_xg_h"),
+                "proxy_xg_a": get_snap_meta(snaps[-1]).get("proxy_xg_a"),
                 "momentum_signal_h": max((float((get_snap_meta(s).get("comeback_momentum") or {}).get("momentum_multiplier_h") or 1.0) - 1.0 for s in snaps), default=0.0),
                 "momentum_signal_a": max((float((get_snap_meta(s).get("comeback_momentum") or {}).get("momentum_multiplier_a") or 1.0) - 1.0 for s in snaps), default=0.0),
                 "lead_fragility_signal_h": max((float((((get_snap_meta(s).get("lead_fragility_momentum_shift") or {}).get("home") or {}).get("fragility") or 0.0)) if (((get_snap_meta(s).get("lead_fragility_momentum_shift") or {}).get("home") or {}).get("status") == "opponent_lead_fragile") else 0.0 for s in snaps), default=0.0),
