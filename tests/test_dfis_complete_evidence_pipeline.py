@@ -1,6 +1,7 @@
 from copy import deepcopy
 import unittest
 
+from app import _apply_probability_calibration_to_joint
 from ml_engine import (
     _feature_schema,
     apply_probability_calibrator,
