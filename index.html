@@ -454,9 +454,17 @@
       });
     });
 
-    function statusBadge(status) {
-      if (status === "IN_PLAY") return `<span class="px-2 py-0.5 text-[11px] rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 animate-pulse">● 滚球中</span>`;
-      if (status === "PAUSED") return `<span class="px-2 py-0.5 text-[11px] rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40">中场休息</span>`;
+    function statusBadge(status, latestSnap = {}) {
+      const meta = getMeta(latestSnap);
+      if (status === "IN_PLAY") {
+        const clockLabel = String(meta.clock_label || "").trim();
+        const minute = Number(latestSnap?.minute || 0);
+        const matchTime = clockLabel && clockLabel !== "赛前"
+          ? clockLabel
+          : (Number.isFinite(minute) && minute > 0 ? `${minute}'` : "比赛进行中");
+        return `<span class="px-2 py-0.5 text-[11px] rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40">● ${matchTime}</span>`;
+      }
+      if (status === "PAUSED") return `<span class="px-2 py-0.5 text-[11px] rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">中场休息</span>`;
       if (status === "FINISHED") return `<span class="px-2 py-0.5 text-[11px] rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">已完赛 · 复盘</span>`;
       return `<span class="px-2 py-0.5 text-[11px] rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30">未开赛</span>`;
     }
@@ -1075,7 +1083,7 @@
               <span class="font-mono text-slate-400 shrink-0">${kickoffLabel}</span>
             </div>
             <div class="flex items-center gap-1.5 shrink-0">
-              ${statusBadge(m.status)}
+              ${statusBadge(m.status, latest)}
               <span class="lg:hidden text-[11px] text-sky-400 font-medium">查看 ›</span>
             </div>
           </div>
