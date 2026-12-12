@@ -1,0 +1,103 @@
+-- DFIS atomic, idempotent post-match rating commit.
+-- Run once in Supabase SQL Editor before deploying the matching app.py.
+-- Ratings and matches_history.is_learned are committed or rolled back together.
+
+CREATE OR REPLACE FUNCTION public.dfis_commit_match_learning(
+  p_match_id text,
+  p_home_rating jsonb,
+  p_away_rating jsonb,
+  p_expected_home_matches integer,
+  p_expected_away_matches integer
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+  v_is_learned boolean;
+  v_home_team text;
+  v_away_team text;
+  v_home_count integer;
+  v_away_count integer;
+BEGIN
+  SELECT COALESCE(is_learned, false)
+    INTO v_is_learned
+    FROM public.matches_history
+   WHERE match_id = p_match_id
+   FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('status', 'match_not_found');
+  END IF;
+
+  IF v_is_learned THEN
+    RETURN jsonb_build_object('status', 'already_learned');
+  END IF;
+
+  v_home_team := NULLIF(p_home_rating->>'team_name', '');
+  v_away_team := NULLIF(p_away_rating->>'team_name', '');
+
+  IF v_home_team IS NULL OR v_away_team IS NULL OR v_home_team = v_away_team THEN
+    RAISE EXCEPTION 'Invalid home/away team names for match %', p_match_id;
+  END IF;
+
+  SELECT COALESCE(matches_learned, 0)
+    INTO v_home_count
+    FROM public.team_ratings
+   WHERE team_name = v_home_team
+   FOR UPDATE;
+  IF NOT FOUND THEN
+    v_home_count := 0;
+  END IF;
+
+  SELECT COALESCE(matches_learned, 0)
+    INTO v_away_count
+    FROM public.team_ratings
+   WHERE team_name = v_away_team
+   FOR UPDATE;
+  IF NOT FOUND THEN
+    v_away_count := 0;
+  END IF;
+
+  IF v_home_count <> COALESCE(p_expected_home_matches, 0)
+     OR v_away_count <> COALESCE(p_expected_away_matches, 0) THEN
+    RETURN jsonb_build_object(
+      'status', 'stale_rating_state',
+      'home_matches_now', v_home_count,
+      'away_matches_now', v_away_count
+    );
+  END IF;
+
+  INSERT INTO public.team_ratings
+    (team_name, league, attack_strength, defense_weakness, matches_learned, updated_at)
+  VALUES
+    (v_home_team,
+     COALESCE(p_home_rating->>'league', ''),
+     (p_home_rating->>'attack_strength')::double precision,
+     (p_home_rating->>'defense_weakness')::double precision,
+     (p_home_rating->>'matches_learned')::integer,
+     COALESCE((p_home_rating->>'updated_at')::timestamptz, now())),
+    (v_away_team,
+     COALESCE(p_away_rating->>'league', ''),
+     (p_away_rating->>'attack_strength')::double precision,
+     (p_away_rating->>'defense_weakness')::double precision,
+     (p_away_rating->>'matches_learned')::integer,
+     COALESCE((p_away_rating->>'updated_at')::timestamptz, now()))
+  ON CONFLICT (team_name) DO UPDATE SET
+    league = EXCLUDED.league,
+    attack_strength = EXCLUDED.attack_strength,
+    defense_weakness = EXCLUDED.defense_weakness,
+    matches_learned = EXCLUDED.matches_learned,
+    updated_at = EXCLUDED.updated_at;
+
+  UPDATE public.matches_history
+     SET is_learned = true
+   WHERE match_id = p_match_id;
+
+  RETURN jsonb_build_object('status', 'learned');
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.dfis_commit_match_learning(text, jsonb, jsonb, integer, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.dfis_commit_match_learning(text, jsonb, jsonb, integer, integer) TO service_role;
