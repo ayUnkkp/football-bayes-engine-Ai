@@ -4540,7 +4540,7 @@ async def execute_single_match_update(
             prob_away=p_a,
             home_team=home_team,
             away_team=away_team,
-            tail_summary=tail,
+            tail_summary=live_extra,
         )
 
     # 仅在本次确实由固定15分钟节点触发时，才将该节点标记为完成。
