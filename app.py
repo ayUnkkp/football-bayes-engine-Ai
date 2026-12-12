@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 from ml_engine import apply_residual_model, train_residual_model
 from matchup_backtest import evaluate_opponent_matchup_rows
+from probability_backtest import evaluate_probability_archive
 from form_adjustment import calculate_recent_form_lambdas
 from match_context import apply_pre_match_context, team_schedule_context
 from fastapi import FastAPI, Query
@@ -31,6 +32,7 @@ app.add_middleware(
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_KEY") or os.getenv("SUPABASE_KEY", "")
+PREMATCH_ENV_MIXTURE_ENABLED = os.getenv("DFIS_PREMATCH_ENV_MIXTURE", "true").strip().lower() not in {"0", "false", "no", "off"}
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 
 LEAGUES = [
@@ -477,9 +479,11 @@ def _build_normalized_joint_mass(
         openness_score=openness_score,
         is_live=is_live,
     )
-    # Pre-match scoreline baseline: isolate the independent-rate model while
-    # its historical calibration is being built. Keep the existing five-state
-    # adjustment for live forecasts, where the in-play state features are active.
+    # Use the same score-environment mixture for pre-match and live forecasts.
+    # State multipliers are normalized per side, so the unconditional expected
+    # goals remain exactly equal to the supplied lambdas. The feature can be
+    # disabled immediately with DFIS_PREMATCH_ENV_MIXTURE=false.
+    use_environment_mixture = bool(is_live or PREMATCH_ENV_MIXTURE_ENABLED)
     env_states = (
         _build_match_env_states(
             lam_h=lam_h_rem,
@@ -487,7 +491,7 @@ def _build_normalized_joint_mass(
             gamma=gamma,
             openness_score=openness_score,
         )
-        if is_live else [(1.0, 1.0, 1.0, "PREMATCH_BASELINE")]
+        if use_environment_mixture else [(1.0, 1.0, 1.0, "PREMATCH_BASELINE")]
     )
 
     entries: List[Tuple[int, int, int, int, float]] = []
@@ -612,6 +616,8 @@ def compute_outcome_and_matrix(
         "negbin_r_a": r_a,
         "openness_score": openness_score,
         "uncertainty_score": uncertainty_score,
+        "probability_model_version": "DFIS-NB-env-mixture-v1" if use_environment_mixture else "DFIS-NB-independent-v1",
+        "prematch_env_mixture_enabled": bool((not is_live) and PREMATCH_ENV_MIXTURE_ENABLED),
     }
 
     return round(p_home, 4), round(p_draw, 4), round(p_away, 4), full_8x8, tail_summary
@@ -4019,6 +4025,21 @@ async def persist_match_feature_archive(
         "prematch_prob_home": prematch_snap.get("prob_home") if prematch_snap else None,
         "prematch_prob_draw": prematch_snap.get("prob_draw") if prematch_snap else None,
         "prematch_prob_away": prematch_snap.get("prob_away") if prematch_snap else None,
+        "prematch_score_matrix": {
+            str(k): float(v) for k, v in (prematch_snap.get("top_scores") or {}).items()
+            if re.fullmatch(r"\\d+-\\d+", str(k)) and isinstance(v, (int, float))
+        } if prematch_snap else {},
+        "prematch_probability_model_version": prematch_meta.get("probability_model_version"),
+        "prematch_env_mixture_enabled": bool(prematch_meta.get("prematch_env_mixture_enabled")),
+        "prematch_negbin_r_h": prematch_meta.get("negbin_r_h"),
+        "prematch_negbin_r_a": prematch_meta.get("negbin_r_a"),
+        "prematch_env_coupling_gamma": prematch_meta.get("env_coupling_gamma"),
+        "prematch_openness_score": prematch_meta.get("openness_score"),
+        "prematch_uncertainty_score": prematch_meta.get("uncertainty_score"),
+        "actual_outcome": (
+            "H" if int(match_row.get("home_score") or 0) > int(match_row.get("away_score") or 0)
+            else ("A" if int(match_row.get("home_score") or 0) < int(match_row.get("away_score") or 0) else "D")
+        ),
         "shots_h": shots_h, "shots_a": shots_a,
         "sot_h": sot_h, "sot_a": sot_a,
         "shot_accuracy_h": round(sot_h / shots_h, 4) if sot_h is not None and shots_h and shots_h > 0 else None,
@@ -4034,7 +4055,7 @@ async def persist_match_feature_archive(
         "proxy_xg_h": number("proxy_xg_h"), "proxy_xg_a": number("proxy_xg_a"),
         "red_h": number("red_h"), "red_a": number("red_a"),
         "feature_source": "final_provider_snapshot",
-        "model_version": "DFIS-feature-archive-v3-conservative-matchup",
+        "model_version": "DFIS-feature-archive-v4-unified-probability-learning",
     }
     row = {
         "match_id": str(match_row.get("match_id") or ""),
@@ -5653,6 +5674,32 @@ async def evaluate_opponent_matchup():
     result["archive_rows_scanned"] = len(archive_rows)
     result["scan_limit"] = page_size * max_pages
     result["scan_limit_reached"] = len(archive_rows) >= page_size * max_pages
+    return result
+
+
+@app.get("/probability-backtest")
+async def probability_backtest():
+    """Evaluate only immutable, versioned pre-match forecasts against final results."""
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        return {"status": "error", "error": "Missing SUPABASE_URL or SUPABASE_SERVICE_KEY"}
+    async with httpx.AsyncClient(timeout=90.0) as client:
+        response = await client.get(
+            f"{SUPABASE_URL}/rest/v1/match_feature_archive"
+            "?select=match_id,match_date,league,feature_data"
+            "&order=match_date.asc&limit=10000",
+            headers=supa_headers(),
+        )
+        if response.status_code != 200:
+            return {
+                "status": "error",
+                "error": "Could not read match_feature_archive",
+                "http_status": response.status_code,
+                "detail": response.text[:500],
+            }
+        result = evaluate_probability_archive(response.json())
+    result["status"] = "ok"
+    result["probability_model_version"] = "DFIS-NB-env-mixture-v1"
+    result["note"] = "Only completed matches with a saved pre-match forecast from this probability model are evaluated."
     return result
 
 
