@@ -3667,6 +3667,13 @@ async def persist_match_feature_archive(
     )
     feature_data = {
         "opponent_matchup": matchup_context,
+        "home_starters": prematch_meta.get("home_starters") or final_meta.get("home_starters") or [],
+        "away_starters": prematch_meta.get("away_starters") or final_meta.get("away_starters") or [],
+        "home_bench": prematch_meta.get("home_bench") or final_meta.get("home_bench") or [],
+        "away_bench": prematch_meta.get("away_bench") or final_meta.get("away_bench") or [],
+        "home_rotation_count": prematch_meta.get("home_rotation_count", final_meta.get("home_rotation_count")),
+        "away_rotation_count": prematch_meta.get("away_rotation_count", final_meta.get("away_rotation_count")),
+        "home_lineup_confirmed": bool(prematch_meta.get("lineup_confirmed") or final_meta.get("lineup_confirmed")),
         "baseline_lambda_h": matchup_context.get("baseline_lambda_home"),
         "baseline_lambda_a": matchup_context.get("baseline_lambda_away"),
         "matchup_lambda_h": matchup_context.get("matchup_lambda_home_before_ml"),
