@@ -3639,9 +3639,13 @@ async def persist_match_feature_archive(
     prematch_expected = _get_prematch_expected_goals(match_row, snaps)
     ml_base_cache = (ratings_map or {}).get("_ml_base_lambda_by_match") or {}
     ml_base = ml_base_cache.get(str(match_row.get("match_id") or ""))
-    matchup_cache = (ratings_map or {}).get("_matchup_context_by_match") or {}
-    matchup_context = matchup_cache.get(str(match_row.get("match_id") or "")) or {}
     prematch_meta = get_snap_meta(prematch_snap) if prematch_snap else {}
+    matchup_cache = (ratings_map or {}).get("_matchup_context_by_match") or {}
+    matchup_context = (
+        matchup_cache.get(str(match_row.get("match_id") or ""))
+        or prematch_meta.get("opponent_matchup")
+        or {}
+    )
     feature_data = {
         "opponent_matchup": matchup_context,
         "home_opponent": match_row.get("away_team"),
@@ -3670,7 +3674,7 @@ async def persist_match_feature_archive(
         "proxy_xg_h": number("proxy_xg_h"), "proxy_xg_a": number("proxy_xg_a"),
         "red_h": number("red_h"), "red_a": number("red_a"),
         "feature_source": "final_provider_snapshot",
-        "model_version": "DFIS-feature-archive-v2-opponent-matchup",
+        "model_version": "DFIS-feature-archive-v3-conservative-matchup",
     }
     row = {
         "match_id": str(match_row.get("match_id") or ""),
@@ -3878,17 +3882,35 @@ def estimate_base_lambdas(
     a_atk_eff = 1.0 + a_rel * (a_atk_raw - 1.0)
     a_def_eff = 1.0 + a_rel * (a_def_raw - 1.0)
 
-    # Match-specific expected goals = own attack × opponent defensive weakness.
-    matchup_lam_h = avg_h * h_atk_eff * a_def_eff
-    matchup_lam_a = avg_a * a_atk_eff * h_def_eff
-    max_w = 0.55 if is_cup else 0.65
-    w_learn = max_w * max(h_rel, a_rel)
-    lam_h = (1.0 - w_learn) * lam_h + w_learn * matchup_lam_h
-    lam_a = (1.0 - w_learn) * lam_a + w_learn * matchup_lam_a
+    # Preserve the existing expected-goals engine as the baseline. Apply a
+    # conservative, neutral-centred opponent adjustment instead of replacing
+    # the baseline with a second independently estimated lambda. This limits
+    # double-counting between recent form and long-run team ratings.
+    baseline_lambda_h = lam_h
+    baseline_lambda_a = lam_a
+    matchup_factor_h = h_atk_eff * a_def_eff
+    matchup_factor_a = a_atk_eff * h_def_eff
+    max_matchup_weight = 0.30 if is_cup else 0.35
+    w_learn = max_matchup_weight * max(h_rel, a_rel)
+    raw_adj_h = 1.0 + w_learn * (matchup_factor_h - 1.0)
+    raw_adj_a = 1.0 + w_learn * (matchup_factor_a - 1.0)
+    # Guard against unstable ratings while the sample is still developing.
+    adjustment_h = clamp(raw_adj_h, 0.78, 1.22)
+    adjustment_a = clamp(raw_adj_a, 0.78, 1.22)
+    lam_h = baseline_lambda_h * adjustment_h
+    lam_a = baseline_lambda_a * adjustment_a
 
     # Store the exact pre-match matchup context for the immutable match archive.
     matchup_context = {
-        "model_version": "DFIS-opponent-matchup-v2",
+        "model_version": "DFIS-opponent-matchup-v3-conservative-overlay",
+        "baseline_lambda_home": round(baseline_lambda_h, 4),
+        "baseline_lambda_away": round(baseline_lambda_a, 4),
+        "home_matchup_factor": round(matchup_factor_h, 4),
+        "away_matchup_factor": round(matchup_factor_a, 4),
+        "home_lambda_adjustment_factor": round(adjustment_h, 4),
+        "away_lambda_adjustment_factor": round(adjustment_a, 4),
+        "home_lambda_adjustment_delta": round(lam_h - baseline_lambda_h, 4),
+        "away_lambda_adjustment_delta": round(lam_a - baseline_lambda_a, 4),
         "league_avg_home_goals": round(avg_h, 4),
         "league_avg_away_goals": round(avg_a, 4),
         "home_attack_strength_raw": round(h_atk_raw, 4),
