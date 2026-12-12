@@ -1329,10 +1329,10 @@ def compute_incremental_proxy_xg(
         except (TypeError, ValueError):
             consistency = 0.0
 
-        # Cumulative counters are reliable over the normal 15-minute window.
-        # Longer gaps are discounted because resets or missing feed windows are harder to reconcile.
+        # Shorter intervals preserve temporal resolution; longer intervals make
+        # it harder to attribute the accumulated counters to the intervening match state.
         gap = max(0.0, float(observation_interval_minutes or 0.0))
-        cadence = 1.0 if gap <= 15.0 else clamp(15.0 / gap, 0.50, 1.0)
+        cadence = clamp(1.0 - (gap / 30.0), 0.50, 1.0)
         return round(clamp(completeness * consistency * cadence, 0.0, 1.0), 4)
 
     # Reconcile both arrival orders: a late goal retracts provisional SOT
