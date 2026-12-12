@@ -12,7 +12,7 @@ from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
-from ml_engine import apply_residual_model, train_residual_model
+from ml_engine import (apply_residual_model, train_residual_model,\n                       apply_probability_calibrator, train_probability_calibrator)
 from matchup_backtest import evaluate_opponent_matchup_rows
 from probability_backtest import evaluate_probability_archive
 from form_adjustment import calculate_recent_form_lambdas
@@ -594,6 +594,12 @@ def compute_outcome_and_matrix(
     p_home_only_8plus = 0.0
     p_away_only_8plus = 0.0
     p_joint_8plus = 0.0
+    p_tail_home_win = 0.0
+    p_tail_draw = 0.0
+    p_tail_away_win = 0.0
+    p_tail_joint_home_win = 0.0
+    p_tail_joint_draw = 0.0
+    p_tail_joint_away_win = 0.0
     # Expected goals are means, not guaranteed scoring quotas. Keep each side's
     # full-distribution probability of finishing on zero goals, including tails.
     p_home_zero_goals = 0.0
@@ -613,6 +619,19 @@ def compute_outcome_and_matrix(
 
         h_8p = fh >= 8
         a_8p = fa >= 8
+        if h_8p or a_8p:
+            if fh > fa:
+                p_tail_home_win += prob
+                if h_8p and a_8p:
+                    p_tail_joint_home_win += prob
+            elif fh == fa:
+                p_tail_draw += prob
+                if h_8p and a_8p:
+                    p_tail_joint_draw += prob
+            else:
+                p_tail_away_win += prob
+                if h_8p and a_8p:
+                    p_tail_joint_away_win += prob
         if h_8p and a_8p:
             p_joint_8plus += prob
         elif h_8p and not a_8p:
@@ -636,6 +655,12 @@ def compute_outcome_and_matrix(
         "tail_away_8plus": round(p_away_only_8plus, 6),
         "tail_joint_8plus": round(p_joint_8plus, 6),
         "tail_other_overflow": round(p_home_only_8plus + p_away_only_8plus + p_joint_8plus, 6),
+        "tail_home_win": round(p_tail_home_win, 8),
+        "tail_draw": round(p_tail_draw, 8),
+        "tail_away_win": round(p_tail_away_win, 8),
+        "tail_joint_home_win": round(p_tail_joint_home_win, 8),
+        "tail_joint_draw": round(p_tail_joint_draw, 8),
+        "tail_joint_away_win": round(p_tail_joint_away_win, 8),
         "most_likely_score": f"{top_exact[2]}-{top_exact[3]}" if top_exact else None,
         "most_likely_score_probability": round(top_exact[4], 8) if top_exact else None,
         "prob_home_zero_goals": round(p_home_zero_goals, 8),
@@ -935,7 +960,54 @@ def select_realistic_score(
         ),
     }
 
-def compute_goal_market_probs(
+
+
+def _apply_probability_calibration_to_joint(
+    prob_home: float, prob_draw: float, prob_away: float,
+    score_matrix: Dict[str, float], tail: Dict[str, Any],
+    calibrator: Optional[Dict[str, Any]],
+) -> Tuple[float, float, float, Dict[str, float], Dict[str, Any], Dict[str, Any]]:
+    """Apply validated 1X2 calibration coherently to finite scores and overflow tails."""
+    calibrated, diagnostics = apply_probability_calibrator(
+        calibrator, [prob_home, prob_draw, prob_away]
+    )
+    if not diagnostics.get("applied"):
+        return prob_home, prob_draw, prob_away, score_matrix, tail, diagnostics
+    original = [max(1e-10, float(prob_home)), max(1e-10, float(prob_draw)),
+                max(1e-10, float(prob_away))]
+    factors = [calibrated[i] / original[i] for i in range(3)]
+    def outcome_index(home: int, away: int) -> int:
+        return 0 if home > away else (1 if home == away else 2)
+    adjusted_matrix: Dict[str, float] = {}
+    for key, raw in (score_matrix or {}).items():
+        match = re.fullmatch(r"(\\d+)-(\\d+)", str(key))
+        if not match:
+            adjusted_matrix[str(key)] = float(raw)
+            continue
+        idx = outcome_index(int(match.group(1)), int(match.group(2)))
+        adjusted_matrix[str(key)] = round(float(raw) * factors[idx], 8)
+    adjusted_tail = dict(tail or {})
+    for key, idx in (("tail_home_win", 0), ("tail_draw", 1), ("tail_away_win", 2),
+                     ("tail_joint_home_win", 0), ("tail_joint_draw", 1),
+                     ("tail_joint_away_win", 2)):
+        if adjusted_tail.get(key) is not None:
+            adjusted_tail[key] = round(float(adjusted_tail[key]) * factors[idx], 8)
+    adjusted_tail["tail_home_8plus"] = round(
+        float(adjusted_tail.get("tail_home_8plus") or 0.0) * factors[0], 8)
+    adjusted_tail["tail_away_8plus"] = round(
+        float(adjusted_tail.get("tail_away_8plus") or 0.0) * factors[2], 8)
+    adjusted_tail["tail_joint_8plus"] = round(sum(
+        float(adjusted_tail.get(k) or 0.0)
+        for k in ("tail_joint_home_win", "tail_joint_draw", "tail_joint_away_win")
+    ), 8)
+    adjusted_tail["tail_other_overflow"] = round(
+        float(adjusted_tail.get("tail_home_8plus") or 0.0)
+        + float(adjusted_tail.get("tail_away_8plus") or 0.0)
+        + adjusted_tail["tail_joint_8plus"], 8)
+    adjusted_tail["tail_matrix_0_7"] = round(sum(adjusted_matrix.values()), 8)
+    adjusted_tail["probability_calibration"] = diagnostics
+    return calibrated[0], calibrated[1], calibrated[2], adjusted_matrix, adjusted_tail, diagnostics
+\ndef compute_goal_market_probs(
     lam_h_rem: float,
     lam_a_rem: float,
     cur_h: int = 0,
@@ -4899,7 +4971,9 @@ async def fetch_existing_data(
         try:
             ml_res = await client.get(archive_url, headers=supa_headers())
             ml_res.raise_for_status()
-            ratings_map["_ml_model"] = train_residual_model(ml_res.json())
+            archived_training_rows = ml_res.json()
+            ratings_map["_ml_model"] = train_residual_model(archived_training_rows)
+            ratings_map["_probability_calibrator"] = train_probability_calibrator(archived_training_rows)
         except Exception as exc:
             ratings_map["_ml_model"] = {
                 "enabled": False, "reason": f"training_data_unavailable:{type(exc).__name__}"
