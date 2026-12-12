@@ -1802,23 +1802,8 @@
     }
 
     function updateMatchClockDisplay() {
-      const display = document.getElementById("matchClockDisplay");
-      if (display && selectedMatchId) {
-        const selected = (allMatches || []).find(item => item.match_id === selectedMatchId);
-        if (selected) {
-          const status = String(selected.status || "SCHEDULED").toUpperCase();
-          display.textContent = getMatchClockText(selected);
-          display.className = status === "IN_PLAY"
-            ? "mt-1 text-sm sm:text-base font-mono font-bold tracking-wider text-rose-300 tabular-nums"
-            : status === "PAUSED"
-              ? "mt-1 text-sm sm:text-base font-semibold text-amber-300"
-              : status === "FINISHED"
-                ? "mt-1 text-sm sm:text-base font-semibold text-slate-400"
-                : "w-full text-center text-[clamp(0.9rem,3.2vw,1.5rem)] font-mono font-semibold text-emerald-300 tabular-nums leading-tight";
-        }
-      }
-
-      // Match-list badges use the exact same clock model as the match detail page.
+      // Match-list badges are refreshed every second; the detail header uses
+      // matchDetailStatusBadge() and intentionally does not display a running clock.
       document.querySelectorAll("[data-match-clock]").forEach(node => {
         const card = node.closest("[data-match-id]");
         const matchId = card?.getAttribute("data-match-id");
@@ -2116,7 +2101,6 @@
                   <div class="text-[clamp(1.15rem,4vw,2.5rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.home_team}</div>
                   <div class="min-w-0">
                     <div class="text-xs sm:text-sm font-semibold text-emerald-300 mb-1">${getPreMatchDateLabel(m)}</div>
-                    <div id="matchClockDisplay" class="w-full text-center text-[clamp(0.9rem,3.2vw,1.5rem)] font-mono font-semibold text-emerald-300 tabular-nums leading-tight">${getMatchClockText(m)}</div>
                   </div>
                   <div class="text-[clamp(1.15rem,4vw,2.5rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.away_team}</div>
                 </div>
@@ -2126,10 +2110,7 @@
                 <div class="text-[clamp(1.2rem,4vw,3rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.home_team}</div>
                 <div class="text-[clamp(3rem,9vw,6.5rem)] font-extrabold tracking-wider leading-none ${isActiveMatch ? "text-rose-400" : "text-white"}">${scoreDisplay}</div>
                 <div class="text-[clamp(1.2rem,4vw,3rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.away_team}</div>
-                <div class="col-span-3 mt-3 text-center">
-                  <div id="matchClockDisplay" class="w-full text-center text-sm sm:text-base font-mono font-bold text-rose-300 tabular-nums">${getMatchClockText(m)}</div>
-                  ${isFin && ev ? `<div class="text-[11px] text-emerald-300 mt-1">终场赛果：${ev.actualLabel}</div>` : ""}
-                </div>
+                ${isFin && ev ? `<div class="col-span-3 text-center text-[11px] text-emerald-300 mt-3">终场赛果：${ev.actualLabel}</div>` : ""}
               </div>
             `}
 
