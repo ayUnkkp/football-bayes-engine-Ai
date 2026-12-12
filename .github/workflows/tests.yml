@@ -17,6 +17,6 @@ jobs:
         with:
           python-version: "3.12"
       - name: Compile application modules
-        run: python -m py_compile app.py ml_engine.py matchup_backtest.py form_adjustment.py
+        run: python -m py_compile app.py ml_engine.py matchup_backtest.py form_adjustment.py match_context.py
       - name: Run standard-library tests
         run: python -m unittest discover -s tests -v
