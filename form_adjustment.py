@@ -45,9 +45,13 @@ def calculate_recent_form_lambdas(
     hf, af = home_form or {}, away_form or {}
     league_mean = 0.5 * (float(avg_home) + float(avg_away))
     h_atk_raw, h_n, h_rel = _form_component(hf, "avg_gf", avg_home, is_cup)
-    h_def_raw, _, h_def_rel = _form_component(hf, "avg_ga", avg_home, is_cup)
+    # Recent form is target-venue weighted: a home team's goals conceded
+    # are compared with the league away-goal baseline, and vice versa.
+    # Comparing conceded goals with the same-side scoring baseline biases
+    # defensive strength and leaks a systematic error into both lambdas.
+    h_def_raw, _, h_def_rel = _form_component(hf, "avg_ga", avg_away, is_cup)
     a_atk_raw, a_n, a_rel = _form_component(af, "avg_gf", avg_away, is_cup)
-    a_def_raw, _, a_def_rel = _form_component(af, "avg_ga", avg_away, is_cup)
+    a_def_raw, _, a_def_rel = _form_component(af, "avg_ga", avg_home, is_cup)
 
     # Shrink each signal separately. A missing opponent form is exactly neutral,
     # rather than suppressing the available team's information.
