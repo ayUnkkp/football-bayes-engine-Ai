@@ -365,11 +365,16 @@ class ESPNPlayerRosterPerformanceTests(unittest.TestCase):
                 "cf": {"name": "Wide Forward", "position": "CF-R", "metrics": metrics},
                 "cd": {"name": "Centre Defender", "position": "CD-L", "metrics": metrics},
                 "cm": {"name": "Central Midfielder", "position": "CM-L", "metrics": metrics},
+                "am": {"name": "Attacking Midfielder", "position": "AM-R", "metrics": metrics},
+                "dm": {"name": "Defensive Midfielder", "position": "DM-L", "metrics": metrics},
+                "rf": {"name": "Right Forward", "position": "RF", "metrics": metrics},
             }},
         }]
         profiles = build_archived_player_profiles(archives, "2026-12-12T12:00:00Z")
         self.assertNotEqual(profiles["wideforward"]["attack"], profiles["centredefender"]["attack"])
         self.assertNotEqual(profiles["centredefender"]["attack"], profiles["centralmidfielder"]["attack"])
+        self.assertNotEqual(profiles["attackingmidfielder"]["attack"], profiles["defensivemidfielder"]["attack"])
+        self.assertNotEqual(profiles["rightforward"]["attack"], profiles["centralmidfielder"]["attack"])
 
 
 if __name__ == "__main__":
