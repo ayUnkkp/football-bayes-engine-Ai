@@ -3663,8 +3663,14 @@ async def persist_match_feature_archive(
         "prematch_prob_away_zero_goals": prematch_meta.get("prob_away_zero_goals"),
         "prematch_lambda_h": prematch_expected[0] if prematch_expected else None,
         "prematch_lambda_a": prematch_expected[1] if prematch_expected else None,
-        "ml_base_lambda_h": ml_base[0] if isinstance(ml_base, (list, tuple)) and len(ml_base) == 2 else (prematch_expected[0] if prematch_expected else None),
-        "ml_base_lambda_a": ml_base[1] if isinstance(ml_base, (list, tuple)) and len(ml_base) == 2 else (prematch_expected[1] if prematch_expected else None),
+        "ml_base_lambda_h": (
+            ml_base[0] if isinstance(ml_base, (list, tuple)) and len(ml_base) == 2
+            else matchup_context.get("matchup_lambda_home_before_ml", prematch_expected[0] if prematch_expected else None)
+        ),
+        "ml_base_lambda_a": (
+            ml_base[1] if isinstance(ml_base, (list, tuple)) and len(ml_base) == 2
+            else matchup_context.get("matchup_lambda_away_before_ml", prematch_expected[1] if prematch_expected else None)
+        ),
         "prematch_prob_home": prematch_snap.get("prob_home") if prematch_snap else None,
         "prematch_prob_draw": prematch_snap.get("prob_draw") if prematch_snap else None,
         "prematch_prob_away": prematch_snap.get("prob_away") if prematch_snap else None,
@@ -5012,7 +5018,7 @@ def _build_synthetic_event_from_db(db_row: Dict[str, Any], now_utc: datetime) ->
 async def health():
     return {
         "status": "ok",
-        "service": "DFIS Narrative Engine V3.7.2-formula-integrity",
+        "service": "DFIS Narrative Engine V3.8.0-opponent-matchup-diagnostics",
         "ai_enabled": bool(GEMINI_API_KEY),
         "primary_model": GEMINI_PRIMARY_MODEL,
         "time": datetime.now(timezone.utc).isoformat(),
