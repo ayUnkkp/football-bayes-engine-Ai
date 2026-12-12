@@ -20,6 +20,7 @@ from match_context import apply_pre_match_context, team_schedule_context
 from bayesian_evidence import reconcile_cumulative_counter, reconcile_delayed_goal_sot, reconcile_shot_sot_counters
 from learning_queue import finished_matches_pending_learning
 from comeback_momentum import comeback_features
+from lead_fragility import lead_fragility_features
 from snapshot_persistence import ensure_successful_writes
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -2585,9 +2586,11 @@ def compute_late_pressure_warning(
         "pressure_warning_a": 0.0,
         "pressure_warning_status": "inactive",
         "pressure_warning_interval_min": None,
-        "pressure_warning_reason": "not_late_or_not_level",
+        "pressure_warning_reason": "before_pressure_window",
     }
-    if int(minute) < 80 or int(hs) != int(as_):
+    # Fresh pressure matters while a team is defending any lead, not only
+    # after 80 minutes at a level score. LFMS applies contextual weighting.
+    if int(minute) < 55:
         return result
     if prev_minute is None:
         result.update({"pressure_warning_status": "unavailable", "pressure_warning_reason": "no_previous_snapshot"})
@@ -2665,6 +2668,7 @@ def _hazard_rate_at_minute(
     shots_self: Optional[float] = None,
     shots_opp: Optional[float] = None,
     momentum_multiplier_self: float = 1.0,
+    lead_fragility_multiplier_self: float = 1.0,
 ) -> float:
     base_rate = max(0.0005, float(base_lam_self) / 90.0)
     log_base = math.log(base_rate)
@@ -2718,10 +2722,8 @@ def _hazard_rate_at_minute(
     # Applying a second scalar (especially an AI guess) would double-count the
     # same event and could reward every ordinary substitution with a fixed boost.
     sub_log = 0.0
-    # Late-game pressure is a conservative residual, active only while the simulated score remains level.
-    pressure_log = math.log(clamp(1.0 + 0.15 * float(pressure_warning_self), 1.0, 1.15)) if (
-        u_min >= 80.0 and state_self.score_state == "EVEN"
-    ) else 0.0
+    # Interval pressure is consumed once by LFMS; do not double-count it here.
+    pressure_log = 0.0
 
     # Possession is a weak contextual signal, not a direct goal-probability conversion.
     # Damp it when shot volume contradicts possession (sterile circulation).
@@ -2747,6 +2749,7 @@ def _hazard_rate_at_minute(
         log_base + beta_l * l_feat + beta_p * p_feat + beta_s * s_feat
         + beta_t * t_feat + beta_f * fatigue_u + lineup_log + sub_log + pressure_log
         + possession_log + math.log(clamp(float(momentum_multiplier_self), 0.85, 1.20))
+        + math.log(clamp(float(lead_fragility_multiplier_self), 0.88, 1.24))
     )
     return math.exp(clamp(log_h_u, -8.0, -0.5))
 
@@ -2811,6 +2814,17 @@ def compute_dynamic_hazard_lambdas(
             dyn_state_a = _state_for_score_difference(state_a, -score_diff, mid_u)
 
             cmm = comeback_features(mid_u, events or [], stats, dyn_state_h, dyn_state_a)
+            lfms_h = lead_fragility_features(
+                mid_u, dyn_state_h, dyn_state_a, cmm, pressure_warning_h, pressure_warning_a
+            )
+            cmm_a = {
+                **cmm,
+                "defensive_vulnerability_h": cmm.get("defensive_vulnerability_a", 0.0),
+                "defensive_vulnerability_a": cmm.get("defensive_vulnerability_h", 0.0),
+            }
+            lfms_a = lead_fragility_features(
+                mid_u, dyn_state_a, dyn_state_h, cmm_a, pressure_warning_a, pressure_warning_h
+            )
             rate_h = _hazard_rate_at_minute(
                 base_lam_self=base_lam_h,
                 base_lam_opp=base_lam_a,
@@ -2828,6 +2842,7 @@ def compute_dynamic_hazard_lambdas(
                 possession_self=stats.get("poss_h"), possession_opp=stats.get("poss_a"),
                 shots_self=stats.get("shots_h"), shots_opp=stats.get("shots_a"),
                 momentum_multiplier_self=cmm["momentum_multiplier_h"],
+                lead_fragility_multiplier_self=lfms_h["hazard_multiplier"],
             )
             rate_a = _hazard_rate_at_minute(
                 base_lam_self=base_lam_a,
@@ -2846,6 +2861,7 @@ def compute_dynamic_hazard_lambdas(
                 possession_self=stats.get("poss_a"), possession_opp=stats.get("poss_h"),
                 shots_self=stats.get("shots_a"), shots_opp=stats.get("shots_h"),
                 momentum_multiplier_self=cmm["momentum_multiplier_a"],
+                lead_fragility_multiplier_self=lfms_a["hazard_multiplier"],
             )
 
             total_rate = max(0.0, rate_h + rate_a)
@@ -2932,7 +2948,23 @@ def compute_dynamic_hazard_lambdas(
         "state_tags_a": state_a.tags,
         "spd_h": state_h.spd,
         "spd_a": state_a.spd,
-        "score_transition_model": "minute_step_competing_hazards_joint_scoreline_v2_cmm",
+        "score_transition_model": "minute_step_competing_hazards_joint_scoreline_v3_lfms",
+        "lead_fragility_momentum_shift": {
+            "home": lead_fragility_features(
+                cur_m, state_h, state_a,
+                comeback_features(cur_m, events or [], stats, state_h, state_a),
+                pressure_warning_h, pressure_warning_a,
+            ),
+            "away": lead_fragility_features(
+                cur_m, state_a, state_h,
+                {
+                    **comeback_features(cur_m, events or [], stats, state_h, state_a),
+                    "defensive_vulnerability_h": comeback_features(cur_m, events or [], stats, state_h, state_a).get("defensive_vulnerability_a", 0.0),
+                    "defensive_vulnerability_a": comeback_features(cur_m, events or [], stats, state_h, state_a).get("defensive_vulnerability_h", 0.0),
+                },
+                pressure_warning_a, pressure_warning_h,
+            ),
+        },
         "comeback_momentum": comeback_features(cur_m, events or [], stats, state_h, state_a),
         "score_transition_steps": steps,
         "scoreline_distribution": scoreline_probs,
@@ -4062,10 +4094,13 @@ def compute_updated_ratings_pair(
     proc_a = process_signal("a")
     momentum_h = clamp(float(pf.get("momentum_signal_h") or 0.0), -1.0, 1.0)
     momentum_a = clamp(float(pf.get("momentum_signal_a") or 0.0), -1.0, 1.0)
-    # Shot accuracy is a weak attacking-process proxy, not evidence about the
-    # opponent's defensive ability. Keep it out of the conceded-goal update.
-    z_h_attack = clamp(0.90 * z_h + 0.06 * proc_h + 0.04 * momentum_h, -2.5, 2.5)
-    z_a_attack = clamp(0.90 * z_a + 0.06 * proc_a + 0.04 * momentum_a, -2.5, 2.5)
+    # LFMS is a low-weight, outcome-checked process feature. It is not treated
+    # as a goal or as permanent team strength by itself.
+    lfms_h = clamp(float(pf.get("lead_fragility_signal_h") or 0.0), 0.0, 1.0)
+    lfms_a = clamp(float(pf.get("lead_fragility_signal_a") or 0.0), 0.0, 1.0)
+    # Shot accuracy and live control-shift evidence remain weak process proxies.
+    z_h_attack = clamp(0.88 * z_h + 0.06 * proc_h + 0.04 * momentum_h + 0.02 * lfms_h, -2.5, 2.5)
+    z_a_attack = clamp(0.88 * z_a + 0.06 * proc_a + 0.04 * momentum_a + 0.02 * lfms_a, -2.5, 2.5)
 
     # Mild mean reversion prevents multiplicative ratings from drifting away
     # from neutral indefinitely after many noisy single-match updates.
@@ -4299,6 +4334,8 @@ async def persist_learned_match(
                 "sot_a": get_snap_meta(snaps[-1]).get("sot_a"),
                 "momentum_signal_h": max((float((get_snap_meta(s).get("comeback_momentum") or {}).get("momentum_multiplier_h") or 1.0) - 1.0 for s in snaps), default=0.0),
                 "momentum_signal_a": max((float((get_snap_meta(s).get("comeback_momentum") or {}).get("momentum_multiplier_a") or 1.0) - 1.0 for s in snaps), default=0.0),
+                "lead_fragility_signal_h": max((float((((get_snap_meta(s).get("lead_fragility_momentum_shift") or {}).get("home") or {}).get("fragility") or 0.0)) if (((get_snap_meta(s).get("lead_fragility_momentum_shift") or {}).get("home") or {}).get("status") == "opponent_lead_fragile") else 0.0 for s in snaps), default=0.0),
+                "lead_fragility_signal_a": max((float((((get_snap_meta(s).get("lead_fragility_momentum_shift") or {}).get("away") or {}).get("fragility") or 0.0)) if (((get_snap_meta(s).get("lead_fragility_momentum_shift") or {}).get("away") or {}).get("status") == "opponent_lead_fragile") else 0.0 for s in snaps), default=0.0),
             } if snaps else None
         ),
     )
@@ -4850,6 +4887,84 @@ async def execute_single_match_update(
         print(f"[CLOCK] anchor update failed for {match_id}: {type(exc).__name__}: {exc}")
 
     if not need_summary:
+        # Refresh only the visible live box score on every /tick pass.
+        # This patches the latest snapshot's metadata in place: no new prediction
+        # snapshot, no Bayesian evidence update, and no score-matrix recalculation.
+        if norm_status in ("IN_PLAY", "PAUSED") and last_snap:
+            try:
+                if clean_espn_id.isdigit() and league_slug != "db_fallback":
+                    live_sum_url = f"{ESPN_BASE}/{league_slug}/summary?event={clean_espn_id}"
+                    live_sum_resp = await client.get(
+                        live_sum_url, timeout=8.0, headers=ESPN_HEADERS
+                    )
+                    if live_sum_resp.status_code == 200:
+                        live_summary = live_sum_resp.json()
+                        live_stats = extract_all_boxscore_stats(live_summary, home_team_id)
+                        live_events = extract_concrete_events(
+                            live_summary, home_team_id, home_team, away_team
+                        )
+
+                        # A confirmed non-own goal must be represented by at least
+                        # one SOT, even if ESPN's cumulative box score lags the event.
+                        for side, side_key in (("h", "HOME"), ("a", "AWAY")):
+                            raw_sot = live_stats.get(f"sot_{side}")
+                            raw_shots = live_stats.get(f"shots_{side}")
+                            event_goals = sum(
+                                1 for event in live_events
+                                if event.get("type") == "goal"
+                                and not event.get("is_own_goal")
+                                and event.get("side_key") == side_key
+                            )
+                            if raw_sot is not None or event_goals > 0:
+                                try:
+                                    live_stats[f"sot_{side}"] = max(
+                                        int(raw_sot or 0), event_goals
+                                    )
+                                except (TypeError, ValueError):
+                                    live_stats[f"sot_{side}"] = event_goals
+                            if live_stats.get(f"sot_{side}") is not None:
+                                try:
+                                    live_stats[f"shots_{side}"] = max(
+                                        int(raw_shots or 0),
+                                        int(live_stats[f"sot_{side}"]),
+                                    )
+                                except (TypeError, ValueError):
+                                    live_stats[f"shots_{side}"] = live_stats[f"sot_{side}"]
+
+                        latest_top_scores = dict(last_snap.get("top_scores") or {})
+                        latest_meta = dict(latest_top_scores.get("_dfis_meta") or {})
+                        live_stat_keys = (
+                            "poss_h", "poss_a", "shots_h", "shots_a",
+                            "sot_h", "sot_a", "corners_h", "corners_a",
+                            "fouls_h", "fouls_a", "offsides_h", "offsides_a",
+                            "saves_h", "saves_a", "yellow_h", "yellow_a",
+                            "red_h", "red_a", "pass_pct_h", "pass_pct_a",
+                        )
+                        for key in live_stat_keys:
+                            if live_stats.get(key) is not None:
+                                latest_meta[key] = live_stats[key]
+                        latest_meta["live_stats_updated_at"] = now_utc.isoformat()
+                        latest_meta["live_stats_source"] = "ESPN"
+                        latest_top_scores["_dfis_meta"] = latest_meta
+
+                        snap_match_id = str(last_snap.get("match_id") or match_id)
+                        snap_created_at = str(last_snap.get("created_at") or "")
+                        if snap_created_at:
+                            snap_filter = (
+                                f"match_id=eq.{urllib.parse.quote(snap_match_id, safe='')}"
+                                f"&created_at=eq.{urllib.parse.quote(snap_created_at, safe='')}"
+                            )
+                            stats_patch = await client.patch(
+                                f"{SUPABASE_URL}/rest/v1/prediction_snapshots?{snap_filter}",
+                                headers=supa_headers(),
+                                json={"top_scores": latest_top_scores},
+                            )
+                            ensure_successful_writes(
+                                (("live stats metadata patch", stats_patch),), match_id
+                            )
+            except Exception as exc:
+                print(f"[LIVE_STATS] refresh failed for {match_id}: {type(exc).__name__}: {exc}")
+
         if (
             not is_manual_force
             and norm_status == "FINISHED"
@@ -4898,6 +5013,42 @@ async def execute_single_match_update(
     box_stats["team_ids"] = [home_team_id, away_team_id]
     player_profiles = await fetch_espn_player_profiles(client, league_slug, summary_data, box_stats)
     all_events = extract_concrete_events(summary_data, home_team_id, home_team, away_team)
+
+    # Keep visible live shot counters coherent with the goal-event ledger.
+    # A credited non-own goal is necessarily a shot on target, even when the
+    # provider's cumulative SOT counter is one refresh behind the score event.
+    # Preserve raw provider values for auditing; never count own goals as shots.
+    for side, side_key in (("h", "HOME"), ("a", "AWAY")):
+        raw_sot = box_stats.get(f"sot_{side}")
+        raw_shots = box_stats.get(f"shots_{side}")
+        event_goals = sum(
+            1 for event in all_events
+            if event.get("type") == "goal"
+            and not event.get("is_own_goal")
+            and event.get("side_key") == side_key
+        )
+        try:
+            provider_sot = max(0, int(raw_sot)) if raw_sot is not None else 0
+        except (TypeError, ValueError):
+            provider_sot = 0
+        try:
+            provider_shots = max(0, int(raw_shots)) if raw_shots is not None else 0
+        except (TypeError, ValueError):
+            provider_shots = 0
+        reconciled_sot = max(provider_sot, event_goals)
+        box_stats[f"provider_sot_{side}"] = raw_sot
+        box_stats[f"provider_shots_{side}"] = raw_shots
+        if raw_sot is not None or event_goals > 0:
+            box_stats[f"sot_{side}"] = reconciled_sot
+        if raw_shots is not None or event_goals > 0:
+            box_stats[f"shots_{side}"] = max(provider_shots, reconciled_sot)
+        box_stats[f"sot_goal_reconciliation_{side}"] = {
+            "provider_sot": raw_sot,
+            "non_own_goal_events": event_goals,
+            "display_sot": box_stats.get(f"sot_{side}"),
+            "applied": reconciled_sot > provider_sot,
+        }
+
     home_rot = compute_team_lineup_rotation(
         team_name=home_team, current_starters=box_stats["home_starters"],
         current_match_id=match_id, current_match_date=match_date,
@@ -5036,23 +5187,6 @@ async def execute_single_match_update(
             )
             late_game_tick = (minute_val >= 75 and minute_val != last_min)
 
-            # A live box-score update is evidence even when no event or 15-minute
-            # boundary occurs. Compare cumulative counters with the previous
-            # persisted snapshot so new shots/SOT/corners/saves trigger a fresh
-            # posterior calculation and snapshot.
-            evidence_stat_keys = (
-                "shots_h", "shots_a", "sot_h", "sot_a",
-                "corners_h", "corners_a", "saves_h", "saves_a",
-            )
-            boxscore_evidence_changed = any(
-                box_stats.get(key) is not None
-                and (
-                    prev_meta.get(key) is None
-                    or abs(float(box_stats[key]) - float(prev_meta[key])) >= 1.0
-                )
-                for key in evidence_stat_keys
-            )
-
             if norm_status == "PAUSED" and (
                 status_changed or "HALFTIME" not in completed_auto_modes
             ):
@@ -5101,9 +5235,6 @@ async def execute_single_match_update(
                 narrative_mode = "LIVE_TICK"
             elif late_game_tick:
                 trigger_reason = f"尾声阶段战况 ({clock_label})"
-                narrative_mode = "LIVE_TICK"
-            elif boxscore_evidence_changed:
-                trigger_reason = f"比赛统计证据更新 ({clock_label})"
                 narrative_mode = "LIVE_TICK"
             elif periodic_live_tick:
                 trigger_reason = f"15分钟周期战况更新 ({clock_label})"

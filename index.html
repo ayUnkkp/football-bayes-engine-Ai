@@ -454,10 +454,11 @@
       });
     });
 
-    function matchDetailStatusBadge(status) {
+    function matchDetailStatusBadge(status, match = null) {
       const normalized = String(status || "SCHEDULED").toUpperCase();
       if (normalized === "IN_PLAY") {
-        return `<span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-rose-300"><span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>正在比赛</span>`;
+        const clock = match ? getMatchClockText(match) : "比赛进行中";
+        return `<span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-rose-300"><span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>正在比赛</span><span data-detail-match-clock="true" class="text-sm sm:text-base font-bold font-mono tabular-nums text-white bg-rose-500/10 border border-rose-500/30 rounded-lg px-2.5 py-1">${clock}</span>`;
       }
       if (normalized === "PAUSED") {
         return `<span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-300"><span class="inline-block w-2 h-2 rounded-full bg-amber-400"></span>中场休息</span>`;
@@ -1574,12 +1575,15 @@
              <span class="font-semibold text-indigo-300">🔄 换人战术意图点评：</span>${meta.ai_sub_comment}
            </div>`
         : "";
+      const liveStatsUpdatedLabel = meta.live_stats_updated_at
+        ? `数据更新 ${new Date(meta.live_stats_updated_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`
+        : "等待实时数据";
 
       return `
         <section class="mt-3 p-3 sm:p-3.5 rounded-xl bg-slate-900/80 border border-slate-800">
           <div class="flex items-center justify-between gap-2 mb-2.5">
             <div class="text-xs font-bold text-slate-100">📊 双方实时比赛数据</div>
-            <div class="text-[10px] text-slate-500">主队 - 客队</div>
+            <div class="text-[10px] text-slate-500">${liveStatsUpdatedLabel}</div>
           </div>
           <div class="flex gap-2 overflow-x-auto pb-1">
             ${stats.map(([label, value]) => `
@@ -1804,8 +1808,14 @@
     }
 
     function updateMatchClockDisplay() {
-      // Match-list badges are refreshed every second; the detail header uses
-      // matchDetailStatusBadge() and intentionally does not display a running clock.
+      // Keep both match-list badges and the open match-detail clock moving every second.
+      const detailClock = document.querySelector("[data-detail-match-clock]");
+      if (detailClock) {
+        const detailMatch = (allMatches || []).find(item => item.match_id === selectedMatchId);
+        if (detailMatch && String(detailMatch.status || "").toUpperCase() === "IN_PLAY") {
+          detailClock.textContent = getMatchClockText(detailMatch);
+        }
+      }
       document.querySelectorAll("[data-match-clock]").forEach(node => {
         const card = node.closest("[data-match-id]");
         const matchId = card?.getAttribute("data-match-id");
@@ -2082,7 +2092,7 @@
                 <span>${m.match_date ? new Date(m.match_date).toLocaleString("zh-CN", { hour12: false }) : ""}</span>
               </div>
               <div class="flex flex-wrap items-center gap-2">
-                ${matchDetailStatusBadge(m.status)}
+                ${matchDetailStatusBadge(m.status, m)}
                 <div class="flex items-center gap-1.5 bg-slate-950/80 p-1 rounded-xl border border-slate-800">
                   ${modeSelectHTML}
                   <button type="button" onclick="triggerForceUpdate('${m.match_id}')" ${forceBtnDisabled}
@@ -2110,7 +2120,10 @@
             ` : `
               <div class="grid grid-cols-3 items-center text-center py-1.5 sm:py-2">
                 <div class="text-[clamp(1.2rem,4vw,3rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.home_team}</div>
-                <div class="text-[clamp(3rem,9vw,6.5rem)] font-extrabold tracking-wider leading-none ${isActiveMatch ? "text-rose-400" : "text-white"}">${scoreDisplay}</div>
+                <div class="min-w-0 flex flex-col items-center">
+                  <div class="text-[clamp(3rem,9vw,6.5rem)] font-extrabold tracking-wider leading-none ${isActiveMatch ? "text-rose-400" : "text-white"}">${scoreDisplay}</div>
+                  ${isLive ? `<div data-detail-match-clock="true" class="mt-2 text-base sm:text-lg font-bold font-mono tabular-nums tracking-wider text-rose-300">${getMatchClockText(m)}</div>` : isPaused ? `<div class="mt-2 text-xs sm:text-sm font-semibold text-amber-300">中场休息</div>` : `<div class="mt-2 text-xs sm:text-sm text-slate-400">全场结束</div>`}
+                </div>
                 <div class="text-[clamp(1.2rem,4vw,3rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.away_team}</div>
                 ${isFin && ev ? `<div class="col-span-3 text-center text-[11px] text-emerald-300 mt-3">终场赛果：${ev.actualLabel}</div>` : ""}
               </div>
