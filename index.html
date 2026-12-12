@@ -173,6 +173,8 @@
     let probChartInstance = null;
     // 保存折线图的横轴视窗，详情面板轮询重绘时恢复用户缩放/拖动位置。
     let probChartViewState = null;
+    // 完赛详情保持静态；只有最终数据变化时才重新渲染，避免轮询反复销毁/重建图表。
+    let lastFinishedDetailRenderKey = null;
     let isForceUpdating = false;
     let selectedForceMode = "AUTO";
     let currentTheme = localStorage.getItem("dfis_theme_mode") || "dark";
@@ -407,7 +409,31 @@
         syncResponsiveContainers();
         renderHistoryStatsPanel();
         renderMatchList();
-        renderDetailPanel();
+
+        const selectedMatch = (allMatches || []).find(item => item.match_id === selectedMatchId);
+        if (selectedMatch?.status === "FINISHED") {
+          const selectedSnaps = snapshotsByMatch[selectedMatchId] || [];
+          const latestFinishedSnap = selectedSnaps[selectedSnaps.length - 1] || {};
+          const finishedRenderKey = JSON.stringify([
+            selectedMatch.match_id,
+            selectedMatch.status,
+            selectedMatch.home_score,
+            selectedMatch.away_score,
+            selectedMatch.ai_summary,
+            selectedSnaps.length,
+            latestFinishedSnap.created_at,
+            latestFinishedSnap.prob_home,
+            latestFinishedSnap.prob_draw,
+            latestFinishedSnap.prob_away,
+          ]);
+          if (manual || finishedRenderKey !== lastFinishedDetailRenderKey) {
+            renderDetailPanel();
+            lastFinishedDetailRenderKey = finishedRenderKey;
+          }
+        } else {
+          lastFinishedDetailRenderKey = null;
+          renderDetailPanel();
+        }
         document.getElementById("lastSyncText").textContent =
           `${manual ? "已同步" : "自动同步"} · ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
       } catch (err) {
