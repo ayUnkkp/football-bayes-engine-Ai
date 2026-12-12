@@ -6106,7 +6106,7 @@ async def probability_backtest():
         result = evaluate_probability_archive(archive_rows)
         result["archive_rows_scanned"] = len(archive_rows)
     result["status"] = "ok"
-    result["probability_model_version"] = "DFIS-NB-env-mixture-v2-form-defence-baseline"
+    result["probability_model_version"] = "DFIS-NB-env-mixture-v3-gamma-coupling-form-defence-baseline"
     result["note"] = "Only completed matches with a saved pre-match forecast from this probability model are evaluated."
     return result
 
