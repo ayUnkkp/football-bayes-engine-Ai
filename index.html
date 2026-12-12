@@ -480,97 +480,120 @@
       return await fetchAllSupabaseRows("prediction_snapshots", "*", "created_at.asc");
     }
 
+    let loadAllDataInFlight = null;
+
+    function applyLoadedSnapshots(snapsData) {
+      if (!Array.isArray(snapsData)) return;
+      const nextSnapshotsByMatch = {};
+      for (const snap of snapsData) {
+        if (!nextSnapshotsByMatch[snap.match_id]) nextSnapshotsByMatch[snap.match_id] = [];
+        nextSnapshotsByMatch[snap.match_id].push(snap);
+      }
+      snapshotsByMatch = nextSnapshotsByMatch;
+      lastSnapshotFetchAt = Date.now();
+
+      // 历史统计和比赛详情在完整快照到达后更新；不阻塞比赛列表首屏。
+      renderHistoryStatsPanel();
+      lastFinishedDetailRenderKey = null;
+      if (selectedMatchId) renderDetailPanel();
+      const syncEl = document.getElementById("lastSyncText");
+      if (syncEl) syncEl.textContent =
+        `历史数据已更新 · ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
+    }
+
     async function loadAllData(manual = false) {
-      if (!SUPABASE_URL.startsWith("http") || SUPABASE_URL.includes("YOUR_PROJECT")) {
-        document.getElementById("matchList").innerHTML =
-          `<div class="text-xs text-amber-300 p-4 rounded-xl bg-amber-950/40 border border-amber-700/50">请先在 index.html 顶部填入正确的 SUPABASE_URL 与 SUPABASE_ANON_KEY。</div>`;
-        document.getElementById("historyStatsPanel").innerHTML = "";
-        return;
-      }
-
-      try {
-        const shouldRefreshSnapshots =
-          manual || !lastSnapshotFetchAt || Date.now() - lastSnapshotFetchAt >= SNAPSHOT_REFRESH_MS;
-        const matchesPromise = fetchAllSupabaseRows("matches_history", "*", "match_date.desc");
-        let snapshotsPromise = Promise.resolve(null);
-        if (shouldRefreshSnapshots && !snapshotFetchInFlight) {
-          snapshotFetchInFlight = fetchAllSnapshotRows().finally(() => {
-            snapshotFetchInFlight = null;
-          });
-        }
-        if (snapshotFetchInFlight) snapshotsPromise = snapshotFetchInFlight;
-
-        const [matchesData, snapsData] = await Promise.all([matchesPromise, snapshotsPromise]);
-
-        allMatches = Array.isArray(matchesData) ? sortMatchesByTimeAndLeague(matchesData) : [];
-        if (Array.isArray(snapsData)) {
-          snapshotsByMatch = {};
-          for (const s of snapsData) {
-            if (!snapshotsByMatch[s.match_id]) snapshotsByMatch[s.match_id] = [];
-            snapshotsByMatch[s.match_id].push(s);
-          }
-          lastSnapshotFetchAt = Date.now();
+      if (loadAllDataInFlight) return loadAllDataInFlight;
+      loadAllDataInFlight = (async () => {
+        if (!SUPABASE_URL.startsWith("http") || SUPABASE_URL.includes("YOUR_PROJECT")) {
+          document.getElementById("matchList").innerHTML =
+            `<div class="text-xs text-amber-300 p-4 rounded-xl bg-amber-950/40 border border-amber-700/50">请先在 index.html 顶部填入正确的 SUPABASE_URL 与 SUPABASE_ANON_KEY。</div>`;
+          document.getElementById("historyStatsPanel").innerHTML = "";
+          return;
         }
 
-        if (!uiStateRestored) {
-          const saved = readSavedUiState();
-          if (saved.selectedMatchId && allMatches.some(m => m.match_id === saved.selectedMatchId)) {
-            selectedMatchId = saved.selectedMatchId;
-          }
-          if (!selectedMatchId && allMatches.length > 0) {
-            const visibleMatches = allMatches.filter(m => !isOlderThanOneDay(m));
-            const pool = visibleMatches.length ? visibleMatches : allMatches;
-            const liveFirst = pool.find(m => m.status === "IN_PLAY" || m.status === "PAUSED") || pool[0];
-            selectedMatchId = liveFirst.match_id;
-          }
-          if (["ALL", "IN_PLAY", "SCHEDULED", "FINISHED"].includes(saved.currentFilter)) currentFilter = saved.currentFilter;
-          showArchivedHistory = saved.showArchivedHistory === true;
-          mobileDetailOpen = saved.mobileDetailOpen === true && !!selectedMatchId;
-          document.querySelectorAll(".filter-btn").forEach(btn => {
-            const active = btn.dataset.filter === currentFilter;
-            btn.className = active
-              ? "filter-btn px-2 py-1 rounded bg-sky-600 text-white touch-manipulation"
-              : "filter-btn px-2 py-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700 touch-manipulation";
-          });
-        }
+        try {
+          // 先只等待比赛主表：首屏列表不再被完整历史快照拖住。
+          const matchesData = await fetchAllSupabaseRows("matches_history", "*", "match_date.desc");
+          allMatches = Array.isArray(matchesData) ? sortMatchesByTimeAndLeague(matchesData) : [];
 
-        syncResponsiveContainers();
-        renderHistoryStatsPanel();
-        renderMatchList();
+          if (!uiStateRestored) {
+            const saved = readSavedUiState();
+            if (saved.selectedMatchId && allMatches.some(m => m.match_id === saved.selectedMatchId)) {
+              selectedMatchId = saved.selectedMatchId;
+            }
+            if (!selectedMatchId && allMatches.length > 0) {
+              const visibleMatches = allMatches.filter(m => !isOlderThanOneDay(m));
+              const pool = visibleMatches.length ? visibleMatches : allMatches;
+              const liveFirst = pool.find(m => m.status === "IN_PLAY" || m.status === "PAUSED") || pool[0];
+              selectedMatchId = liveFirst.match_id;
+            }
+            if (["ALL", "IN_PLAY", "SCHEDULED", "FINISHED"].includes(saved.currentFilter)) currentFilter = saved.currentFilter;
+            showArchivedHistory = saved.showArchivedHistory === true;
+            mobileDetailOpen = saved.mobileDetailOpen === true && !!selectedMatchId;
+            document.querySelectorAll(".filter-btn").forEach(btn => {
+              const active = btn.dataset.filter === currentFilter;
+              btn.className = active
+                ? "filter-btn px-2 py-1 rounded bg-sky-600 text-white touch-manipulation"
+                : "filter-btn px-2 py-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700 touch-manipulation";
+            });
+          }
 
-        const selectedMatch = (allMatches || []).find(item => item.match_id === selectedMatchId);
-        if (selectedMatch?.status === "FINISHED") {
-          const selectedSnaps = snapshotsByMatch[selectedMatchId] || [];
-          const latestFinishedSnap = selectedSnaps[selectedSnaps.length - 1] || {};
-          const finishedRenderKey = JSON.stringify([
-            selectedMatch.match_id,
-            selectedMatch.status,
-            selectedMatch.home_score,
-            selectedMatch.away_score,
-            selectedMatch.ai_summary,
-            selectedSnaps.length,
-            latestFinishedSnap.created_at,
-            latestFinishedSnap.prob_home,
-            latestFinishedSnap.prob_draw,
-            latestFinishedSnap.prob_away,
-          ]);
-          if (manual || finishedRenderKey !== lastFinishedDetailRenderKey) {
+          syncResponsiveContainers();
+          if (!lastSnapshotFetchAt) {
+            document.getElementById("historyStatsPanel").innerHTML =
+              '<div class="text-xs text-slate-400 p-3">历史预测档案正在后台加载，比赛列表已可使用…</div>';
+          } else {
+            renderHistoryStatsPanel();
+          }
+          renderMatchList();
+
+          const selectedMatch = (allMatches || []).find(item => item.match_id === selectedMatchId);
+          if (selectedMatch?.status === "FINISHED") {
+            const selectedSnaps = snapshotsByMatch[selectedMatchId] || [];
+            const latestFinishedSnap = selectedSnaps[selectedSnaps.length - 1] || {};
+            const finishedRenderKey = JSON.stringify([
+              selectedMatch.match_id, selectedMatch.status, selectedMatch.home_score,
+              selectedMatch.away_score, selectedMatch.ai_summary, selectedSnaps.length,
+              latestFinishedSnap.created_at, latestFinishedSnap.prob_home,
+              latestFinishedSnap.prob_draw, latestFinishedSnap.prob_away,
+            ]);
+            if (manual || finishedRenderKey !== lastFinishedDetailRenderKey) {
+              renderDetailPanel();
+              lastFinishedDetailRenderKey = finishedRenderKey;
+            }
+          } else {
+            lastFinishedDetailRenderKey = null;
             renderDetailPanel();
-            lastFinishedDetailRenderKey = finishedRenderKey;
           }
-        } else {
-          lastFinishedDetailRenderKey = null;
-          renderDetailPanel();
+          document.getElementById("lastSyncText").textContent =
+            `${manual ? "比赛已同步" : "自动同步"} · ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
+          if (!uiStateRestored) restoreUiStateAfterRender();
+          else saveUiState();
+
+          // 快照完整分页读取仍然保留；它只在后台更新，不再卡住比赛列表。
+          const shouldRefreshSnapshots =
+            manual || !lastSnapshotFetchAt || Date.now() - lastSnapshotFetchAt >= SNAPSHOT_REFRESH_MS;
+          if (shouldRefreshSnapshots && !snapshotFetchInFlight) {
+            snapshotFetchInFlight = fetchAllSnapshotRows()
+              .then(applyLoadedSnapshots)
+              .catch(err => {
+                console.error("历史快照后台加载失败:", err);
+                const panel = document.getElementById("historyStatsPanel");
+                if (!lastSnapshotFetchAt && panel) {
+                  panel.innerHTML = '<div class="text-xs text-amber-300 p-3">历史档案暂时加载失败；比赛列表和实时预测仍可使用。</div>';
+                }
+              })
+              .finally(() => { snapshotFetchInFlight = null; });
+          }
+        } catch (err) {
+          console.error("loadAllData 失败:", err);
+          document.getElementById("lastSyncText").textContent = "同步失败";
+          document.documentElement.classList.remove("dfis-restoring-detail");
         }
-        document.getElementById("lastSyncText").textContent =
-          `${manual ? "已同步" : "自动同步"} · ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
-        if (!uiStateRestored) restoreUiStateAfterRender();
-        else saveUiState();
-      } catch (err) {
-        console.error("loadAllData 失败:", err);
-        document.getElementById("lastSyncText").textContent = "同步失败";
-        document.documentElement.classList.remove("dfis-restoring-detail");
-      }
+      })().finally(() => {
+        loadAllDataInFlight = null;
+      });
+      return loadAllDataInFlight;
     }
 
     document.querySelectorAll(".filter-btn").forEach(btn => {
