@@ -1947,8 +1947,11 @@
       const detailClock = document.querySelector("[data-detail-match-clock]");
       if (detailClock) {
         const detailMatch = (allMatches || []).find(item => item.match_id === selectedMatchId);
-        if (detailMatch && String(detailMatch.status || "").toUpperCase() === "IN_PLAY") {
-          detailClock.textContent = getMatchClockText(detailMatch);
+        if (detailMatch) {
+          const status = String(detailMatch.status || "SCHEDULED").toUpperCase();
+          if (status === "IN_PLAY" || status === "SCHEDULED" || status === "TIMED" || status === "NOT_STARTED") {
+            detailClock.textContent = getMatchClockText(detailMatch) || new Date(detailMatch.match_date).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+          }
         }
       }
       document.querySelectorAll("[data-match-clock]").forEach(node => {
@@ -2243,7 +2246,7 @@
 
             ${isScheduled ? `
               <div class="py-5 sm:py-7">
-                <div class="text-center text-[clamp(3rem,9vw,6rem)] font-light tracking-tight text-white tabular-nums leading-none">${new Date(m.match_date).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}</div>
+                <div data-detail-match-clock="true" class="text-center text-[clamp(3rem,9vw,6rem)] font-light tracking-tight text-white tabular-nums leading-none">${getMatchClockText(m) || new Date(m.match_date).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}</div>
                 <div class="grid grid-cols-3 items-center text-center mt-6 sm:mt-8">
                   <div class="text-[clamp(1.15rem,4vw,2.5rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.home_team}</div>
                   <div class="min-w-0">
