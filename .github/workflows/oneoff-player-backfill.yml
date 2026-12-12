@@ -1,0 +1,22 @@
+name: One-off Man City player refresh
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/oneoff-player-backfill.yml"
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wait for Render deploy and refresh existing match only
+        run: |
+          for attempt in 1 2 3 4 5; do
+            sleep 25
+            if curl --fail --show-error --silent --max-time 120 "https://football-bayes-engine-ai.onrender.com/force-player-backfill/espn_401878742"; then
+              echo
+              echo "Targeted player refresh completed."
+              exit 0
+            fi
+            echo "Refresh endpoint not ready; retry $attempt/5"
+          done
+          exit 1
