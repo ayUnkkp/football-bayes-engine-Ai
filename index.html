@@ -1980,6 +1980,7 @@
 
         const mobileTopBarBg = currentTheme === "light" ? "bg-slate-50/95" : "bg-slate-950/95";
 
+        const preservedChartWrap = panel.querySelector("#probabilityChartWrap");
         panel.innerHTML = `
           <div class="lg:hidden sticky top-0 z-20 -mx-3 px-3 py-2.5 ${mobileTopBarBg} backdrop-blur border-b border-slate-800 flex items-center justify-between gap-1.5 shadow-lg">
             <button type="button" onclick="closeMobileDetail()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-sky-300 active:scale-95 transition touch-manipulation shrink-0">
@@ -2101,7 +2102,7 @@
       } catch (err) {
         console.error("renderDetailPanel 渲染异常:", err);
 
-        const preservedChartWrap = panel.querySelector("#probabilityChartWrap");
+
         panel.innerHTML = `
           <div class="p-5 rounded-2xl bg-rose-950/30 border border-rose-700/50 text-xs text-rose-200 space-y-1">
             <div class="font-semibold">详情面板渲染出错</div>
