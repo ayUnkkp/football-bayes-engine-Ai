@@ -4656,6 +4656,21 @@ async def persist_match_feature_archive(
             json=[row],
         )
         resp.raise_for_status()
+        # Keep the in-process archive cache coherent with the persisted row.
+        # This matters when a player-performance backfill runs earlier in the same
+        # tick: subsequent fixtures must be able to consume the newly archived
+        # performances immediately, without waiting for the next fetch_existing_data().
+        if ratings_map is not None:
+            archive_cache = ratings_map.setdefault("_match_feature_archive", [])
+            archive_cache[:] = [
+                item for item in archive_cache
+                if str(item.get("match_id") or "") != row["match_id"]
+            ]
+            archive_cache.append(row)
+            archive_cache.sort(
+                key=lambda item: str(item.get("match_date") or ""),
+                reverse=True,
+            )
         return {"match_id": row["match_id"], "archived": True, "feature_quality": (
             "observed" if shots_h is not None and shots_a is not None and sot_h is not None and sot_a is not None else "partial"
         )}
@@ -5837,6 +5852,45 @@ async def execute_single_match_update(
             )),
         },
     )
+
+    # Auditable bridge: prove which archived player profiles matched the announced
+    # XI/bench and record the actual lineup factors passed into the lambda model.
+    def _matched_archived_players(names: List[str]) -> List[str]:
+        matched = []
+        for raw_name in names or []:
+            clean_name = _clean_player_key(str(raw_name or ""))
+            if clean_name in archived_player_profiles:
+                matched.append(str(raw_name))
+        return matched
+
+    home_archived_used = _matched_archived_players(
+        list(box_stats.get("home_starters") or []) + list(box_stats.get("home_bench") or [])
+    )
+    away_archived_used = _matched_archived_players(
+        list(box_stats.get("away_starters") or []) + list(box_stats.get("away_bench") or [])
+    )
+    matchup_audit = (ratings_map or {}).get("_matchup_context_by_match", {}).get(str(match_id))
+    if isinstance(matchup_audit, dict):
+        pre_context = matchup_audit.get("pre_match_context") or {}
+        home_lineup_context = pre_context.get("home_lineup_context") or {}
+        away_lineup_context = pre_context.get("away_lineup_context") or {}
+        matchup_audit["player_performance_impact"] = {
+            "version": "DFIS-player-impact-v1",
+            "archived_profiles_available": len(archived_player_profiles),
+            "home_archived_profiles_matched": len(home_archived_used),
+            "away_archived_profiles_matched": len(away_archived_used),
+            "home_archived_players": home_archived_used,
+            "away_archived_players": away_archived_used,
+            "home_lineup_factor": pre_context.get("home_lineup_factor"),
+            "away_lineup_factor": pre_context.get("away_lineup_factor"),
+            "home_context_factor": pre_context.get("home_context_factor"),
+            "away_context_factor": pre_context.get("away_context_factor"),
+            "home_lambda_after_player_context": pre_context.get("lambda_home"),
+            "away_lambda_after_player_context": pre_context.get("lambda_away"),
+            "home_lineup_available": home_lineup_context.get("available"),
+            "away_lineup_available": away_lineup_context.get("available"),
+            "interpretation": "Matched profile counts are availability evidence; lineup factors are the applied model modifiers.",
+        }
 
     prev_seen_uids = set(prev_meta.get("seen_event_uids") or [])
     new_events = [e for e in all_events if e["uid"] not in prev_seen_uids]
