@@ -1,6 +1,6 @@
 import unittest
 
-from bayesian_evidence import reconcile_cumulative_counter, reconcile_delayed_goal_sot
+from bayesian_evidence import (\n    reconcile_cumulative_counter, reconcile_delayed_goal_sot, reconcile_shot_sot_counters,\n)
 
 
 class CumulativeCounterTests(unittest.TestCase):
@@ -16,6 +16,17 @@ class CumulativeCounterTests(unittest.TestCase):
 
     def test_invalid_counter_is_missing(self):
         self.assertEqual(reconcile_cumulative_counter(float("nan"), 4), (0.0, 4.0, "MISSING_PRESERVED"))
+
+
+    def test_sot_ahead_of_shots_is_not_counted_again_after_counter_catches_up(self):
+        first = reconcile_shot_sot_counters(0, 2, 0)
+        self.assertEqual(first, {"non_sot_shots": 0.0, "unpaired_sot": 2.0})
+        second = reconcile_shot_sot_counters(2, 0, first["unpaired_sot"])
+        self.assertEqual(second, {"non_sot_shots": 0.0, "unpaired_sot": 0.0})
+
+    def test_new_non_target_shot_is_counted_after_existing_sot_backlog(self):
+        out = reconcile_shot_sot_counters(3, 0, 2)
+        self.assertEqual(out, {"non_sot_shots": 1.0, "unpaired_sot": 0.0})
 
 
 class BidirectionalGoalSotTests(unittest.TestCase):
