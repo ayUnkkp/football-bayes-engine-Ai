@@ -2,6 +2,23 @@
 -- Run once in Supabase SQL Editor before deploying the matching app.py.
 -- Ratings and matches_history.is_learned are committed or rolled back together.
 
+CREATE TABLE IF NOT EXISTS public.match_learning_ledger (
+  match_id text PRIMARY KEY,
+  home_team text NOT NULL,
+  away_team text NOT NULL,
+  expected_home_matches integer NOT NULL,
+  expected_away_matches integer NOT NULL,
+  home_rating_after jsonb NOT NULL,
+  away_rating_after jsonb NOT NULL,
+  algorithm_version text NOT NULL DEFAULT 'DFIS-rating-v1',
+  learned_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_match_learning_ledger_learned_at
+  ON public.match_learning_ledger (learned_at DESC);
+
+GRANT SELECT, INSERT ON TABLE public.match_learning_ledger TO service_role;
+
 CREATE OR REPLACE FUNCTION public.dfis_commit_match_learning(
   p_match_id text,
   p_home_rating jsonb,
@@ -87,6 +104,16 @@ BEGIN
     defense_weakness = EXCLUDED.defense_weakness,
     matches_learned = EXCLUDED.matches_learned,
     updated_at = EXCLUDED.updated_at;
+
+  INSERT INTO public.match_learning_ledger (
+    match_id, home_team, away_team,
+    expected_home_matches, expected_away_matches,
+    home_rating_after, away_rating_after, algorithm_version
+  ) VALUES (
+    p_match_id, v_home_team, v_away_team,
+    COALESCE(p_expected_home_matches, 0), COALESCE(p_expected_away_matches, 0),
+    p_home_rating, p_away_rating, 'DFIS-rating-v1'
+  );
 
   UPDATE public.matches_history
      SET is_learned = true
