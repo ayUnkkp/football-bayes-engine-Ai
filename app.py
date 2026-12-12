@@ -3637,6 +3637,7 @@ async def persist_learned_match(
             return {
                 "match_id": match_row.get("match_id"),
                 "archive": archive_result,
+                "status": "already_learned",
                 "already_learned": True,
             }
         if commit_status == "stale_rating_state":
@@ -3662,6 +3663,7 @@ async def persist_learned_match(
     match_row["is_learned"] = True
 
     return {
+        "status": "learned",
         "match_id": match_row["match_id"],
         "archive": archive_result,
         "match": f"{home_team} {act_h}-{act_a} {away_team}",
@@ -4978,15 +4980,17 @@ async def learn_bootstrap():
             if res:
                 learned_logs.append(res)
 
-    successful_learnings = [x for x in learned_logs if x.get("status") not in ("error", "retry")]
+    successful_learnings = [x for x in learned_logs if x.get("status") == "learned"]
     failed_learnings = [x for x in learned_logs if x.get("status") == "error"]
     retry_learnings = [x for x in learned_logs if x.get("status") == "retry"]
+    already_learned = [x for x in learned_logs if x.get("status") == "already_learned"]
 
     return {
         "status": "ok",
         "newly_learned_count": len(successful_learnings),
         "failed_learning_count": len(failed_learnings),
         "retry_learning_count": len(retry_learnings),
+        "already_learned_count": len(already_learned),
         "archived_finished_matches": sum(1 for x in archive_logs if x.get("archived")),
         "archive_errors": [x for x in archive_logs if not x.get("archived")],
         "total_teams_in_ratings": len(ratings_map),
