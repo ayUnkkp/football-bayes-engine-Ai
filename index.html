@@ -502,7 +502,8 @@
       return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
     }
 
-    function fmtRelativeUpdateTime(isoStr) {
+    function fmtRelativeUpdateTime(isoStr, isLatest = false) {
+      if (isLatest) return "最新";
       if (!isoStr) return "--";
       const date = new Date(isoStr);
       if (Number.isNaN(date.getTime())) return isoStr;
