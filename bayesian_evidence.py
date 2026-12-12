@@ -22,6 +22,19 @@ def reconcile_cumulative_counter(current: Any, previous: Any) -> Tuple[float, Op
     return cur - prev, cur, "UPDATED"
 
 
+def reconcile_shot_sot_counters(
+    delta_shots: float,
+    delta_sot: float,
+    previous_unpaired_sot: float = 0.0,
+) -> Dict[str, float]:
+    """Align independently updated cumulative shot/SOT counters without double counting."""
+    net = max(0.0, float(previous_unpaired_sot or 0.0)) + max(0.0, float(delta_sot or 0.0)) - max(0.0, float(delta_shots or 0.0))
+    return {
+        "non_sot_shots": max(0.0, -net),
+        "unpaired_sot": max(0.0, net),
+    }
+
+
 def reconcile_delayed_goal_sot(
     prev_meta: Dict[str, Any],
     side: str,
