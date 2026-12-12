@@ -2758,7 +2758,7 @@ def compute_dynamic_hazard_lambdas(
     hs: int,
     as_: int,
     stats: Dict[str, Any],
-    events: Optional[List[Dict[str, Any]]] = None,
+    events: Optional[List[Dict[str, Any]]],
     lineup_h: LineupStrengthReport,
     lineup_a: LineupStrengthReport,
     state_h: MatchStateVector,
