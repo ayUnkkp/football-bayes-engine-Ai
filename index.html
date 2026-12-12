@@ -457,8 +457,9 @@
     function matchDetailStatusBadge(status, match = null) {
       const normalized = String(status || "SCHEDULED").toUpperCase();
       if (normalized === "IN_PLAY") {
-        const clock = match ? getMatchClockText(match) : "比赛进行中";
-        return `<span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-rose-300"><span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>正在比赛</span><span data-detail-match-clock="true" class="text-sm sm:text-base font-bold font-mono tabular-nums text-white bg-rose-500/10 border border-rose-500/30 rounded-lg px-2.5 py-1">${clock}</span>`;
+        // Status badge is intentionally text-only. The sole live clock belongs
+        // directly beneath the score in the match detail header.
+        return `<span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-rose-300"><span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>正在比赛</span>`;
       }
       if (normalized === "PAUSED") {
         return `<span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-300"><span class="inline-block w-2 h-2 rounded-full bg-amber-400"></span>中场休息</span>`;
@@ -1808,7 +1809,7 @@
     }
 
     function updateMatchClockDisplay() {
-      // Keep both match-list badges and the open match-detail clock moving every second.
+      // Update the single match-detail clock directly beneath the score.
       const detailClock = document.querySelector("[data-detail-match-clock]");
       if (detailClock) {
         const detailMatch = (allMatches || []).find(item => item.match_id === selectedMatchId);
