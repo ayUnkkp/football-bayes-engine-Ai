@@ -1905,9 +1905,18 @@
       const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
       const kickoffStart = new Date(kickoff.getFullYear(), kickoff.getMonth(), kickoff.getDate());
       const days = Math.round((kickoffStart - todayStart) / 86400000);
-      if (days <= 0) return getMatchClockText(match, now);
+      if (days <= 0) return "距离开赛";
       if (days === 1) return "明天";
       return `${days}天后`;
+    }
+    function getPreMatchCountdown(match, now = Date.now()) {
+      const kickoff = new Date(match.match_date || 0);
+      if (Number.isNaN(kickoff.getTime())) return "";
+      const today = new Date(now);
+      const kickoffDay = new Date(kickoff.getFullYear(), kickoff.getMonth(), kickoff.getDate());
+      const todayDay = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+      if (kickoffDay.getTime() !== todayDay.getTime()) return "";
+      return getMatchClockText(match, now);
     }
     function getMatchClockText(match, now = Date.now()) {
       const status = String(match.status || "SCHEDULED").toUpperCase();
@@ -1944,11 +1953,11 @@
 
     function updateMatchClockDisplay() {
       // Keep the scheduled kickoff time large; update only the countdown below it.
+      const detailMatch = (allMatches || []).find(item => item.match_id === selectedMatchId);
+      const detailLabel = document.querySelector("[data-detail-match-label]");
+      if (detailLabel && detailMatch) detailLabel.textContent = getPreMatchDateLabel(detailMatch);
       const detailCountdown = document.querySelector("[data-detail-match-countdown]");
-      if (detailCountdown) {
-        const detailMatch = (allMatches || []).find(item => item.match_id === selectedMatchId);
-        if (detailMatch) detailCountdown.textContent = getPreMatchDateLabel(detailMatch);
-      }
+      if (detailCountdown && detailMatch) detailCountdown.textContent = getPreMatchCountdown(detailMatch);
       document.querySelectorAll("[data-match-clock]").forEach(node => {
         const card = node.closest("[data-match-id]");
         const matchId = card?.getAttribute("data-match-id");
@@ -2244,8 +2253,9 @@
                 <div class="text-center text-[clamp(3rem,9vw,6rem)] font-light tracking-tight text-white tabular-nums leading-none">${new Date(m.match_date).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}</div>
                 <div class="grid grid-cols-3 items-center text-center mt-6 sm:mt-8">
                   <div class="text-[clamp(1.15rem,4vw,2.5rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.home_team}</div>
-                  <div class="min-w-0">
-                    <div data-detail-match-countdown="true" class="text-xs sm:text-sm font-semibold text-emerald-300 mb-1">${getPreMatchDateLabel(m)}</div>
+                  <div class="min-w-0 flex flex-col items-center">
+                    <div data-detail-match-label="true" class="text-xs sm:text-sm font-semibold text-emerald-300 mb-1">${getPreMatchDateLabel(m)}</div>
+                    <div data-detail-match-countdown="true" class="text-xs sm:text-sm font-mono font-bold text-emerald-200 tabular-nums">${getPreMatchCountdown(m)}</div>
                   </div>
                   <div class="text-[clamp(1.15rem,4vw,2.5rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.away_team}</div>
                 </div>
