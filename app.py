@@ -17,7 +17,7 @@ from matchup_backtest import evaluate_opponent_matchup_rows
 from probability_backtest import evaluate_probability_archive
 from form_adjustment import calculate_recent_form_lambdas
 from match_context import apply_pre_match_context, team_schedule_context
-from bayesian_evidence import reconcile_delayed_goal_sot
+from bayesian_evidence import reconcile_cumulative_counter, reconcile_delayed_goal_sot, reconcile_shot_sot_counters
 from learning_queue import finished_matches_pending_learning
 from snapshot_persistence import ensure_successful_writes
 from fastapi import FastAPI, Query
@@ -1255,21 +1255,33 @@ def compute_incremental_proxy_xg(
     prev_pxg_h = float(prev_meta.get("proxy_xg_h") or 0.0)
     prev_pxg_a = float(prev_meta.get("proxy_xg_a") or 0.0)
 
-    def _delta_stat(key: str) -> float:
-        cur_val = stats.get(key)
-        prev_val = prev_meta.get(key)
-        if cur_val is None:
-            return 0.0
-        if prev_val is None:
-            return max(0.0, float(cur_val))
-        return max(0.0, float(cur_val) - float(prev_val))
+    def _counter_delta(key: str) -> Tuple[float, Optional[float], str]:
+        return reconcile_cumulative_counter(stats.get(key), prev_meta.get(key))
 
-    d_shots_h = _delta_stat("shots_h")
-    d_shots_a = _delta_stat("shots_a")
-    d_sot_h = min(d_shots_h if d_shots_h > 0 else _delta_stat("sot_h"), _delta_stat("sot_h"))
-    d_sot_a = min(d_shots_a if d_shots_a > 0 else _delta_stat("sot_a"), _delta_stat("sot_a"))
-    d_nonsot_h = max(0.0, d_shots_h - d_sot_h)
-    d_nonsot_a = max(0.0, d_shots_a - d_sot_a)
+    counter_deltas: Dict[str, float] = {}
+    counter_values: Dict[str, Optional[float]] = {}
+    counter_status: Dict[str, str] = {}
+    for key in ("shots_h", "shots_a", "sot_h", "sot_a"):
+        delta, baseline, status = _counter_delta(key)
+        counter_deltas[key] = delta
+        counter_values[key] = baseline
+        counter_status[key] = status
+
+    d_shots_h = counter_deltas["shots_h"]
+    d_shots_a = counter_deltas["shots_a"]
+    d_sot_h = counter_deltas["sot_h"]
+    d_sot_a = counter_deltas["sot_a"]
+    # Provider shot and SOT counters can update on different refreshes.
+    # Carry unmatched SOTs forward so a later shots-counter catch-up cannot
+    # count the same attempts again as non-target shots.
+    prior_unpaired_sot_h = max(0.0, float(prev_meta.get("bayes_unpaired_sot_h") or 0.0))
+    prior_unpaired_sot_a = max(0.0, float(prev_meta.get("bayes_unpaired_sot_a") or 0.0))
+    shot_sot_h = reconcile_shot_sot_counters(d_shots_h, d_sot_h, prior_unpaired_sot_h)
+    shot_sot_a = reconcile_shot_sot_counters(d_shots_a, d_sot_a, prior_unpaired_sot_a)
+    d_nonsot_h = shot_sot_h["non_sot_shots"]
+    d_nonsot_a = shot_sot_a["non_sot_shots"]
+    unpaired_sot_h = shot_sot_h["unpaired_sot"]
+    unpaired_sot_a = shot_sot_a["unpaired_sot"]
 
     pen_goals_h = 0
     pen_goals_a = 0
@@ -1290,7 +1302,9 @@ def compute_incremental_proxy_xg(
             elif side_k == "AWAY":
                 non_pen_goals_a += 1
 
-    late_factor = clamp(1.0 - max(0.0, (float(minute) - 75.0) / 150.0), 0.90, 1.0)
+    # Do not discount a shot merely because it occurred late: match urgency is
+    # modeled in the live hazard layer, while chance evidence keeps a stable scale.
+    late_factor = 1.0
 
     def _creation_reliability(side: str) -> float:
         has_shots = stats.get(f"shots_{side}") is not None
@@ -1301,9 +1315,8 @@ def compute_incremental_proxy_xg(
             return 0.35
         return 0.0
 
-    # Reconcile a goal event that arrives after its SOT counter. The helper
-    # remembers only unresolved SOT evidence, so a delayed goal retracts the
-    # exact proxy-xG contribution previously assigned to that shot.
+    # Reconcile both arrival orders: a late goal retracts provisional SOT
+    # creation evidence; a late SOT is consumed by a goal already recorded.
     rel_h = _creation_reliability("h")
     rel_a = _creation_reliability("a")
     sot_h = reconcile_delayed_goal_sot(
@@ -1343,6 +1356,12 @@ def compute_incremental_proxy_xg(
         "bayes_pending_creation_xg_a": sot_a["pending_xg"],
         "bayes_pending_creation_weighted_xg_h": sot_h["pending_weighted_xg"],
         "bayes_pending_creation_weighted_xg_a": sot_a["pending_weighted_xg"],
+        "bayes_pending_goal_count_h": sot_h["pending_goals"],
+        "bayes_pending_goal_count_a": sot_a["pending_goals"],
+        "bayes_unpaired_sot_h": unpaired_sot_h,
+        "bayes_unpaired_sot_a": unpaired_sot_a,
+        "live_counter_status": counter_status,
+        **counter_values,
         "proxy_xg_h": proxy_xg_h,
         "proxy_xg_a": proxy_xg_a,
         "proxy_xg_total": round(proxy_xg_h + proxy_xg_a, 3),
