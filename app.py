@@ -4564,9 +4564,65 @@ def estimate_base_lambdas(
     lam_h = baseline_lambda_h * adjustment_h
     lam_a = baseline_lambda_a * adjustment_a
 
+    # Retrieve prior direct meetings from the full-time archive. Use only matches
+    # strictly earlier than this kickoff and never include the current match.
+    archive_rows = (ratings_map or {}).get("_match_feature_archive", [])
+    target_date = _parse_iso_utc(str((match_context or {}).get("match_date") or ""))
+    h2h_rows = []
+    for archived in archive_rows:
+        if str(archived.get("match_id") or "") == str(match_id):
+            continue
+        row_date = _parse_iso_utc(str(archived.get("match_date") or ""))
+        if target_date is not None and (row_date is None or row_date >= target_date):
+            continue
+        pair = {str(archived.get("home_team") or "").casefold(), str(archived.get("away_team") or "").casefold()}
+        if pair != {str(home_team).casefold(), str(away_team).casefold()}:
+            continue
+        fd = archived.get("feature_data") or {}
+        # Require a genuine saved prematch expectation and a valid final score.
+        if fd.get("prematch_lambda_h") is None or fd.get("prematch_lambda_a") is None:
+            continue
+        h2h_rows.append((archived, fd))
+    h2h_rows = h2h_rows[:8]
+    h2h_n = len(h2h_rows)
+    h2h_home_signal = h2h_away_signal = 0.0
+    if h2h_n >= 2:
+        weighted = []
+        for archived, fd in h2h_rows:
+            old_home = str(archived.get("home_team") or "").casefold()
+            home_is_old_home = old_home == str(home_team).casefold()
+            own_key = "goal_residual_h" if home_is_old_home else "goal_residual_a"
+            opp_key = "goal_residual_a" if home_is_old_home else "goal_residual_h"
+            own_lam_key = "prematch_lambda_h" if home_is_old_home else "prematch_lambda_a"
+            opp_lam_key = "prematch_lambda_a" if home_is_old_home else "prematch_lambda_h"
+            try:
+                own_res = float(fd.get(own_key)) / max(0.5, float(fd.get(own_lam_key)))
+                opp_res = float(fd.get(opp_key)) / max(0.5, float(fd.get(opp_lam_key)))
+            except (TypeError, ValueError):
+                continue
+            age_days = max(0.0, (target_date - _parse_iso_utc(str(archived.get("match_date") or ""))).total_seconds() / 86400.0) if target_date and _parse_iso_utc(str(archived.get("match_date") or "")) else 3650.0
+            weight = math.exp(-age_days / 730.0)
+            weighted.append((own_res, opp_res, weight))
+        if weighted:
+            total_w = sum(x[2] for x in weighted)
+            h2h_home_signal = sum(x[0] * x[2] for x in weighted) / total_w
+            h2h_away_signal = sum(x[1] * x[2] for x in weighted) / total_w
+            h2h_reliability = min(0.65, len(weighted) / (len(weighted) + 3.0))
+            # Direct meetings are matchup-specific evidence, capped at +/-2.5%.
+            lam_h *= clamp(1.0 + 0.025 * h2h_reliability * h2h_home_signal, 0.975, 1.025)
+            lam_a *= clamp(1.0 + 0.025 * h2h_reliability * h2h_away_signal, 0.975, 1.025)
+        else:
+            h2h_reliability = 0.0
+    else:
+        h2h_reliability = 0.0
+
     # Store the exact pre-match matchup context for the immutable match archive.
     matchup_context = {
-        "model_version": "DFIS-opponent-matchup-v3-conservative-overlay",
+        "model_version": "DFIS-opponent-matchup-v4-h2h-history",
+        "head_to_head_matches_used": h2h_n,
+        "head_to_head_reliability": round(h2h_reliability, 4),
+        "head_to_head_home_signal": round(h2h_home_signal, 4),
+        "head_to_head_away_signal": round(h2h_away_signal, 4),
         "baseline_lambda_home": round(baseline_lambda_h, 4),
         "baseline_lambda_away": round(baseline_lambda_a, 4),
         "home_matchup_factor": round(matchup_factor_h, 4),
@@ -4633,7 +4689,7 @@ def estimate_base_lambdas(
 async def fetch_existing_data(
     client: httpx.AsyncClient,
 ) -> Tuple[Dict[str, dict], Dict[str, List[dict]], Dict[str, dict]]:
-    m_res, s_res, r_res, f_res, c_res, epoch_res, ledger_res = await asyncio.gather(
+    m_res, s_res, r_res, f_res, c_res, epoch_res, ledger_res, archive_res = await asyncio.gather(
         client.get(
             f"{SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=300",
             headers=supa_headers(),
@@ -4660,6 +4716,10 @@ async def fetch_existing_data(
         ),
         client.get(
             f"{SUPABASE_URL}/rest/v1/match_learning_ledger?select=home_team,away_team,home_rating_after,away_rating_after,learned_at&order=learned_at.desc&limit=5000",
+            headers=supa_headers(),
+        ),
+        client.get(
+            f"{SUPABASE_URL}/rest/v1/match_feature_archive?select=match_id,match_date,home_team,away_team,feature_data&order=match_date.desc&limit=5000",
             headers=supa_headers(),
         ),
     )
@@ -4729,6 +4789,9 @@ async def fetch_existing_data(
             if mapped_slug:
                 calibration_profiles[mapped_slug] = profile
     ratings_map["_scoreline_calibration"] = calibration_profiles
+    ratings_map["_match_feature_archive"] = (
+        archive_res.json() if archive_res.status_code == 200 else []
+    )
 
     # Rating continuation and ML training have independent time windows.
     # Existing team ratings are always retained; a missing control row must
@@ -5178,6 +5241,7 @@ async def execute_single_match_update(
                 frequent_starter_tags=home_rot.get("frequent_starter_tags"),
                 player_profiles=player_profiles,
             )),
+            "match_date": match_date,
             "away_lineup": asdict(calculate_live_lineup_strength(
                 starters=box_stats["away_starters"], bench=box_stats["away_bench"],
                 all_events=[], side_key="AWAY", minute=0, rotated_count=away_rot["rotated_count"],
