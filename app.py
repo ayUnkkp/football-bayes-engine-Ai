@@ -4072,6 +4072,12 @@ async def persist_match_feature_archive(
         "proxy_xg_h": number("proxy_xg_h"), "proxy_xg_a": number("proxy_xg_a"),
         "red_h": number("red_h"), "red_a": number("red_a"),
         "feature_source": "final_provider_snapshot",
+        "learning_pipeline_version": "DFIS-postmatch-v2-atomic",
+        "learning_eligible": bool(prematch_expected is not None),
+        "learning_block_reason": (
+            None if prematch_expected is not None
+            else "missing_valid_prematch_expected_goals_snapshot"
+        ),
         "model_version": "DFIS-feature-archive-v3-conservative-matchup",
     }
     row = {
@@ -4121,7 +4127,16 @@ async def persist_learned_match(
 
     prematch_expected = _get_prematch_expected_goals(match_row, snaps)
     if prematch_expected is None:
-        return None
+        # Keep the verified full-time archive, but make the blocked learning
+        # state explicit. The FINISHED polling path retries this match on later
+        # syncs; it must never fabricate a prematch target from the final score.
+        return {
+            "status": "pending",
+            "match_id": match_row.get("match_id"),
+            "archive": archive_result,
+            "learning_block_reason": "missing_valid_prematch_expected_goals_snapshot",
+            "retry_on_next_sync": True,
+        }
     exp_h, exp_a = prematch_expected
     act_h = int(match_row.get("home_score") or 0)
     act_a = int(match_row.get("away_score") or 0)
