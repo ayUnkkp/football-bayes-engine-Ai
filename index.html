@@ -239,6 +239,7 @@
     window.addEventListener("pagehide", saveUiState);
     window.addEventListener("beforeunload", saveUiState);
     window.addEventListener("scroll", saveUiState, { passive: true });
+    document.getElementById("detailPanel")?.addEventListener("scroll", saveUiState, { passive: true });
 
     function applyTheme(mode) {
       currentTheme = mode === "light" ? "light" : "dark";
