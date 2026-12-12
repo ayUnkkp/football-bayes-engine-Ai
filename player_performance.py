@@ -406,7 +406,8 @@ def build_archived_player_profiles(
                 "save_pct_weighted": 0.0, "save_pct_minutes": 0.0,
                 "recent_save_pct_weighted": 0.0, "recent_save_pct_minutes": 0.0,
             })
-            bucket["raw_minutes"] += minutes\n            bucket["weighted_minutes"] += minutes * long_weight
+            bucket["raw_minutes"] += minutes
+            bucket["weighted_minutes"] += minutes * long_weight
             bucket["recent_weighted_minutes"] += minutes * recent_weight
             bucket["appearances"] += 1
             if record.get("starter") is True:
