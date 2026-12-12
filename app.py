@@ -5909,7 +5909,7 @@ async def execute_single_match_update(
         home_lineup_context = pre_context.get("home_lineup_context") or {}
         away_lineup_context = pre_context.get("away_lineup_context") or {}
         matchup_audit["player_performance_impact"] = {
-            "version": "DFIS-player-impact-v1",
+            "version": "DFIS-player-impact-v2",
             "archived_profiles_available": len(archived_player_profiles),
             "home_archived_profiles_matched": len(home_archived_used),
             "away_archived_profiles_matched": len(away_archived_used),
