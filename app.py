@@ -6618,7 +6618,6 @@ async def run_tick():
         postmatch_learning_results: List[Dict[str, Any]] = []
         pending_finished = finished_matches_pending_learning(
             existing_matches.values(),
-            processed_match_ids=processed_scoreboard_match_ids,
         )
         for finished_row in pending_finished:
             match_id = str(finished_row["match_id"])
