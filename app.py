@@ -2625,10 +2625,15 @@ def _hazard_rate_at_minute(
     p_feat = clamp(0.65 * attack_log_ratio + fragile_opp_bonus, -0.25, 0.32)
 
     s_feat = 0.0
-    if state_self.score_state == "TRAILING_1":
-        s_feat += 0.12
-    elif state_self.score_state == "TRAILING_2PLUS":
-        s_feat += 0.08
+    if state_self.score_state in ("TRAILING_1", "TRAILING_2PLUS"):
+        # A larger deficit should not receive a smaller attacking response.
+        # Urgency rises gradually as the match approaches its end, while the
+        # capped log-rate adjustment avoids treating desperation as guaranteed
+        # attacking quality or a guaranteed goal.
+        deficit = 1 if state_self.score_state == "TRAILING_1" else 2
+        deficit_pressure = 0.12 if deficit == 1 else 0.18
+        time_pressure = 0.06 * clamp((u_min - 45.0) / 40.0, 0.0, 1.0)
+        s_feat += min(0.26, deficit_pressure + time_pressure)
     elif state_self.score_state == "LEADING_2PLUS" and "领先控场降速" in state_self.tags:
         s_feat -= 0.18
     elif state_self.score_state == "LEADING_1" and state_self.d_pressure > 0.30:
