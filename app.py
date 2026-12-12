@@ -1546,8 +1546,8 @@ def extract_all_boxscore_stats(summary_data: Dict[str, Any], home_team_id: str) 
         "corners_h": None, "corners_a": None,
         "saves_h": None, "saves_a": None,
         "fouls_h": None, "fouls_a": None,
-        "yellow_h": 0, "yellow_a": 0,
-        "red_h": 0, "red_a": 0,
+        "yellow_h": None, "yellow_a": None,
+        "red_h": None, "red_a": None,
         "offsides_h": None, "offsides_a": None,
         "pass_pct_h": None, "pass_pct_a": None,
         "lineup_confirmed": False,
@@ -1556,6 +1556,7 @@ def extract_all_boxscore_stats(summary_data: Dict[str, Any], home_team_id: str) 
         "home_bench": [],
         "away_bench": [],
         "espn_injuries": [],
+        "injury_data_available": isinstance(summary_data.get("injuries"), list),
         "player_ids": {},
     }
 
