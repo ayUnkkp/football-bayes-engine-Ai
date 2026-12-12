@@ -502,31 +502,26 @@
       return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
     }
 
-    function fmtRelativeUpdateTime(isoStr, isLatest = false) {
-      if (isLatest) {
-        if (!isoStr) return "最新";
-        const latestDate = new Date(isoStr);
-        if (Number.isNaN(latestDate.getTime())) return "最新";
-        const hh = String(latestDate.getHours()).padStart(2, "0");
-        const mm = String(latestDate.getMinutes()).padStart(2, "0");
-        return `最新 · ${hh}:${mm}`;
-      }
+    function fmtRelativeUpdateTime(isoStr) {
       if (!isoStr) return "--";
       const date = new Date(isoStr);
       if (Number.isNaN(date.getTime())) return isoStr;
 
       const diffMs = Math.max(0, Date.now() - date.getTime());
-      const hour = 60 * 60 * 1000;
+      const minute = 60 * 1000;
+      const hour = 60 * minute;
       const day = 24 * hour;
 
-      if (diffMs < hour) return "刚刚";
+      // 不使用“刚刚/最新”这种模糊标签，始终给出可判断的时间跨度。
+      if (diffMs < hour) return `${Math.max(1, Math.floor(diffMs / minute))}分钟前`;
       if (diffMs < day) return `${Math.floor(diffMs / hour)}小时前`;
       if (diffMs <= 7 * day) return `${Math.floor(diffMs / day)}天前`;
 
       const yyyy = date.getFullYear();
-      const mm = String(date.getMonth() + 1).padStart(2, "0");
-      const dd = String(date.getDate()).padStart(2, "0");
-      return `${yyyy}-${mm}-${dd}`;
+      const nowYear = new Date().getFullYear();
+      const month = date.getMonth() + 1;
+      const dayOfMonth = date.getDate();
+      return yyyy === nowYear ? `${month}月${dayOfMonth}日` : `${yyyy}年${month}月${dayOfMonth}日`;
     }
 
     function fmtTimeShort(isoStr) {
