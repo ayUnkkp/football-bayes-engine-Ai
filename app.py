@@ -4633,7 +4633,7 @@ def estimate_base_lambdas(
 async def fetch_existing_data(
     client: httpx.AsyncClient,
 ) -> Tuple[Dict[str, dict], Dict[str, List[dict]], Dict[str, dict]]:
-    m_res, s_res, r_res, f_res, c_res, epoch_res = await asyncio.gather(
+    m_res, s_res, r_res, f_res, c_res, epoch_res, ledger_res = await asyncio.gather(
         client.get(
             f"{SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=300",
             headers=supa_headers(),
@@ -4656,6 +4656,10 @@ async def fetch_existing_data(
         ),
         client.get(
             f"{SUPABASE_URL}/rest/v1/dfis_learning_control?select=*&singleton=eq.true&limit=1",
+            headers=supa_headers(),
+        ),
+        client.get(
+            f"{SUPABASE_URL}/rest/v1/match_learning_ledger?select=home_team,away_team,home_rating_after,away_rating_after,learned_at&order=learned_at.desc&limit=5000",
             headers=supa_headers(),
         ),
     )
@@ -4695,6 +4699,22 @@ async def fetch_existing_data(
                     "avg_corners": row.get("avg_corners"),
                 }
     ratings_map["_feature_profiles"] = feature_profiles
+
+    # team_ratings stores the compact live ratings; the atomic learning ledger
+    # stores the richer JSONB rating snapshots. Restore the latest per-team
+    # process profile so every new match continues the cumulative history.
+    if ledger_res.status_code == 200:
+        seen_profiles = set()
+        for ledger_row in ledger_res.json():
+            for team_key, rating_key in (("home_team", "home_rating_after"), ("away_team", "away_rating_after")):
+                team_name = str(ledger_row.get(team_key) or "").strip()
+                rating_data = ledger_row.get(rating_key) or {}
+                profile = rating_data.get("process_profile") if isinstance(rating_data, dict) else None
+                if team_name and team_name not in seen_profiles and isinstance(profile, dict):
+                    if team_name in ratings_map:
+                        ratings_map[team_name]["process_profile"] = profile
+                    seen_profiles.add(team_name)
+
     calibration_profiles: Dict[str, Dict[str, Any]] = {}
     if c_res.status_code == 200:
         for row in c_res.json():
