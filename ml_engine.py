@@ -288,6 +288,12 @@ PROBABILITY_MIN_VALIDATION = 25
 
 def _probability_row(row: Dict[str, Any]) -> Optional[Tuple[str, List[float], int]]:
     feature = _dict(row.get("feature_data"))
+    # Train only on the uncalibrated base model to avoid recursive self-training.
+    if feature.get("prematch_probability_model_version") != "DFIS-NB-env-mixture-v3-gamma-coupling-form-defence-baseline":
+        return None
+    prior_calibration = _dict(feature.get("prematch_probability_calibration"))
+    if prior_calibration.get("applied") is True:
+        return None
     raw = [feature.get("prematch_prob_home"), feature.get("prematch_prob_draw"),
            feature.get("prematch_prob_away")]
     try:
