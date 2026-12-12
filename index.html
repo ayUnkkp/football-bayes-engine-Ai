@@ -201,8 +201,7 @@
     let selectedMatchId = null;
     let lastSnapshotFetchAt = 0;
     let snapshotFetchInFlight = null;
-    const SNAPSHOT_REFRESH_MS = 60 * 1000;
-    const SNAPSHOT_BOOTSTRAP_LIMIT = 1000;
+    const SNAPSHOT_REFRESH_MS = 5 * 60 * 1000;
     let currentFilter = "ALL";
     let showArchivedHistory = false;
     let mobileDetailOpen = false;
@@ -475,12 +474,10 @@
       return rows;
     }
 
-    async function fetchRecentSnapshotRows(limit = SNAPSHOT_BOOTSTRAP_LIMIT) {
-      const url = `${SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.desc&limit=${limit}`;
-      const response = await fetch(url, { headers: headersSupa() });
-      if (!response.ok) throw new Error(`prediction_snapshots HTTP ${response.status}`);
-      const rows = await response.json();
-      return Array.isArray(rows) ? rows.reverse() : [];
+    async function fetchAllSnapshotRows() {
+      // 首页历史命中率必须覆盖数据库中的全部预测快照，不能只取最近 1000 条。
+      // 使用与 matches_history 相同的分页读取，避免比赛密集时历史记录被截断到最近一天。
+      return await fetchAllSupabaseRows("prediction_snapshots", "*", "created_at.asc");
     }
 
     async function loadAllData(manual = false) {
@@ -493,11 +490,11 @@
 
       try {
         const shouldRefreshSnapshots =
-          !lastSnapshotFetchAt || Date.now() - lastSnapshotFetchAt >= SNAPSHOT_REFRESH_MS;
+          manual || !lastSnapshotFetchAt || Date.now() - lastSnapshotFetchAt >= SNAPSHOT_REFRESH_MS;
         const matchesPromise = fetchAllSupabaseRows("matches_history", "*", "match_date.desc");
         let snapshotsPromise = Promise.resolve(null);
         if (shouldRefreshSnapshots && !snapshotFetchInFlight) {
-          snapshotFetchInFlight = fetchRecentSnapshotRows().finally(() => {
+          snapshotFetchInFlight = fetchAllSnapshotRows().finally(() => {
             snapshotFetchInFlight = null;
           });
         }
