@@ -300,19 +300,25 @@ matchup_lambda_away = baseline_lambda_away × adjustment_away
 
 ## 5.4 近期状态基准
 
-只有主客双方均取得有效近期记录时，才计算近期形式 λ。每队取最近最多 5 场，并按比赛日期半衰期、赛事、主客场、对手强度、红牌和轮换信息加权。近期进攻和对手近期失球共同决定本场基础 λ：
+近期状态取每队最近最多 5 场，已按比赛日期半衰期、赛事、主客场、对手强度、红牌和轮换信息加权。新版本改为双方独立计算，不再要求主客双方都必须有近期记录：
 
 ~~~text
-form_lambda_home = avg_home × sqrt(home_attack_form × away_defence_form)
-form_lambda_away = avg_away × sqrt(away_attack_form × home_defence_form)
+R_form = n / (n + 3)
 
-lambda_baseline = (1 - w_form) × league_average
-                  + w_form × form_lambda
+attack_effective = 1 + R_form × (attack_raw - 1)
+defence_effective = 1 + R_form × (defence_raw - 1)
+
+home_factor = sqrt(home_attack_effective × away_defence_effective)
+away_factor = sqrt(away_attack_effective × home_defence_effective)
+
+lambda_home = league_avg_home × [1 + w_form × (home_factor - 1)]
+lambda_away = league_avg_away × [1 + w_form × (away_factor - 1)]
+
 w_form = 0.55（普通联赛）
 w_form = 0.45（杯赛）
 ~~~
 
-杯赛近期 GF/GA 会先向赛事均值收缩。若双方没有同时具备有效近期数据，则基础 λ 保持联赛主客场均值，再进入评级对手修正层。
+每一个攻防信号单独按有效比赛数收缩；缺少一方近期数据时，该信号回到中性 1.0，但不会抹掉另一方已经存在的近期信息。杯赛近期 GF/GA 先向赛事均值收缩。对手修正层随后继续作用于这两个基础 λ。
 
 ## 5.5 独立残差 ML 层
 
