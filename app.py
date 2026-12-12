@@ -2795,11 +2795,11 @@ def parse_delimited_ai_output(raw_text: str) -> Tuple[str, str, str, Dict[str, f
         try:
             parsed_mod = json.loads(json_match.group(0))
             if "home_mod" in parsed_mod:
-                mods["home_mod"] = round(clamp(float(parsed_mod["home_mod"]), 0.78, 1.22), 3)
+                mods["home_mod"] = round(clamp(float(parsed_mod["home_mod"]), 0.96, 1.04), 3)
             if "away_mod" in parsed_mod:
-                mods["away_mod"] = round(clamp(float(parsed_mod["away_mod"]), 0.78, 1.22), 3)
+                mods["away_mod"] = round(clamp(float(parsed_mod["away_mod"]), 0.96, 1.04), 3)
             if "total_goals_mod" in parsed_mod:
-                mods["total_goals_mod"] = round(clamp(float(parsed_mod["total_goals_mod"]), 0.85, 1.18), 3)
+                mods["total_goals_mod"] = round(clamp(float(parsed_mod["total_goals_mod"]), 0.98, 1.02), 3)
         except Exception:
             pass
 
@@ -3031,12 +3031,13 @@ async def generate_narrative_analysis_with_ai(
 
     mod_calibration_rule = (
         "【===MOD=== 战力量化刻度标准（必须严格执行）】\n"
-        "- 1.00：阵容齐整或仅有边缘替补伤停；\n"
-        "- 0.94 ~ 0.97：1名常规主力缺阵或主动轮换 3~4 人；\n"
-        "- 0.88 ~ 0.93：核心射手/中场指挥官/主力门将伤缺，或杯赛/周中轮换 5 名以上主力；\n"
-        "- 0.80 ~ 0.87：大面积伤病潮（3名以上核心同时缺阵）或派上全替补二队；\n"
-        "- 1.03 ~ 1.12：伤愈核心复出、生死战全力尽出、或杯赛强队全主力打低级别/轮换队。\n"
-        "- total_goals_mod：杯赛/强弱悬殊对攻局给 1.05~1.15；淘汰赛首回合谨慎防反给 0.90~0.95。"
+        "- 数值只允许表达已核实、且尚未被官方首发/本地阵容模型计入的增量信息；没有明确证据时必须输出 1.00。\n"
+        "- 1.00：没有确认的新增关键阵容信息；普通传闻、主观战意、必须取胜、媒体预测不得改数值。\n"
+        "- 0.98 ~ 0.99：仅在确认一名常规主力缺阵、且该信息未进入现有首发/阵容计算时使用。\n"
+        "- 0.96 ~ 0.98：仅在确认核心球员伤停/停赛，且本地首发数据尚未反映时使用；不得按球员名气猜测。\n"
+        "- 1.01 ~ 1.04：仅在确认核心球员复出且本地首发数据尚未反映时使用。\n"
+        "- total_goals_mod 仅允许 0.98 ~ 1.02；除非有明确、可核实的比赛环境信息，否则必须为 1.00。\n"
+        "- 绝不把轮换人数、杯赛身份、主场优势、球队排名或比赛重要性重复换算成战力系数。"
     )
 
     events_timeline_str = "\n".join(f"- {e['text_cn']}" for e in all_events) if all_events else "暂无关键事件记录"
@@ -4507,7 +4508,9 @@ async def execute_single_match_update(
     )
 
     mods_updated = False
-    if ai_mods and narrative_mode in ("PREMATCH_INITIAL", "PREMATCH_6H", "PREMATCH_INTEL", "LINEUP"):
+    # Official XI and local lineup-strength logic already account for confirmed starters.
+    # Do not let a second AI opinion apply the same lineup information again.
+    if ai_mods and narrative_mode in ("PREMATCH_INITIAL", "PREMATCH_6H", "PREMATCH_INTEL"):
         if "home_mod" in ai_mods:
             h_mod = ai_mods["home_mod"]
             mods_updated = True
