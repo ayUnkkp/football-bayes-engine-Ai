@@ -1092,8 +1092,10 @@ persist_learned_match()
    |
    +--> 读取赛前 λ 和终场比分
    +--> 更新主客队攻防评级
-   +--> upsert team_ratings
-   +--> matches_history.is_learned = true
+   +--> dfis_commit_match_learning() 原子事务
+        +--> 检查重复学习与评级版本
+        +--> 写入双方评级和 match_learning_ledger
+        +--> 标记 is_learned = true
    |
    v
 下一次巡检重新读取球队评级
