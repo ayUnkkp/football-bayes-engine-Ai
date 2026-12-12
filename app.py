@@ -4334,8 +4334,8 @@ async def persist_learned_match(
                 "sot_a": get_snap_meta(snaps[-1]).get("sot_a"),
                 "momentum_signal_h": max((float((get_snap_meta(s).get("comeback_momentum") or {}).get("momentum_multiplier_h") or 1.0) - 1.0 for s in snaps), default=0.0),
                 "momentum_signal_a": max((float((get_snap_meta(s).get("comeback_momentum") or {}).get("momentum_multiplier_a") or 1.0) - 1.0 for s in snaps), default=0.0),
-                "lead_fragility_signal_h": max((float((((get_snap_meta(s).get("lead_fragility_momentum_shift") or {}).get("home") or {}).get("fragility") or 0.0) for s in snaps), default=0.0),
-                "lead_fragility_signal_a": max((float((((get_snap_meta(s).get("lead_fragility_momentum_shift") or {}).get("away") or {}).get("fragility") or 0.0) for s in snaps), default=0.0),
+                "lead_fragility_signal_h": max((float((((get_snap_meta(s).get("lead_fragility_momentum_shift") or {}).get("home") or {}).get("fragility") or 0.0)) if (((get_snap_meta(s).get("lead_fragility_momentum_shift") or {}).get("home") or {}).get("status") == "opponent_lead_fragile") else 0.0 for s in snaps), default=0.0),
+                "lead_fragility_signal_a": max((float((((get_snap_meta(s).get("lead_fragility_momentum_shift") or {}).get("away") or {}).get("fragility") or 0.0)) if (((get_snap_meta(s).get("lead_fragility_momentum_shift") or {}).get("away") or {}).get("status") == "opponent_lead_fragile") else 0.0 for s in snaps), default=0.0),
             } if snaps else None
         ),
     )
