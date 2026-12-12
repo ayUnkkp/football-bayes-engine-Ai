@@ -6533,6 +6533,21 @@ async def run_tick():
 
     async with httpx.AsyncClient(timeout=90.0) as client:
         existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client)
+        print(
+            "DFIS_TICK_LOADED",
+            {
+                "matches": len(existing_matches),
+                "snapshots_matches": len(existing_snaps),
+                "snapshots_total": sum(len(v) for v in existing_snaps.values()),
+                "ratings": max(0, len(ratings_map) - 2),
+                "pending_finished": sum(
+                    1 for row in existing_matches.values()
+                    if str(row.get("status") or "").upper() == "FINISHED"
+                    and not bool(row.get("is_learned"))
+                ),
+            },
+            flush=True,
+        )
 
         sem = asyncio.Semaphore(4)
 
@@ -6619,18 +6634,46 @@ async def run_tick():
         pending_finished = finished_matches_pending_learning(
             existing_matches.values(),
         )
+        print(
+            "DFIS_POSTMATCH_QUEUE",
+            {"count": len(pending_finished), "ids": [str(r.get("match_id")) for r in pending_finished]},
+            flush=True,
+        )
         for finished_row in pending_finished:
             match_id = str(finished_row["match_id"])
+            match_snaps = existing_snaps.get(match_id) or []
+            prematch_expected = _get_prematch_expected_goals(finished_row, match_snaps)
+            print(
+                "DFIS_POSTMATCH_BEGIN",
+                {
+                    "match_id": match_id,
+                    "status": finished_row.get("status"),
+                    "is_learned": finished_row.get("is_learned"),
+                    "snapshots": len(match_snaps),
+                    "prematch_expected": prematch_expected,
+                    "home_team": finished_row.get("home_team"),
+                    "away_team": finished_row.get("away_team"),
+                    "home_rating_n": (ratings_map.get(str(finished_row.get("home_team") or "")) or {}).get("matches_learned"),
+                    "away_rating_n": (ratings_map.get(str(finished_row.get("away_team") or "")) or {}).get("matches_learned"),
+                },
+                flush=True,
+            )
             try:
                 result = await persist_learned_match(
                     client=client,
                     match_row=finished_row,
-                    snaps=existing_snaps.get(match_id) or [],
+                    snaps=match_snaps,
                     ratings_map=ratings_map,
                 )
+                print("DFIS_POSTMATCH_RESULT", {"match_id": match_id, "result": result}, flush=True)
                 if result:
                     postmatch_learning_results.append(result)
             except Exception as exc:
+                print(
+                    "DFIS_POSTMATCH_EXCEPTION",
+                    {"match_id": match_id, "type": type(exc).__name__, "error": str(exc)},
+                    flush=True,
+                )
                 errors.append(f"postmatch learning retry {match_id} err: {type(exc).__name__}: {exc}")
 
     return {
