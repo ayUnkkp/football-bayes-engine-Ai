@@ -199,6 +199,10 @@
     let allMatches = [];
     let snapshotsByMatch = {};
     let selectedMatchId = null;
+    let lastSnapshotFetchAt = 0;
+    let snapshotFetchInFlight = null;
+    const SNAPSHOT_REFRESH_MS = 60 * 1000;
+    const SNAPSHOT_BOOTSTRAP_LIMIT = 1000;
     let currentFilter = "ALL";
     let showArchivedHistory = false;
     let mobileDetailOpen = false;
@@ -471,6 +475,14 @@
       return rows;
     }
 
+    async function fetchRecentSnapshotRows(limit = SNAPSHOT_BOOTSTRAP_LIMIT) {
+      const url = `${SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.desc&limit=${limit}`;
+      const response = await fetch(url, { headers: headersSupa() });
+      if (!response.ok) throw new Error(`prediction_snapshots HTTP ${response.status}`);
+      const rows = await response.json();
+      return Array.isArray(rows) ? rows.reverse() : [];
+    }
+
     async function loadAllData(manual = false) {
       if (!SUPABASE_URL.startsWith("http") || SUPABASE_URL.includes("YOUR_PROJECT")) {
         document.getElementById("matchList").innerHTML =
@@ -480,18 +492,27 @@
       }
 
       try {
-        const [matchesData, snapsData] = await Promise.all([
-          fetchAllSupabaseRows("matches_history", "*", "match_date.desc"),
-          fetchAllSupabaseRows("prediction_snapshots", "*", "created_at.asc"),
-        ]);
+        const shouldRefreshSnapshots =
+          !lastSnapshotFetchAt || Date.now() - lastSnapshotFetchAt >= SNAPSHOT_REFRESH_MS;
+        const matchesPromise = fetchAllSupabaseRows("matches_history", "*", "match_date.desc");
+        let snapshotsPromise = Promise.resolve(null);
+        if (shouldRefreshSnapshots && !snapshotFetchInFlight) {
+          snapshotFetchInFlight = fetchRecentSnapshotRows().finally(() => {
+            snapshotFetchInFlight = null;
+          });
+        }
+        if (snapshotFetchInFlight) snapshotsPromise = snapshotFetchInFlight;
+
+        const [matchesData, snapsData] = await Promise.all([matchesPromise, snapshotsPromise]);
 
         allMatches = Array.isArray(matchesData) ? sortMatchesByTimeAndLeague(matchesData) : [];
-        snapshotsByMatch = {};
         if (Array.isArray(snapsData)) {
+          snapshotsByMatch = {};
           for (const s of snapsData) {
             if (!snapshotsByMatch[s.match_id]) snapshotsByMatch[s.match_id] = [];
             snapshotsByMatch[s.match_id].push(s);
           }
+          lastSnapshotFetchAt = Date.now();
         }
 
         if (!uiStateRestored) {
