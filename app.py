@@ -13,10 +13,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 from ml_engine import apply_residual_model, train_residual_model
+from matchup_backtest import evaluate_opponent_matchup_rows
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="DFIS Football Narrative Engine", version="3.7.2-formula-integrity")
+app = FastAPI(title="DFIS Football Narrative Engine", version="3.8.0-opponent-matchup-diagnostics")
 
 app.add_middleware(
     CORSMiddleware,
@@ -3648,6 +3649,14 @@ async def persist_match_feature_archive(
     )
     feature_data = {
         "opponent_matchup": matchup_context,
+        "baseline_lambda_h": matchup_context.get("baseline_lambda_home"),
+        "baseline_lambda_a": matchup_context.get("baseline_lambda_away"),
+        "matchup_lambda_h": matchup_context.get("matchup_lambda_home_before_ml"),
+        "matchup_lambda_a": matchup_context.get("matchup_lambda_away_before_ml"),
+        "opponent_adjustment_factor_h": matchup_context.get("home_lambda_adjustment_factor"),
+        "opponent_adjustment_factor_a": matchup_context.get("away_lambda_adjustment_factor"),
+        "opponent_model_version": matchup_context.get("model_version"),
+        "opponent_matchup_weight": matchup_context.get("matchup_rating_weight"),
         "home_opponent": match_row.get("away_team"),
         "away_opponent": match_row.get("home_team"),
         "prematch_prob_home_zero_goals": prematch_meta.get("prob_home_zero_goals"),
@@ -5198,6 +5207,63 @@ async def evaluate_backtest():
             "samples": special_trailing_after_rot[:20],
         },
     }
+
+
+@app.get("/evaluate-opponent-matchup")
+async def evaluate_opponent_matchup():
+    """Compare archived pre-match baseline lambdas with the saved matchup overlay."""
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        return {"status": "error", "error": "Missing SUPABASE_URL or SUPABASE_SERVICE_KEY"}
+
+    async with httpx.AsyncClient(timeout=90.0) as client:
+        epoch_resp = await client.get(
+            f"{SUPABASE_URL}/rest/v1/dfis_learning_control?select=learning_started_at&singleton=eq.true&limit=1",
+            headers=supa_headers(),
+        )
+        if epoch_resp.status_code != 200 or not epoch_resp.json():
+            return {
+                "status": "unavailable",
+                "reason": "learning_epoch_not_configured",
+                "evaluated_matches": 0,
+            }
+        learning_started_at = epoch_resp.json()[0].get("learning_started_at")
+        if not learning_started_at:
+            return {
+                "status": "unavailable",
+                "reason": "learning_epoch_not_configured",
+                "evaluated_matches": 0,
+            }
+
+        archive_rows: List[Dict[str, Any]] = []
+        page_size = 1000
+        max_pages = 10
+        for page in range(max_pages):
+            offset = page * page_size
+            archive_url = (
+                f"{SUPABASE_URL}/rest/v1/match_feature_archive"
+                f"?select=match_id,match_date,league,feature_data"
+                f"&match_date=gte.{urllib.parse.quote(str(learning_started_at), safe='')}"
+                f"&order=match_date.asc&limit={page_size}&offset={offset}"
+            )
+            response = await client.get(archive_url, headers=supa_headers())
+            if response.status_code != 200:
+                return {
+                    "status": "error",
+                    "error": "Could not read match_feature_archive",
+                    "http_status": response.status_code,
+                    "detail": response.text[:500],
+                }
+            page_rows = response.json()
+            archive_rows.extend(page_rows)
+            if len(page_rows) < page_size:
+                break
+
+    result = evaluate_opponent_matchup_rows(archive_rows)
+    result["learning_epoch_started_at"] = learning_started_at
+    result["archive_rows_scanned"] = len(archive_rows)
+    result["scan_limit"] = page_size * max_pages
+    result["scan_limit_reached"] = len(archive_rows) >= page_size * max_pages
+    return result
 
 
 @app.get("/ml-status")
