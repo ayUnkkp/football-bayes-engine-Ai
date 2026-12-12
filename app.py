@@ -4837,14 +4837,25 @@ async def execute_single_match_update(
                 need_summary = True
                 trigger_reason = "官方首发与替补深度拆解"
                 narrative_mode = "LINEUP"
-            elif (
-                95 < mins_to_ko <= 360
-                and "PREMATCH_6H" not in completed_auto_modes
-                and "LINEUP" not in completed_auto_modes
-            ):
-                need_summary = True
-                trigger_reason = "赛前6小时最新情报校准"
-                narrative_mode = "PREMATCH_6H"
+            elif 95 < mins_to_ko <= 360 and "LINEUP" not in completed_auto_modes:
+                # Refresh prematch intelligence every six hours while inside
+                # the six-hour window. A previous PREMATCH_6H snapshot must not
+                # permanently suppress later scheduled refreshes.
+                last_6h_snap = next(
+                    (
+                        snap for snap in reversed(auto_snaps)
+                        if get_snap_meta(snap).get("narrative_mode") == "PREMATCH_6H"
+                    ),
+                    None,
+                )
+                last_6h_at = _parse_iso_utc(
+                    str((last_6h_snap or {}).get("created_at") or ""),
+                    now_utc - timedelta(days=365),
+                )
+                if (now_utc - last_6h_at).total_seconds() >= 6 * 60 * 60:
+                    need_summary = True
+                    trigger_reason = "赛前6小时周期情报校准"
+                    narrative_mode = "PREMATCH_6H"
 
         elif norm_status in ("IN_PLAY", "PAUSED"):
             need_summary = True
@@ -5097,6 +5108,53 @@ async def execute_single_match_update(
     # Keep an append-only per-match event ledger: some providers return only a
     # rolling event window, so replacing this list could replay old goal events.
     current_seen_uids = sorted(prev_seen_uids | {e["uid"] for e in all_events})
+
+    # Poll the lightweight match feed on /tick so major events can be detected
+    # promptly, but only run Bayesian/model updates at the user's defined
+    # schedule: kickoff, each 15-minute bucket, halftime, second-half restart,
+    # every minute from 75', and immediately for a newly observed major event.
+    if not is_manual_force and norm_status in ("IN_PLAY", "PAUSED"):
+        prev_score_pair = (
+            int(prev_match.get("home_score") or 0),
+            int(prev_match.get("away_score") or 0),
+        )
+        score_changed = (home_score, away_score) != prev_score_pair
+        status_changed = prev_match.get("status") != norm_status
+        last_min = int(last_auto_snap.get("minute") or 0) if last_auto_snap else 0
+        current_period_bucket = max(0, minute_val // 15)
+        periodic_live_tick = (
+            norm_status == "IN_PLAY"
+            and minute_val >= 15
+            and current_period_bucket not in completed_periodic_buckets
+        )
+        late_game_tick = norm_status == "IN_PLAY" and minute_val >= 75 and minute_val != last_min
+        halftime_tick = norm_status == "PAUSED" and (
+            status_changed or "HALFTIME" not in completed_auto_modes
+        )
+        kickoff_tick = (
+            status_changed
+            and prev_match.get("status") == "SCHEDULED"
+            and norm_status == "IN_PLAY"
+        )
+        second_half_restart_tick = (
+            status_changed
+            and norm_status == "IN_PLAY"
+            and minute_val >= 45
+            and (
+                prev_match.get("status") == "PAUSED"
+                or "HALFTIME" in completed_auto_modes
+            )
+        )
+        if not (
+            new_events
+            or score_changed
+            or halftime_tick
+            or kickoff_tick
+            or second_half_restart_tick
+            or late_game_tick
+            or periodic_live_tick
+        ):
+            return None
 
     observation_interval_minutes = 0.0
     if last_snap and last_snap.get("created_at"):
