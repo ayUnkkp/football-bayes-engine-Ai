@@ -3031,17 +3031,84 @@ async def fetch_team_recent_form(
             pass
         await asyncio.sleep(0.12)
 
+    # ESPN schedule data is preferred, but it can be incomplete or temporarily
+    # unavailable. In that case, recover recent finished fixtures from DFIS'
+    # already-stored match history instead of silently returning league-average
+    # lambdas for every team.
+    db_rows_used = 0
+    if len(completed) < 5:
+        seen_fixtures = {
+            (x["dt"].date().isoformat(), str(x.get("opp_name") or "").strip().casefold(),
+             int(x["gf"]), int(x["ga"]))
+            for x in completed
+        }
+        target_name = str(team_name or "").strip().casefold()
+        for db_id, row in (existing_matches or {}).items():
+            if len(completed) >= 5:
+                break
+            if str(row.get("status") or "").upper() != "FINISHED":
+                continue
+            if str(row.get("match_id") or db_id) == str(match_id if "match_id" in locals() else ""):
+                continue
+            row_date = row.get("match_date")
+            if not row_date:
+                continue
+            row_dt = _parse_iso_utc(str(row_date))
+            if row_dt >= cutoff_dt:
+                continue
+            home_name = str(row.get("home_team") or "").strip()
+            away_name = str(row.get("away_team") or "").strip()
+            is_home = home_name.casefold() == target_name
+            is_away = away_name.casefold() == target_name
+            if not is_home and not is_away:
+                continue
+            gf = _parse_score(row.get("home_score") if is_home else row.get("away_score"))
+            ga = _parse_score(row.get("away_score") if is_home else row.get("home_score"))
+            if gf is None or ga is None:
+                continue
+            opp_name = away_name if is_home else home_name
+            fixture_key = (row_dt.date().isoformat(), opp_name.casefold(), gf, ga)
+            if fixture_key in seen_fixtures:
+                continue
+            seen_fixtures.add(fixture_key)
+            has_red = False
+            rot_cnt = None
+            row_match_id = str(row.get("match_id") or db_id)
+            for snap in (existing_snaps or {}).get(row_match_id, []):
+                meta = (snap.get("top_scores") or {}).get("_dfis_meta") or {}
+                if int(meta.get("red_h") or 0) > 0 or int(meta.get("red_a") or 0) > 0:
+                    has_red = True
+                rc = meta.get("home_rotation_count") if is_home else meta.get("away_rotation_count")
+                if rc is not None:
+                    rot_cnt = rc
+            venue_cn = "主场" if is_home else "客场"
+            completed.append({
+                "dt": row_dt,
+                "line": f"[DFIS历史] {team_name}{venue_cn} {gf}:{ga} {opp_name}",
+                "gf": gf, "ga": ga, "slug": "db_history",
+                "is_home": is_home, "opp_name": opp_name,
+                "rotated_count": rot_cnt, "has_red": has_red,
+            })
+            db_rows_used += 1
+
     if not completed:
         return empty_res
 
     completed.sort(key=lambda x: x["dt"], reverse=True)
-    return compute_context_weighted_form_stats(
+    result = compute_context_weighted_form_stats(
         completed_matches=completed[:5],
         target_league_slug=league_slug,
         target_is_home=target_is_home,
         target_dt=cutoff_dt,
         ratings_map=ratings_map,
     )
+    result["matches_used"] = min(5, len(completed))
+    result["source"] = (
+        "espn+dfis_history" if db_rows_used and any(x.get("slug") != "db_history" for x in completed)
+        else ("dfis_history" if db_rows_used else "espn")
+    )
+    result["db_history_matches_used"] = db_rows_used
+    return result
 
 
 def _strip_html(raw: str) -> str:
