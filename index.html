@@ -1310,7 +1310,7 @@
               <section class="rounded-xl border border-emerald-500/35 bg-gradient-to-r from-emerald-950/35 via-slate-950/80 to-slate-900/90 p-3 sm:p-4 space-y-2.5">
                 <div class="flex items-center justify-between gap-2">
                   <div class="text-xs sm:text-sm font-bold text-emerald-300">DFIS 最可能比分</div>
-                  <span class="px-2 py-0.5 rounded-full text-[10px] border border-emerald-500/35 bg-emerald-500/10 text-emerald-300">联合矩阵 Top 1</span>
+                  <span class="px-2 py-0.5 rounded-full text-[10px] border border-emerald-500/35 bg-emerald-500/10 text-emerald-300">联合分布 Top 1</span>
                 </div>
                 <div class="flex flex-wrap items-end justify-between gap-3">
                   <div class="flex items-baseline gap-2">
@@ -1318,7 +1318,7 @@
                     <span class="text-[11px] text-emerald-300">${directionText}</span>
                   </div>
                   <div class="text-right">
-                    <div class="text-[10px] text-slate-400">该比分在数学矩阵中的概率</div>
+                    <div class="text-[10px] text-slate-400">该比分在联合比分分布中的概率</div>
                     <div class="text-sm font-bold text-emerald-200">${fmtFinePct(scoreProbability, false)}</div>
                   </div>
                 </div>
@@ -1333,9 +1333,9 @@
                   </div>
                 </div>
                 <div class="text-[10px] sm:text-[11px] text-slate-400 leading-relaxed">
-                  数学矩阵 Top 1：<span class="text-slate-200 font-semibold">${reality.model_top_score || "--"}</span>
+                  联合比分分布 Top 1：<span class="text-slate-200 font-semibold">${reality.model_top_score || "--"}</span>
                   （${fmtFinePct(topProbability, false)}）·
-                  ${sameAsTop ? "本比分即数学矩阵 Top 1" : "与矩阵 Top 1 不同"}。
+                  ${sameAsTop ? "本比分即联合分布 Top 1" : "与矩阵 Top 1 不同"}。
                   选择规则：直接选择联合比分矩阵中精确比分概率最高者；胜平负方向与双方 λ 仅作辅助解释，不强制改写比分。不会修改上方任何概率。
                 </div>
               </section>
