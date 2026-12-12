@@ -475,7 +475,12 @@
 
     function fmtFinePct(v, compact = false) {
       const pct = Number(v || 0) * 100;
-      if (pct <= 0 || pct < 0.05) {
+      // An exact zero is a structural zero (or a value rounded to zero),
+      // not merely a tiny positive probability. Keep it visually distinct.
+      if (pct <= 0) {
+        return "0.00%";
+      }
+      if (pct < 0.05) {
         return compact ? "<0.05%" : "小于 0.05%";
       }
       if (pct < 1.0) {
@@ -1220,6 +1225,24 @@
       const bayesRateA = Number(meta.bayes_creation_state_a?.posterior_rate_per_90 ?? 1);
       const finishRateH = Number(meta.bayes_finishing_state_h?.conversion_rate ?? 0.30);
       const finishRateA = Number(meta.bayes_finishing_state_a?.conversion_rate ?? 0.30);
+      const bayesDiag = {
+        h: {
+          deltaXg: Number(meta.d_proxy_xg_h ?? 0),
+          reliability: Number(meta.creation_reliability_h ?? meta.bayes_creation_state_h?.evidence_reliability ?? 0),
+          addedSot: Number(meta.d_finishing_sot_h ?? 0),
+          addedGoals: Number(meta.d_non_pen_goals_h ?? 0) + Number(meta.d_penalty_goals_h ?? 0),
+          lastMinute: Number(meta.bayes_creation_state_h?.last_minute ?? meta.bayes_creation_minute ?? 0),
+          exposure: Number(meta.bayes_creation_state_h?.exposure_min_added ?? 0)
+        },
+        a: {
+          deltaXg: Number(meta.d_proxy_xg_a ?? 0),
+          reliability: Number(meta.creation_reliability_a ?? meta.bayes_creation_state_a?.evidence_reliability ?? 0),
+          addedSot: Number(meta.d_finishing_sot_a ?? 0),
+          addedGoals: Number(meta.d_non_pen_goals_a ?? 0) + Number(meta.d_penalty_goals_a ?? 0),
+          lastMinute: Number(meta.bayes_creation_state_a?.last_minute ?? meta.bayes_creation_minute ?? 0),
+          exposure: Number(meta.bayes_creation_state_a?.exposure_min_added ?? 0)
+        }
+      };
       const bayesHTML = hasBayes ? `
         <div class="mt-2.5 rounded-xl border border-violet-500/30 bg-violet-950/20 p-3 sm:p-3.5 space-y-2">
           <div class="flex items-center justify-between gap-2">
@@ -1233,6 +1256,11 @@
               <div class="text-[10px] text-slate-400">转化率 ${(finishRateH * 100).toFixed(1)}%</div>
               <div class="text-[10px] text-violet-200">创造修正 ×${bayesCreationH.toFixed(3)}</div>
               <div class="text-[10px] text-emerald-200">综合修正 ×${bayesAttackH.toFixed(3)}</div>
+              <div class="mt-1 pt-1 border-t border-slate-800 text-[9px] text-slate-400 leading-relaxed">
+                本次新增代理xG +${bayesDiag.h.deltaXg.toFixed(3)} · 证据可信度 ${(bayesDiag.h.reliability * 100).toFixed(0)}%<br>
+                新增射正 ${bayesDiag.h.addedSot.toFixed(1)} · 新增进球 ${bayesDiag.h.addedGoals.toFixed(0)}<br>
+                后验更新至 ${bayesDiag.h.lastMinute.toFixed(0)}' · 有效暴露 ${bayesDiag.h.exposure.toFixed(1)} 分钟
+              </div>
             </div>
             <div class="rounded-lg bg-slate-950/65 border border-slate-800 p-2">
               <div class="text-[10px] text-slate-400">客队 · 创造强度</div>
@@ -1240,6 +1268,11 @@
               <div class="text-[10px] text-slate-400">转化率 ${(finishRateA * 100).toFixed(1)}%</div>
               <div class="text-[10px] text-violet-200">创造修正 ×${bayesCreationA.toFixed(3)}</div>
               <div class="text-[10px] text-emerald-200">综合修正 ×${bayesAttackA.toFixed(3)}</div>
+              <div class="mt-1 pt-1 border-t border-slate-800 text-[9px] text-slate-400 leading-relaxed">
+                本次新增代理xG +${bayesDiag.a.deltaXg.toFixed(3)} · 证据可信度 ${(bayesDiag.a.reliability * 100).toFixed(0)}%<br>
+                新增射正 ${bayesDiag.a.addedSot.toFixed(1)} · 新增进球 ${bayesDiag.a.addedGoals.toFixed(0)}<br>
+                后验更新至 ${bayesDiag.a.lastMinute.toFixed(0)}' · 有效暴露 ${bayesDiag.a.exposure.toFixed(1)} 分钟
+              </div>
             </div>
           </div>
           <div class="text-[10px] leading-relaxed text-slate-400">
