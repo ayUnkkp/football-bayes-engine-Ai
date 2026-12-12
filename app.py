@@ -23,6 +23,7 @@ from learning_queue import finished_matches_pending_learning
 from comeback_momentum import comeback_features
 from lead_fragility import lead_fragility_features
 from snapshot_persistence import ensure_successful_writes
+from player_performance import extract_player_match_performances
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -4532,8 +4533,13 @@ async def persist_match_feature_archive(
         or prematch_meta.get("opponent_matchup")
         or {}
     )
+    player_performances = final_meta.get("player_match_performances") or {}
     feature_data = {
         "opponent_matchup": matchup_context,
+        "player_performances": player_performances,
+        "player_performance_count": len(player_performances),
+        "player_performance_source": final_meta.get("player_performance_source"),
+        "player_performance_status": final_meta.get("player_performance_status"),
         "home_starters": prematch_meta.get("home_starters") or final_meta.get("home_starters") or [],
         "away_starters": prematch_meta.get("away_starters") or final_meta.get("away_starters") or [],
         "home_bench": prematch_meta.get("home_bench") or final_meta.get("home_bench") or [],
@@ -5472,6 +5478,49 @@ async def execute_single_match_update(
             prev_match["status"] = "FINISHED"
             prev_match["home_score"] = home_score
             prev_match["away_score"] = away_score
+            # A light /tick pass can detect the final whistle without entering
+            # the full prediction path. Fetch the match summary here so player
+            # match statistics are not skipped on that route.
+            if clean_espn_id.isdigit() and league_slug != "db_fallback" and match_snaps:
+                try:
+                    final_sum_url = f"{ESPN_BASE}/{league_slug}/summary?event={clean_espn_id}"
+                    final_sum_resp = await client.get(
+                        final_sum_url, timeout=8.0, headers=ESPN_HEADERS
+                    )
+                    if final_sum_resp.status_code == 200:
+                        final_summary = final_sum_resp.json()
+                        final_player_performances = extract_player_match_performances(
+                            final_summary, home_team_id
+                        )
+                        final_snap = match_snaps[-1]
+                        final_top_scores = dict(final_snap.get("top_scores") or {})
+                        final_meta = dict(final_top_scores.get("_dfis_meta") or {})
+                        final_meta["player_match_performances"] = final_player_performances
+                        final_meta["player_performance_status"] = (
+                            "collected" if final_player_performances else "no_player_rows"
+                        )
+                        final_meta["player_performance_source"] = (
+                            "ESPN_summary_boxscore.players" if final_player_performances else None
+                        )
+                        final_meta["player_performance_collected_at"] = now_utc.isoformat()
+                        final_top_scores["_dfis_meta"] = final_meta
+                        final_snap["top_scores"] = final_top_scores
+                        final_created_at = str(final_snap.get("created_at") or "")
+                        if final_created_at:
+                            final_filter = (
+                                f"match_id=eq.{urllib.parse.quote(str(final_snap.get('match_id') or match_id), safe='')}"
+                                f"&created_at=eq.{urllib.parse.quote(final_created_at, safe='')}"
+                            )
+                            final_patch = await client.patch(
+                                f"{SUPABASE_URL}/rest/v1/prediction_snapshots?{final_filter}",
+                                headers=supa_headers(),
+                                json={"top_scores": final_top_scores},
+                            )
+                            ensure_successful_writes(
+                                (("final player performance snapshot patch", final_patch),), match_id
+                            )
+                except Exception as exc:
+                    print(f"[PLAYER_PERFORMANCE] final summary fetch failed for {match_id}: {type(exc).__name__}: {exc}")
             await persist_learned_match(client, prev_match, match_snaps, ratings_map)
         return None
 
@@ -5506,6 +5555,7 @@ async def execute_single_match_update(
 
     # Extract official starters and substitutes before calculating prematch lambdas.
     box_stats = extract_all_boxscore_stats(summary_data, home_team_id)
+    box_stats["player_match_performances"] = extract_player_match_performances(summary_data, home_team_id)
     box_stats["league_slug"] = league_slug
     box_stats["team_ids"] = [home_team_id, away_team_id]
     player_profiles = await fetch_espn_player_profiles(client, league_slug, summary_data, box_stats)
@@ -6176,6 +6226,16 @@ async def execute_single_match_update(
         "rationale_desc": rationale_desc,
         "flags": ["manual_force" if is_manual_force else "ok"],
     }
+    if norm_status == "FINISHED":
+        player_performances = box_stats.get("player_match_performances") or {}
+        meta_payload["player_match_performances"] = player_performances
+        meta_payload["player_performance_status"] = (
+            "collected" if player_performances else "no_player_rows"
+        )
+        meta_payload["player_performance_source"] = (
+            "ESPN_summary_boxscore.players" if player_performances else None
+        )
+        meta_payload["player_performance_collected_at"] = now_utc.isoformat()
     meta_payload.update(pxg_payload)
     meta_payload.update(bayes_creation_payload)
     meta_payload.update(pressure_payload)
