@@ -31,7 +31,7 @@ def feature_vector(example: Dict[str, Any]) -> List[float]:
     league = str(example.get("league") or "").lower()
     is_cup = float(any(x in league for x in ("cup", "copa", "coppa", "pokal", "杯")))
     is_europe = float(any(x in league for x in ("uefa", "champions", "europa", "欧冠", "欧联")))
-    return [1.0, math.log(lh), math.log(la), ph - pa, pd, is_cup, is_europe]
+    return [1.0, math.log(lh), math.log(la), is_cup, is_europe]
 
 
 def _targets(example: Dict[str, Any]) -> Optional[Tuple[float, float]]:
@@ -104,8 +104,7 @@ def train_residual_model(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
 
     return {
         "enabled": True, "version": MODEL_VERSION, "sample_count": n,
-        "validation_count": len(valid), "features": ["intercept", "log_lambda_h",
-        "log_lambda_a", "home_away_probability_gap", "draw_probability", "cup", "europe"],
+        "validation_count": len(valid), "features": ["intercept", "log_lambda_h", "log_lambda_a", "cup", "europe"],
         "beta_h": [float(x) for x in full_h], "beta_a": [float(x) for x in full_a],
         "validation_baseline_mse": round(base_mse, 6),
         "validation_model_mse": round(model_mse, 6),
@@ -122,8 +121,6 @@ def apply_residual_model(model: Optional[Dict[str, Any]], lam_h: float, lam_a: f
         "prematch_lambda_h": lam_h, "prematch_lambda_a": lam_a,
         "league": league,
     }), dtype=float)
-    # Probability features are not available in the lambda-only interface; the
-    # fitted model's probability coefficients are therefore intentionally neutral.
     bh = np.asarray(model.get("beta_h") or [], dtype=float)
     ba = np.asarray(model.get("beta_a") or [], dtype=float)
     if len(bh) != len(x) or len(ba) != len(x):
