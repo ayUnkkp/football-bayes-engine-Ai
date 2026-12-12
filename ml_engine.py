@@ -154,6 +154,12 @@ def _feature_schema(example: Dict[str, Any]) -> Tuple[List[float], List[str]]:
     for key, scale in scalar_fields:
         add(key, matchup.get(key), scale)
     for side_name in ("home", "away"):
+        discipline = _dict(matchup.get(f"{side_name}_discipline_profile"))
+        for key, scale in (("yellow_per_match", 2.0), ("red_per_match", 0.25),
+                           ("fouls_per_match", 15.0), ("matches", 20.0)):
+            add(f"{side_name}_discipline_{key}", discipline.get(key), scale,
+                0.0, 3.0)
+    for side_name in ("home", "away"):
         add(f"{side_name}_context_factor", pc.get(f"{side_name}_context_factor"), 0.20)
         add(f"{side_name}_lineup_factor", pc.get(f"{side_name}_lineup_factor"), 0.20)
 
