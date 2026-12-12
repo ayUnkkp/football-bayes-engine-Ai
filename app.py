@@ -17,6 +17,8 @@ from matchup_backtest import evaluate_opponent_matchup_rows
 from probability_backtest import evaluate_probability_archive
 from form_adjustment import calculate_recent_form_lambdas
 from match_context import apply_pre_match_context, team_schedule_context
+from bayesian_evidence import reconcile_delayed_goal_sot
+from learning_queue import finished_matches_pending_learning
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -1287,18 +1289,7 @@ def compute_incremental_proxy_xg(
             elif side_k == "AWAY":
                 non_pen_goals_a += 1
 
-    # A scored shot is not counted again as chance-creation evidence.
-    eff_sot_h = max(0.0, d_sot_h - pen_goals_h - non_pen_goals_h)
-    eff_sot_a = max(0.0, d_sot_a - pen_goals_a - non_pen_goals_a)
-
     late_factor = clamp(1.0 - max(0.0, (float(minute) - 75.0) / 150.0), 0.90, 1.0)
-    d_pxg_h = (eff_sot_h * 0.105 + d_nonsot_h * 0.018) * late_factor
-    d_pxg_a = (eff_sot_a * 0.105 + d_nonsot_a * 0.018) * late_factor
-    d_pxg_h = round(clamp(d_pxg_h, 0.0, 2.2), 3)
-    d_pxg_a = round(clamp(d_pxg_a, 0.0, 2.2), 3)
-
-    proxy_xg_h = round(clamp(prev_pxg_h + d_pxg_h, 0.0, 8.0), 3)
-    proxy_xg_a = round(clamp(prev_pxg_a + d_pxg_a, 0.0, 8.0), 3)
 
     def _creation_reliability(side: str) -> float:
         has_shots = stats.get(f"shots_{side}") is not None
@@ -1309,9 +1300,48 @@ def compute_incremental_proxy_xg(
             return 0.35
         return 0.0
 
+    # Reconcile a goal event that arrives after its SOT counter. The helper
+    # remembers only unresolved SOT evidence, so a delayed goal retracts the
+    # exact proxy-xG contribution previously assigned to that shot.
+    rel_h = _creation_reliability("h")
+    rel_a = _creation_reliability("a")
+    sot_h = reconcile_delayed_goal_sot(
+        prev_meta, "h", d_sot_h, pen_goals_h + non_pen_goals_h,
+        0.105 * late_factor, rel_h,
+    )
+    sot_a = reconcile_delayed_goal_sot(
+        prev_meta, "a", d_sot_a, pen_goals_a + non_pen_goals_a,
+        0.105 * late_factor, rel_a,
+    )
+    d_pxg_h = round(clamp(
+        sot_h["new_creation_sot"] * 0.105 * late_factor + d_nonsot_h * 0.018 * late_factor,
+        0.0, 2.2,
+    ), 3)
+    d_pxg_a = round(clamp(
+        sot_a["new_creation_sot"] * 0.105 * late_factor + d_nonsot_a * 0.018 * late_factor,
+        0.0, 2.2,
+    ), 3)
+    correction_xg_h = round(sot_h["correction_xg"], 6)
+    correction_xg_a = round(sot_a["correction_xg"], 6)
+    correction_weighted_h = round(sot_h["correction_weighted_xg"], 6)
+    correction_weighted_a = round(sot_a["correction_weighted_xg"], 6)
+
+    proxy_xg_h = round(clamp(prev_pxg_h + d_pxg_h - correction_xg_h, 0.0, 8.0), 3)
+    proxy_xg_a = round(clamp(prev_pxg_a + d_pxg_a - correction_xg_a, 0.0, 8.0), 3)
+
     return {
         "d_proxy_xg_h": d_pxg_h,
         "d_proxy_xg_a": d_pxg_a,
+        "d_proxy_xg_correction_h": correction_weighted_h,
+        "d_proxy_xg_correction_a": correction_weighted_a,
+        "proxy_xg_correction_h": correction_xg_h,
+        "proxy_xg_correction_a": correction_xg_a,
+        "bayes_pending_creation_sot_h": sot_h["pending_sot"],
+        "bayes_pending_creation_sot_a": sot_a["pending_sot"],
+        "bayes_pending_creation_xg_h": sot_h["pending_xg"],
+        "bayes_pending_creation_xg_a": sot_a["pending_xg"],
+        "bayes_pending_creation_weighted_xg_h": sot_h["pending_weighted_xg"],
+        "bayes_pending_creation_weighted_xg_a": sot_a["pending_weighted_xg"],
         "proxy_xg_h": proxy_xg_h,
         "proxy_xg_a": proxy_xg_a,
         "proxy_xg_total": round(proxy_xg_h + proxy_xg_a, 3),
@@ -1321,8 +1351,8 @@ def compute_incremental_proxy_xg(
         "d_non_pen_goals_a": non_pen_goals_a,
         "d_penalty_goals_h": pen_goals_h,
         "d_penalty_goals_a": pen_goals_a,
-        "creation_reliability_h": _creation_reliability("h"),
-        "creation_reliability_a": _creation_reliability("a"),
+        "creation_reliability_h": rel_h,
+        "creation_reliability_a": rel_a,
     }
 
 def extract_all_boxscore_stats(summary_data: Dict[str, Any], home_team_id: str) -> Dict[str, Any]:
@@ -2368,6 +2398,8 @@ def update_bayesian_creation_state(
     d_penalty_goals_a: int = 0,
     creation_reliability_h: float = 0.65,
     creation_reliability_a: float = 0.65,
+    d_proxy_xg_correction_h: float = 0.0,
+    d_proxy_xg_correction_a: float = 0.0,
 ) -> Dict[str, Any]:
     """
     Maintain separate posteriors for chance creation and finishing conversion.
@@ -2383,9 +2415,9 @@ def update_bayesian_creation_state(
     legacy_minute = float(prev_meta.get("bayes_creation_minute", 0.0) or 0.0)
 
     result: Dict[str, Any] = {}
-    for side, delta_xg, delta_sot, delta_goals, delta_penalty_goals, reliability in (
-        ("h", d_proxy_xg_h, d_finishing_sot_h, d_non_pen_goals_h, d_penalty_goals_h, creation_reliability_h),
-        ("a", d_proxy_xg_a, d_finishing_sot_a, d_non_pen_goals_a, d_penalty_goals_a, creation_reliability_a),
+    for side, delta_xg, delta_sot, delta_goals, delta_penalty_goals, reliability, correction_xg in (
+        ("h", d_proxy_xg_h, d_finishing_sot_h, d_non_pen_goals_h, d_penalty_goals_h, creation_reliability_h, d_proxy_xg_correction_h),
+        ("a", d_proxy_xg_a, d_finishing_sot_a, d_non_pen_goals_a, d_penalty_goals_a, creation_reliability_a, d_proxy_xg_correction_a),
     ):
         old_creation = prev_meta.get(f"bayes_creation_state_{side}") or {}
         alpha = max(0.01, float(old_creation.get("alpha", prior_alpha)))
@@ -2399,6 +2431,9 @@ def update_bayesian_creation_state(
         if reliability > 0.0:
             alpha += reliability * max(0.0, float(delta_xg or 0.0))
             beta += reliability * (elapsed_min / 90.0)
+        # A late-arriving goal can reclassify a previously counted SOT.
+        # Its stored weighted evidence is removed exactly once; never below prior.
+        alpha = max(prior_alpha, alpha - max(0.0, float(correction_xg or 0.0)))
         posterior_rate = alpha / beta
         creation_ratio = posterior_rate / (prior_alpha / prior_beta)
         creation_multiplier = clamp(creation_ratio, 0.80, 1.25)
@@ -4803,7 +4838,9 @@ async def execute_single_match_update(
 
     prev_seen_uids = set(prev_meta.get("seen_event_uids") or [])
     new_events = [e for e in all_events if e["uid"] not in prev_seen_uids]
-    current_seen_uids = [e["uid"] for e in all_events]
+    # Keep an append-only per-match event ledger: some providers return only a
+    # rolling event window, so replacing this list could replay old goal events.
+    current_seen_uids = sorted(prev_seen_uids | {e["uid"] for e in all_events})
 
     pxg_payload = compute_incremental_proxy_xg(
         minute=minute_val,
@@ -4824,6 +4861,8 @@ async def execute_single_match_update(
         d_penalty_goals_a=pxg_payload["d_penalty_goals_a"],
         creation_reliability_h=pxg_payload["creation_reliability_h"],
         creation_reliability_a=pxg_payload["creation_reliability_a"],
+        d_proxy_xg_correction_h=pxg_payload["d_proxy_xg_correction_h"],
+        d_proxy_xg_correction_a=pxg_payload["d_proxy_xg_correction_a"],
     )
     # The hazard uses the combined posterior; pure creation remains separately stored.
     bayes_attack_mod_h = bayes_creation_payload["bayes_attack_multiplier_h"]
@@ -6064,12 +6103,16 @@ async def run_tick():
             *[fetch_league_events(slug, cn) for slug, cn in LEAGUES]
         )
 
+        processed_scoreboard_match_ids = set()
         for league_slug, league_cn, league_ok, events_by_id, last_err in league_results:
             if not league_ok:
                 errors.append(last_err or f"{league_slug} scoreboard failed")
                 continue
 
             for ev in events_by_id.values():
+                event_id = str(ev.get("id") or "")
+                if event_id:
+                    processed_scoreboard_match_ids.update({event_id, f"espn_{event_id}"})
                 scanned_count += 1
                 try:
                     triggered = await execute_single_match_update(
@@ -6089,11 +6132,35 @@ async def run_tick():
                 except Exception as exc:
                     errors.append(f"event {ev.get('id')} err: {exc}")
 
+        # Scoreboards stop returning old fixtures after the match day. Retry every
+        # persisted FINISHED/unlearned row so a missing prematch snapshot or a
+        # transient Supabase failure cannot permanently strand post-match learning.
+        postmatch_learning_results: List[Dict[str, Any]] = []
+        pending_finished = finished_matches_pending_learning(
+            existing_matches.values(),
+            processed_match_ids=processed_scoreboard_match_ids,
+        )
+        for finished_row in pending_finished:
+            match_id = str(finished_row["match_id"])
+            try:
+                result = await persist_learned_match(
+                    client=client,
+                    match_row=finished_row,
+                    snaps=existing_snaps.get(match_id) or [],
+                    ratings_map=ratings_map,
+                )
+                if result:
+                    postmatch_learning_results.append(result)
+            except Exception as exc:
+                errors.append(f"postmatch learning retry {match_id} err: {type(exc).__name__}: {exc}")
+
     return {
         "status": "ok",
         "time": now_utc.isoformat(),
         "matches_scanned": scanned_count,
         "triggered_count": len(triggered_events),
+        "postmatch_learning_retry_count": len(postmatch_learning_results),
+        "postmatch_learning_results": postmatch_learning_results,
         "events": triggered_events,
         "errors": errors,
     }
