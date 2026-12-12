@@ -59,68 +59,82 @@ def _lineup_value(side: Dict[str, Any], key: str) -> Any:
 
 
 def _feature_schema(example: Dict[str, Any]) -> Tuple[List[float], List[str]]:
+    """One deterministic, pre-kickoff-only feature contract for train and inference.
+
+    Outcome, final score, live events and full-time box-score fields are deliberately
+    excluded. Missing inputs have explicit flags; an observed zero remains observed.
+    """
     league = str(example.get("league") or "").lower()
     is_cup = float(any(x in league for x in ("cup", "copa", "coppa", "pokal", "杯")))
     is_europe = float(any(x in league for x in ("uefa", "champions", "europa", "欧冠", "欧联")))
-
     matchup = _dict(example.get("opponent_matchup"))
-    # In inference, context is passed directly as opponent_matchup; in archive
-    # it is stored under the same key. Both therefore resolve identically.
     pc = _dict(matchup.get("pre_match_context"))
-    hl = _dict(pc.get("home_lineup_context"))
-    al = _dict(pc.get("away_lineup_context"))
-    hs = _dict(pc.get("home_schedule"))
-    aws = _dict(pc.get("away_schedule"))
 
-    names = ["intercept", "log_lambda_home", "log_lambda_away", "is_cup", "is_europe"]
-    values = [
+    names: List[str] = ["intercept", "log_lambda_home", "log_lambda_away", "is_cup", "is_europe"]
+    values: List[float] = [
         1.0,
         math.log(max(0.20, _num(example.get("ml_base_lambda_h", example.get("prematch_lambda_h")), 1.45))),
         math.log(max(0.20, _num(example.get("ml_base_lambda_a", example.get("prematch_lambda_a")), 1.15))),
         is_cup, is_europe,
     ]
 
-    # Team strength and lineup composition: all are pre-match snapshots.
+    def add(key: str, raw: Any, scale: float = 1.0,
+            low: float = -3.0, high: float = 3.0) -> None:
+        pair = _value_and_missing(raw, scale=scale, low=low, high=high)
+        names.extend([key, f"{key}_missing"])
+        values.extend(pair)
+
+    # Team strength, role-specific lineup quality, bench depth and rotation.
     lineup_keys = (
-        "attack_index", "creation_index", "finishing_index", "defense_index",
-        "progression_index", "bench_attack_index", "bench_defense_index",
-        "avg_fitness", "rotation_count", "key_starters_in_count",
+        ("strength_index", 0.15), ("delta_from_baseline", 0.15),
+        ("attack_index", 0.15), ("creation_index", 0.15),
+        ("finishing_index", 0.15), ("defense_index", 0.15),
+        ("progression_index", 0.15), ("bench_strength_index", 0.15),
+        ("bench_attack_index", 0.15), ("bench_defense_index", 0.15),
+        ("avg_fitness", 0.15), ("starter_count", 11.0),
+        ("bench_count", 9.0), ("rotation_count", 5.0),
+        ("key_starters_in_count", 8.0),
     )
-    for side_name, side in (("home", hl), ("away", al)):
-        for key in lineup_keys:
+    for side_name in ("home", "away"):
+        side = _dict(pc.get(f"{side_name}_lineup_context"))
+        for key, scale in lineup_keys:
             raw = _lineup_value(side, key)
-            if key.endswith("_index") or key == "avg_fitness":
+            if key.endswith("_index") or key in ("avg_fitness", "strength_index"):
                 raw = None if raw is None else _num(raw) - 1.0
-                scale = 0.15
-            else:
-                scale = 5.0 if key == "rotation_count" else 8.0
-            pair = _value_and_missing(raw, scale=scale)
-            names.extend([f"{side_name}_{key}", f"{side_name}_{key}_missing"])
-            values.extend(pair)
+            add(f"{side_name}_{key}", raw, scale)
+        add(f"{side_name}_lineup_available", float(bool(side.get("available"))), 1.0, 0.0, 1.0)
+        add(f"{side_name}_lineup_confidence_observed",
+            1.0 if str(side.get("confidence") or "").lower() == "observed" else None, 1.0, 0.0, 1.0)
 
-    # Schedule load is included only when the source explicitly marks it usable.
-    for side_name, side in (("home", hs), ("away", aws)):
-        available = bool(side.get("available"))
-        for key, scale in (("rest_days", 7.0), ("matches_last_7d", 5.0)):
-            raw = side.get(key) if available else None
-            pair = _value_and_missing(raw, scale=scale, low=-2.0, high=2.0)
-            names.extend([f"{side_name}_{key}", f"{side_name}_{key}_missing"])
-            values.extend(pair)
+    # Rest, congestion and fatigue: only use values when the source says available.
+    for side_name in ("home", "away"):
+        schedule = _dict(pc.get(f"{side_name}_schedule"))
+        available = bool(schedule.get("available"))
+        add(f"{side_name}_rest_days", schedule.get("rest_days") if available else None, 7.0, -2.0, 2.0)
+        add(f"{side_name}_matches_last_7d", schedule.get("matches_last_7d") if available else None, 5.0, 0.0, 2.0)
+        add(f"{side_name}_fatigue_factor", pc.get(f"{side_name}_fatigue_factor"), 0.10, -1.0, 1.0)
 
-    # Attack style has its own availability/reliability signal.
+    # Team attack style and sample reliability.
     for side_name in ("home", "away"):
         style = _dict(pc.get(f"{side_name}_attack_style"))
-        raw = style.get("index") if style.get("available", style.get("index") is not None) else None
-        pair = _value_and_missing(None if raw is None else _num(raw) - 1.0, scale=0.20)
-        names.extend([f"{side_name}_attack_style", f"{side_name}_attack_style_missing"])
-        values.extend(pair)
-        reliability = style.get("reliability")
-        pair = _value_and_missing(reliability, scale=1.0, low=0.0, high=1.0)
-        names.extend([f"{side_name}_style_reliability", f"{side_name}_style_reliability_missing"])
-        values.extend(pair)
+        add(f"{side_name}_attack_style_index",
+            _num(style.get("index")) - 1.0 if style.get("available") and style.get("index") is not None else None,
+            0.20)
+        add(f"{side_name}_attack_style_reliability", style.get("reliability"), 1.0, 0.0, 1.0)
+        add(f"{side_name}_attack_style_matches", style.get("matches"), 20.0, 0.0, 3.0)
 
-    # Dynamic team ratings and recent form are part of the same pre-match context.
+    # Injury/availability summaries are accepted only from explicit prematch context.
+    injury = _dict(pc.get("injury_context"))
+    for side_name in ("home", "away"):
+        item = _dict(injury.get(side_name))
+        add(f"{side_name}_injury_count", item.get("count"), 5.0, 0.0, 3.0)
+        add(f"{side_name}_key_absence_count", item.get("key_absence_count"), 3.0, 0.0, 3.0)
+        add(f"{side_name}_injury_reliability", item.get("reliability"), 1.0, 0.0, 1.0)
+
+    # Opponent-adjusted team ratings, recent attack/defence form and reliability.
     scalar_fields = (
+        ("home_attack_strength_raw", 0.25), ("home_defense_weakness_raw", 0.25),
+        ("away_attack_strength_raw", 0.25), ("away_defense_weakness_raw", 0.25),
         ("home_attack_effective", 0.25), ("home_defense_weakness_effective", 0.25),
         ("away_attack_effective", 0.25), ("away_defense_weakness_effective", 0.25),
         ("home_recent_attack_factor", 0.20), ("home_recent_defence_factor", 0.20),
@@ -130,22 +144,32 @@ def _feature_schema(example: Dict[str, Any]) -> Tuple[List[float], List[str]]:
         ("home_recent_form_reliability", 1.0), ("home_recent_defence_reliability", 1.0),
         ("away_recent_form_reliability", 1.0), ("away_recent_defence_reliability", 1.0),
         ("home_lambda_adjustment_factor", 0.20), ("away_lambda_adjustment_factor", 0.20),
+        ("home_matchup_factor", 0.20), ("away_matchup_factor", 0.20),
         ("head_to_head_home_signal", 1.0), ("head_to_head_away_signal", 1.0),
-        ("head_to_head_reliability", 1.0),
+        ("head_to_head_reliability", 1.0), ("head_to_head_matches_used", 10.0),
+        ("home_matches_learned", 20.0), ("away_matches_learned", 20.0),
+        ("matchup_rating_weight", 1.0),
+        ("league_avg_home_goals", 2.0), ("league_avg_away_goals", 2.0),
     )
     for key, scale in scalar_fields:
-        pair = _value_and_missing(matchup.get(key), scale=scale)
-        names.extend([key, f"{key}_missing"])
-        values.extend(pair)
+        add(key, matchup.get(key), scale)
+    for side_name in ("home", "away"):
+        add(f"{side_name}_context_factor", pc.get(f"{side_name}_context_factor"), 0.20)
+        add(f"{side_name}_lineup_factor", pc.get(f"{side_name}_lineup_factor"), 0.20)
 
-    # Context availability and match importance: absent data remains explicitly absent.
     importance = _dict(pc.get("match_importance"))
     imp_value = importance.get("index", importance.get("importance"))
-    pair = _value_and_missing(imp_value if importance.get("available") else None, scale=1.0, low=0.0, high=2.0)
-    names.extend(["match_importance", "match_importance_missing"])
-    values.extend(pair)
+    add("match_importance", imp_value if importance.get("available") else None, 1.0, 0.0, 2.0)
 
-    # Stable schema guard: accidental edits cannot silently change model dimensions.
+    # Provider availability/provenance is itself useful for uncertainty control.
+    for key in ("home_schedule", "away_schedule", "home_lineup_context",
+                "away_lineup_context", "home_attack_style", "away_attack_style",
+                "match_importance", "injury_context"):
+        item = _dict(pc.get(key))
+        available = item.get("available")
+        add(f"availability_{key}", float(bool(available)) if available is not None else None,
+            1.0, 0.0, 1.0)
+
     return values, names
 
 
