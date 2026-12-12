@@ -613,7 +613,7 @@ def build_archived_player_profiles(
             "sub_appearances": bucket["sub_appearances"],
             "athlete_id": bucket.get("athlete_id"),
             "source": "dfis_archived_match_performances",
-            "profile_version": "v2_time_decay_role_adjusted",
+            "profile_version": "v3_role_time_decay_sparse_safe",
             "stat_fields": len(available),
             "position": bucket.get("position"),
             "profile_method": {
