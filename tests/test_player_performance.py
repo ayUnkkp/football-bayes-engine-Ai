@@ -354,7 +354,7 @@ class ESPNPlayerRosterPerformanceTests(unittest.TestCase):
             }},
         }]
         profiles = build_archived_player_profiles(archives, "2026-12-12T12:00:00Z")
-        self.assertNotEqual(profiles["rolestriker"]["attack"], profiles["roledefender"]["attack")
+        self.assertNotEqual(profiles["rolestriker"]["attack"], profiles["roledefender"]["attack"])
 
 
 if __name__ == "__main__":
