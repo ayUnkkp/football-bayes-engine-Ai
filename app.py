@@ -4103,14 +4103,17 @@ def _has_red_card_in_snaps(snaps: List[Dict[str, Any]]) -> bool:
             return True
     return False
 
+def _observed_event_minute(clock: Any) -> Optional[float]:
+    """Parse only a minute actually supplied by the event feed."""
+    match = re.search(r"(\d+)(?:\+(\d+))?", str(clock or ""))
+    if not match:
+        return None
+    return float(clamp(int(match.group(1)) + int(match.group(2) or 0), 0, 110))
+
+
 def _red_card_events_from_snaps(snaps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Collect deduplicated, side-labelled red-card events with their observed clocks."""
     events: Dict[str, Dict[str, Any]] = {}
-    def observed_minute(clock: Any) -> Optional[float]:
-        match = re.search(r"(\\d+)(?:\\+(\\d+))?", str(clock or ""))
-        if not match:
-            return None
-        return float(clamp(int(match.group(1)) + int(match.group(2) or 0), 0, 110))
     for snap in snaps or []:
         meta = get_snap_meta(snap)
         for event in meta.get("new_events") or []:
@@ -4123,7 +4126,7 @@ def _red_card_events_from_snaps(snaps: List[Dict[str, Any]]) -> List[Dict[str, A
             events[uid] = {
                 "uid": uid, "side_key": side,
                 "clock": str(event.get("clock") or ""),
-                "minute": observed_minute(event.get("clock")),
+                "minute": _observed_event_minute(event.get("clock")),
             }
     return sorted(events.values(), key=lambda item: (
         item.get("minute") if item.get("minute") is not None else 999.0,
@@ -4158,7 +4161,7 @@ def compute_updated_ratings_pair(
             event_side = str(event.get("side_key") or "").upper()
             minute = event.get("minute")
             if minute is None:
-                minute = observed_minute(event.get("clock"))
+                minute = _observed_event_minute(event.get("clock"))
             # Never invent a sending-off minute. Unknown-time cards receive a
             # conservative, explicit reliability penalty on both sides.
             if minute is None:
@@ -4315,7 +4318,10 @@ def compute_updated_ratings_pair(
         previous = record.get("process_profile") if isinstance(record.get("process_profile"), dict) else {}
         count = max(0, int(previous.get("matches") or 0))
         alpha = 1.0 / min(count + 1, 12)
-        updated = {}
+        updated = {
+            key: value for key, value in previous.items()
+            if key not in ("availability", "matches", "last_updated")
+        }
         availability = dict(previous.get("availability") or {})
         for key, value in side_values.items():
             if value is None:
