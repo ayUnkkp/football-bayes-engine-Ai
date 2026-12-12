@@ -1316,7 +1316,9 @@ def compute_incremental_proxy_xg(
             elif side_k == "AWAY":
                 non_pen_goals_a += 1
 
-    late_factor = clamp(1.0 - max(0.0, (float(minute) - 75.0) / 150.0), 0.90, 1.0)
+    # Do not discount a shot merely because it occurred late: match urgency is
+    # modeled in the live hazard layer, while chance evidence keeps a stable scale.
+    late_factor = 1.0
 
     def _creation_reliability(side: str) -> float:
         has_shots = stats.get(f"shots_{side}") is not None
@@ -1369,6 +1371,10 @@ def compute_incremental_proxy_xg(
         "bayes_pending_creation_xg_a": sot_a["pending_xg"],
         "bayes_pending_creation_weighted_xg_h": sot_h["pending_weighted_xg"],
         "bayes_pending_creation_weighted_xg_a": sot_a["pending_weighted_xg"],
+        "bayes_pending_goal_count_h": sot_h["pending_goals"],
+        "bayes_pending_goal_count_a": sot_a["pending_goals"],
+        "live_counter_status": counter_status,
+        **counter_values,
         "proxy_xg_h": proxy_xg_h,
         "proxy_xg_a": proxy_xg_a,
         "proxy_xg_total": round(proxy_xg_h + proxy_xg_a, 3),
