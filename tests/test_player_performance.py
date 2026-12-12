@@ -323,5 +323,39 @@ class ESPNPlayerRosterPerformanceTests(unittest.TestCase):
         self.assertNotIn("303", rows)
 
 
+    def test_player_profiles_separate_long_term_ability_from_recent_form(self):
+        def row(name, goals, shots, match_date):
+            return {
+                "match_date": match_date,
+                "feature_data": {"player_performances": {"p1": {
+                    "name": name, "athlete_id": "p1", "position": "ST", "starter": True,
+                    "metrics": {"minutes": 90, "goals": goals, "shots": shots,
+                                "shots_on_target": max(0, goals), "assists": 0},
+                }}},
+            }
+
+        profiles = build_archived_player_profiles([
+            row("Form Striker", 0, 1, "2026-06-01T12:00:00Z"),
+            row("Form Striker", 2, 5, "2026-12-11T12:00:00Z"),
+        ], "2026-12-12T12:00:00Z")
+        profile = profiles["formstriker"]
+        self.assertGreater(profile["recent_form"]["attack"], profile["long_term"]["attack"])
+        self.assertGreater(profile["recent_reliability"], 0)
+        self.assertEqual(profile["profile_version"], "v2_time_decay_role_adjusted")
+        self.assertEqual(profile["starts"], 2)
+
+    def test_role_specific_reference_rates_are_not_identical(self):
+        common = {"minutes": 90, "goals": 0, "shots": 2, "shots_on_target": 1, "assists": 0}
+        archives = [{
+            "match_date": "2026-12-11T12:00:00Z",
+            "feature_data": {"player_performances": {
+                "st": {"name": "Role Striker", "position": "ST", "metrics": common},
+                "cb": {"name": "Role Defender", "position": "CB", "metrics": common},
+            }},
+        }]
+        profiles = build_archived_player_profiles(archives, "2026-12-12T12:00:00Z")
+        self.assertNotEqual(profiles["rolestriker"]["attack"], profiles["roledefender"]["attack")
+
+
 if __name__ == "__main__":
     unittest.main()
