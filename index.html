@@ -2609,7 +2609,7 @@
       const distanceBetween = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
       const midpointBetween = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 
-      chartCanvas?.addEventListener("pointerdown", (event) => {
+      if (chartCanvas) chartCanvas.onpointerdown = (event) => {
         if (event.pointerType === "mouse" && event.button !== 0) return;
         activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
         chartCanvas.setPointerCapture?.(event.pointerId);
@@ -2636,9 +2636,9 @@
             max: viewMax,
           };
         }
-      });
+      };
 
-      chartCanvas?.addEventListener("pointermove", (event) => {
+      if (chartCanvas) chartCanvas.onpointermove = (event) => {
         if (!activePointers.has(event.pointerId)) return;
         activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
 
@@ -2666,7 +2666,7 @@
         viewMin = Math.max(axisMin, Math.min(latestIndex - range, panStart.min + shift));
         viewMax = viewMin + range;
         applyView();
-      });
+      };
 
       const finishPointer = (event) => {
         activePointers.delete(event.pointerId);
@@ -2694,9 +2694,11 @@
           pinchStart = null;
         }
       };
-      chartCanvas?.addEventListener("pointerup", finishPointer);
-      chartCanvas?.addEventListener("pointercancel", finishPointer);
-      chartCanvas?.addEventListener("lostpointercapture", finishPointer);
+      if (chartCanvas) {
+        chartCanvas.onpointerup = finishPointer;
+        chartCanvas.onpointercancel = finishPointer;
+        chartCanvas.onlostpointercapture = finishPointer;
+      }
     }
 
     function openCalcModal(matchId) {
