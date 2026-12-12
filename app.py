@@ -2041,13 +2041,38 @@ def build_player_profile(
     team_rating: Optional[Dict[str, Any]] = None,
     player_data: Optional[Dict[str, Any]] = None,
 ) -> PlayerProfile:
-    """Use ESPN individual performance where available, otherwise position and starter-history proxies."""
+    """Build a position-aware player prior and shrink observed form by reliability."""
     key = _clean_player_key(raw_tag)
-    pos = _extract_pos_from_tag(raw_tag)
+    data = player_data or {}
+    raw_pos = _extract_pos_from_tag(raw_tag)
+    # Names in current lineups often have no embedded position (default MF).
+    # In that case use the provider position retained in the archived player row.
+    if raw_pos in ("", "MF", "SUB") and data.get("position"):
+        raw_pos = str(data.get("position") or "").strip().upper()
+    code = re.sub(r"[^A-Z-]", "", str(raw_pos or "").upper())
+    if code in ("G", "GK", "GOALKEEPER") or code.startswith(("GK-", "G-")):
+        pos = "GK"
+    elif (
+        code in ("F", "FW", "ST", "CF", "LW", "RW", "RF", "LF", "SS")
+        or code.startswith(("ST-", "CF-", "FW-", "LW-", "RW-", "RF-", "LF-", "SS-"))
+    ):
+        pos = "FW"
+    elif (
+        code in ("CB", "CD", "DF", "LB", "RB", "LWB", "RWB", "D", "WB")
+        or code.startswith(("CB-", "CD-", "LB-", "RB-", "LWB-", "RWB-", "DF-"))
+    ):
+        pos = "CB"
+    elif code in ("AM", "CAM", "LAM", "RAM") or code.startswith(("AM-", "CAM-", "LAM-", "RAM-")):
+        pos = "AM"
+    elif code in ("DM", "CDM", "LDM", "RDM") or code.startswith(("DM-", "CDM-", "LDM-", "RDM-")):
+        pos = "DM"
+    else:
+        pos = "MF"
+
     is_freq = key in set(frequent_starters or [])
     core_tier = 1.08 if is_freq else 0.98
 
-    if pos in ("FW", "ST", "CF", "LW", "RW"):
+    if pos == "FW":
         profile = PlayerProfile(
             name=raw_tag, pos=pos, attack=0.82, defense=0.48, creation=0.74,
             finishing=0.82, progression=0.72, core_tier=core_tier,
@@ -2057,10 +2082,20 @@ def build_player_profile(
             name=raw_tag, pos=pos, attack=0.40, defense=0.88, creation=0.54,
             finishing=0.35, progression=0.50, core_tier=core_tier,
         )
-    elif pos in ("CB", "DF", "LB", "RB", "LWB", "RWB"):
+    elif pos == "CB":
         profile = PlayerProfile(
             name=raw_tag, pos=pos, attack=0.58, defense=0.84, creation=0.62,
             finishing=0.48, progression=0.70, core_tier=core_tier,
+        )
+    elif pos == "AM":
+        profile = PlayerProfile(
+            name=raw_tag, pos=pos, attack=0.76, defense=0.60, creation=0.92,
+            finishing=0.68, progression=0.92, core_tier=core_tier,
+        )
+    elif pos == "DM":
+        profile = PlayerProfile(
+            name=raw_tag, pos=pos, attack=0.62, defense=0.82, creation=0.78,
+            finishing=0.52, progression=0.85, core_tier=core_tier,
         )
     else:
         profile = PlayerProfile(
@@ -2068,7 +2103,6 @@ def build_player_profile(
             finishing=0.65, progression=0.80, core_tier=core_tier,
         )
 
-    data = player_data or {}
     reliability = clamp(float(data.get("reliability") or 0.0), 0.0, 0.82)
     if pos == "GK" and data.get("goalkeeping") is not None:
         profile.defense = round(clamp(
