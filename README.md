@@ -929,11 +929,11 @@ new_home_defense_weakness =
 4. 调用数据库函数 `dfis_commit_match_learning`。
 5. 函数锁定比赛行，检查 `is_learned`，并锁定双方球队评级。
 6. 检查球队当前 `matches_learned` 是否仍等于本次计算使用的旧样本数。
-7. 在同一数据库事务中写入双方评级并将比赛标记为已学习。
+7. 在同一数据库事务中写入双方评级、逐场学习账本，并将比赛标记为已学习。
 
-重复请求同一场比赛会返回 `already_learned`，不会再次增加评级。若其他任务先更新了球队评级，会返回 `stale_rating_state`，本场本轮不写入，下一轮重新读取评级后再计算。评级写入或比赛标记任一步失败，整个事务回滚。数据库函数还使用按球队名称排序的事务级 advisory lock，覆盖尚未创建评级行的新球队，降低并发覆盖风险。
+重复请求同一场比赛会返回 `already_learned`，不会再次增加评级。若其他任务先更新了球队评级，会返回 `stale_rating_state`，本场本轮不写入，下一轮重新读取评级后再计算。评级、学习账本或比赛标记任一步失败，整个事务回滚。数据库函数还使用按球队名称排序的事务级 advisory lock，覆盖尚未创建评级行的新球队，降低并发覆盖风险。
 
-这项保护依赖数据库迁移 `20261212_atomic_match_learning.sql` 已执行；未执行迁移时，新的后端调用会失败并保留未学习状态，不会回退到旧的非原子写入方式。
+这项保护依赖数据库迁移 `20261212_atomic_match_learning.sql` 已执行；迁移会创建 `match_learning_ledger`，每场新学习比赛保留一条唯一记录，包含赛前样本数、更新后双方评级和算法版本。未执行迁移时，新的后端调用会失败并保留未学习状态，不会回退到旧的非原子写入方式。历史上已经标记 `is_learned=true` 的比赛不会自动补造账本记录。
 
 ## 14.8 避免重复使用历史进球信号
 
@@ -1122,6 +1122,7 @@ supabase/migrations/20261212_atomic_match_learning.sql
 - 日期、主队、客队索引
 - service_role 对档案表的写权限和视图读取权限
 - public.dfis_commit_match_learning 原子学习事务函数
+- public.match_learning_ledger 逐场学习账本
 
 档案表核心结构：
 
