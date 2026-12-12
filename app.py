@@ -20,6 +20,7 @@ from match_context import apply_pre_match_context, team_schedule_context
 from bayesian_evidence import reconcile_cumulative_counter, reconcile_delayed_goal_sot, reconcile_shot_sot_counters
 from learning_queue import finished_matches_pending_learning
 from comeback_momentum import comeback_features
+from lead_fragility import lead_fragility_features
 from snapshot_persistence import ensure_successful_writes
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -2585,9 +2586,11 @@ def compute_late_pressure_warning(
         "pressure_warning_a": 0.0,
         "pressure_warning_status": "inactive",
         "pressure_warning_interval_min": None,
-        "pressure_warning_reason": "not_late_or_not_level",
+        "pressure_warning_reason": "before_pressure_window",
     }
-    if int(minute) < 80 or int(hs) != int(as_):
+    # Fresh pressure matters while a team is defending any lead, not only
+    # after 80 minutes at a level score. LFMS applies contextual weighting.
+    if int(minute) < 55:
         return result
     if prev_minute is None:
         result.update({"pressure_warning_status": "unavailable", "pressure_warning_reason": "no_previous_snapshot"})
@@ -2665,6 +2668,7 @@ def _hazard_rate_at_minute(
     shots_self: Optional[float] = None,
     shots_opp: Optional[float] = None,
     momentum_multiplier_self: float = 1.0,
+    lead_fragility_multiplier_self: float = 1.0,
 ) -> float:
     base_rate = max(0.0005, float(base_lam_self) / 90.0)
     log_base = math.log(base_rate)
@@ -2718,10 +2722,8 @@ def _hazard_rate_at_minute(
     # Applying a second scalar (especially an AI guess) would double-count the
     # same event and could reward every ordinary substitution with a fixed boost.
     sub_log = 0.0
-    # Late-game pressure is a conservative residual, active only while the simulated score remains level.
-    pressure_log = math.log(clamp(1.0 + 0.15 * float(pressure_warning_self), 1.0, 1.15)) if (
-        u_min >= 80.0 and state_self.score_state == "EVEN"
-    ) else 0.0
+    # Interval pressure is consumed once by LFMS; do not double-count it here.
+    pressure_log = 0.0
 
     # Possession is a weak contextual signal, not a direct goal-probability conversion.
     # Damp it when shot volume contradicts possession (sterile circulation).
@@ -2747,6 +2749,7 @@ def _hazard_rate_at_minute(
         log_base + beta_l * l_feat + beta_p * p_feat + beta_s * s_feat
         + beta_t * t_feat + beta_f * fatigue_u + lineup_log + sub_log + pressure_log
         + possession_log + math.log(clamp(float(momentum_multiplier_self), 0.85, 1.20))
+        + math.log(clamp(float(lead_fragility_multiplier_self), 0.88, 1.24))
     )
     return math.exp(clamp(log_h_u, -8.0, -0.5))
 
@@ -2811,6 +2814,17 @@ def compute_dynamic_hazard_lambdas(
             dyn_state_a = _state_for_score_difference(state_a, -score_diff, mid_u)
 
             cmm = comeback_features(mid_u, events or [], stats, dyn_state_h, dyn_state_a)
+            lfms_h = lead_fragility_features(
+                mid_u, dyn_state_h, dyn_state_a, cmm, pressure_warning_h, pressure_warning_a
+            )
+            cmm_a = {
+                **cmm,
+                "defensive_vulnerability_h": cmm.get("defensive_vulnerability_a", 0.0),
+                "defensive_vulnerability_a": cmm.get("defensive_vulnerability_h", 0.0),
+            }
+            lfms_a = lead_fragility_features(
+                mid_u, dyn_state_a, dyn_state_h, cmm_a, pressure_warning_a, pressure_warning_h
+            )
             rate_h = _hazard_rate_at_minute(
                 base_lam_self=base_lam_h,
                 base_lam_opp=base_lam_a,
@@ -2828,6 +2842,7 @@ def compute_dynamic_hazard_lambdas(
                 possession_self=stats.get("poss_h"), possession_opp=stats.get("poss_a"),
                 shots_self=stats.get("shots_h"), shots_opp=stats.get("shots_a"),
                 momentum_multiplier_self=cmm["momentum_multiplier_h"],
+                lead_fragility_multiplier_self=lfms_h["hazard_multiplier"],
             )
             rate_a = _hazard_rate_at_minute(
                 base_lam_self=base_lam_a,
@@ -2846,6 +2861,7 @@ def compute_dynamic_hazard_lambdas(
                 possession_self=stats.get("poss_a"), possession_opp=stats.get("poss_h"),
                 shots_self=stats.get("shots_a"), shots_opp=stats.get("shots_h"),
                 momentum_multiplier_self=cmm["momentum_multiplier_a"],
+                lead_fragility_multiplier_self=lfms_a["hazard_multiplier"],
             )
 
             total_rate = max(0.0, rate_h + rate_a)
@@ -2932,7 +2948,23 @@ def compute_dynamic_hazard_lambdas(
         "state_tags_a": state_a.tags,
         "spd_h": state_h.spd,
         "spd_a": state_a.spd,
-        "score_transition_model": "minute_step_competing_hazards_joint_scoreline_v2_cmm",
+        "score_transition_model": "minute_step_competing_hazards_joint_scoreline_v3_lfms",
+        "lead_fragility_momentum_shift": {
+            "home": lead_fragility_features(
+                cur_m, state_h, state_a,
+                comeback_features(cur_m, events or [], stats, state_h, state_a),
+                pressure_warning_h, pressure_warning_a,
+            ),
+            "away": lead_fragility_features(
+                cur_m, state_a, state_h,
+                {
+                    **comeback_features(cur_m, events or [], stats, state_h, state_a),
+                    "defensive_vulnerability_h": comeback_features(cur_m, events or [], stats, state_h, state_a).get("defensive_vulnerability_a", 0.0),
+                    "defensive_vulnerability_a": comeback_features(cur_m, events or [], stats, state_h, state_a).get("defensive_vulnerability_h", 0.0),
+                },
+                pressure_warning_a, pressure_warning_h,
+            ),
+        },
         "comeback_momentum": comeback_features(cur_m, events or [], stats, state_h, state_a),
         "score_transition_steps": steps,
         "scoreline_distribution": scoreline_probs,
