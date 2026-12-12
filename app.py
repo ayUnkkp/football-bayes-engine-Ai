@@ -17,7 +17,7 @@ from matchup_backtest import evaluate_opponent_matchup_rows
 from probability_backtest import evaluate_probability_archive
 from form_adjustment import calculate_recent_form_lambdas
 from match_context import apply_pre_match_context, team_schedule_context
-from bayesian_evidence import reconcile_delayed_goal_sot
+from bayesian_evidence import reconcile_delayed_goal_sot, reconcile_shot_sot_counters
 from learning_queue import finished_matches_pending_learning
 from snapshot_persistence import ensure_successful_writes
 from fastapi import FastAPI, Query
@@ -1296,12 +1296,12 @@ def compute_incremental_proxy_xg(
     # count the same attempts again as non-target shots.
     prior_unpaired_sot_h = max(0.0, float(prev_meta.get("bayes_unpaired_sot_h") or 0.0))
     prior_unpaired_sot_a = max(0.0, float(prev_meta.get("bayes_unpaired_sot_a") or 0.0))
-    net_sot_h = prior_unpaired_sot_h + d_sot_h - d_shots_h
-    net_sot_a = prior_unpaired_sot_a + d_sot_a - d_shots_a
-    d_nonsot_h = max(0.0, -net_sot_h)
-    d_nonsot_a = max(0.0, -net_sot_a)
-    unpaired_sot_h = max(0.0, net_sot_h)
-    unpaired_sot_a = max(0.0, net_sot_a)
+    shot_sot_h = reconcile_shot_sot_counters(d_shots_h, d_sot_h, prior_unpaired_sot_h)
+    shot_sot_a = reconcile_shot_sot_counters(d_shots_a, d_sot_a, prior_unpaired_sot_a)
+    d_nonsot_h = shot_sot_h["non_sot_shots"]
+    d_nonsot_a = shot_sot_a["non_sot_shots"]
+    unpaired_sot_h = shot_sot_h["unpaired_sot"]
+    unpaired_sot_a = shot_sot_a["unpaired_sot"]
 
     pen_goals_h = 0
     pen_goals_a = 0
@@ -1335,9 +1335,8 @@ def compute_incremental_proxy_xg(
             return 0.35
         return 0.0
 
-    # Reconcile a goal event that arrives after its SOT counter. The helper
-    # remembers only unresolved SOT evidence, so a delayed goal retracts the
-    # exact proxy-xG contribution previously assigned to that shot.
+    # Reconcile both arrival orders: a late goal retracts provisional SOT
+    # creation evidence; a late SOT is consumed by a goal already recorded.
     rel_h = _creation_reliability("h")
     rel_a = _creation_reliability("a")
     sot_h = reconcile_delayed_goal_sot(
