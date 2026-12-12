@@ -454,6 +454,20 @@
       });
     });
 
+    function matchDetailStatusBadge(status) {
+      const normalized = String(status || "SCHEDULED").toUpperCase();
+      if (normalized === "IN_PLAY") {
+        return `<span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-rose-300"><span class="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse"></span>正在比赛</span>`;
+      }
+      if (normalized === "PAUSED") {
+        return `<span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-300"><span class="inline-block w-2 h-2 rounded-full bg-amber-400"></span>中场休息</span>`;
+      }
+      if (normalized === "FINISHED") {
+        return `<span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300"><span class="inline-block w-2 h-2 rounded-full bg-emerald-400"></span>已完赛</span>`;
+      }
+      return `<span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-sky-300"><span class="inline-block w-2 h-2 rounded-full bg-sky-400"></span>未开始</span>`;
+    }
+
     function statusBadge(status, latestSnap = {}, match = null) {
       const meta = getMeta(latestSnap);
       if (status === "IN_PLAY") {
@@ -2081,7 +2095,7 @@
                 <span>${m.match_date ? new Date(m.match_date).toLocaleString("zh-CN", { hour12: false }) : ""}</span>
               </div>
               <div class="flex flex-wrap items-center gap-2">
-                ${statusBadge(m.status, {}, m)}
+                ${matchDetailStatusBadge(m.status)}
                 <div class="flex items-center gap-1.5 bg-slate-950/80 p-1 rounded-xl border border-slate-800">
                   ${modeSelectHTML}
                   <button type="button" onclick="triggerForceUpdate('${m.match_id}')" ${forceBtnDisabled}
