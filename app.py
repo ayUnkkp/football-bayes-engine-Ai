@@ -4113,6 +4113,9 @@ def _has_red_card_in_snaps(snaps: List[Dict[str, Any]]) -> bool:
         meta = get_snap_meta(s)
         if int(meta.get("red_h") or 0) > 0 or int(meta.get("red_a") or 0) > 0:
             return True
+        if any(isinstance(event, dict) and event.get("type") == "red_card"
+               for event in (meta.get("new_events") or [])):
+            return True
     return False
 
 def _observed_event_minute(clock: Any) -> Optional[float]:
@@ -5480,7 +5483,7 @@ async def execute_single_match_update(
             "away_schedule": team_schedule_context(away_team, match_id, match_date, existing_matches),
             "lineup_confirmed": bool(box_stats.get("lineup_confirmed")),
             "injury_context": {
-                "available": box_stats.get("espn_injuries") is not None,
+                "available": bool(box_stats.get("injury_data_available")),
                 "home": {"count": sum(1 for item in (box_stats.get("espn_injuries") or [])
                                       if str(item).casefold().startswith(f"{home_team}:".casefold()))},
                 "away": {"count": sum(1 for item in (box_stats.get("espn_injuries") or [])
