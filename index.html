@@ -1574,12 +1574,15 @@
              <span class="font-semibold text-indigo-300">🔄 换人战术意图点评：</span>${meta.ai_sub_comment}
            </div>`
         : "";
+      const liveStatsUpdatedLabel = meta.live_stats_updated_at
+        ? `数据更新 ${new Date(meta.live_stats_updated_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`
+        : "等待实时数据";
 
       return `
         <section class="mt-3 p-3 sm:p-3.5 rounded-xl bg-slate-900/80 border border-slate-800">
           <div class="flex items-center justify-between gap-2 mb-2.5">
             <div class="text-xs font-bold text-slate-100">📊 双方实时比赛数据</div>
-            <div class="text-[10px] text-slate-500">主队 - 客队</div>
+            <div class="text-[10px] text-slate-500">${liveStatsUpdatedLabel}</div>
           </div>
           <div class="flex gap-2 overflow-x-auto pb-1">
             ${stats.map(([label, value]) => `
