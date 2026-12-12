@@ -4838,7 +4838,9 @@ async def execute_single_match_update(
 
     prev_seen_uids = set(prev_meta.get("seen_event_uids") or [])
     new_events = [e for e in all_events if e["uid"] not in prev_seen_uids]
-    current_seen_uids = [e["uid"] for e in all_events]
+    # Keep an append-only per-match event ledger: some providers return only a
+    # rolling event window, so replacing this list could replay old goal events.
+    current_seen_uids = sorted(prev_seen_uids | {e["uid"] for e in all_events})
 
     pxg_payload = compute_incremental_proxy_xg(
         minute=minute_val,
