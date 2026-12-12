@@ -4747,7 +4747,21 @@ async def backfill_recent_player_performances(
         except (TypeError, ValueError):
             existing_count = 0
         parser_version = feature_data.get("player_performance_parser_version")
-        if parser_version == "espn-rosters-v3" and (
+        team_names = {
+            str(match_row.get("home_team") or "").strip().lower(),
+            str(match_row.get("away_team") or "").strip().lower(),
+        }
+        is_manchester_city = bool(
+            team_names.intersection({"man city", "manchester city", "manchester city fc"})
+        )
+        # One-time targeted refresh: re-read existing Man City match archives with
+        # the nested ESPN parser, but never create a second match/archive row.
+        parser_v4 = "espn-rosters-v4-nested"
+        if parser_version == parser_v4 and (
+            existing_count > 0 or feature_data.get("player_performance_status") == "collected"
+        ):
+            continue
+        if parser_version == "espn-rosters-v3" and not is_manchester_city and (
             existing_count > 0 or feature_data.get("player_performance_status") == "collected"
         ):
             continue
@@ -4755,7 +4769,7 @@ async def backfill_recent_player_performances(
             feature_data.get("player_performance_backfill_attempted_at")
             or feature_data.get("player_performance_collected_at")
         )
-        if attempted and feature_data.get("player_performance_parser_version") == "espn-rosters-v3":
+        if attempted and parser_version == "espn-rosters-v3" and not is_manchester_city:
             try:
                 attempted_at = _parse_iso_utc(str(attempted))
                 if attempted_at and now_utc - attempted_at < timedelta(hours=6):
@@ -4817,11 +4831,11 @@ async def backfill_recent_player_performances(
             meta["player_performance_count"] = len(performances)
             meta["player_performance_status"] = status
             meta["player_performance_source"] = (
-                "ESPN_summary_rosters" if performances else None
+                "ESPN_summary_rosters_v4" if performances else None
             )
             meta["player_performance_collected_at"] = attempted_at
             meta["player_performance_backfill_attempted_at"] = attempted_at
-            meta["player_performance_parser_version"] = "espn-rosters-v3"
+            meta["player_performance_parser_version"] = "espn-rosters-v4-nested"
             if error:
                 meta["player_performance_backfill_error"] = error[:240]
             else:
