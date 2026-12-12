@@ -4060,10 +4060,12 @@ def compute_updated_ratings_pair(
 
     proc_h = process_signal("h")
     proc_a = process_signal("a")
+    momentum_h = clamp(float(pf.get("momentum_signal_h") or 0.0), -1.0, 1.0)
+    momentum_a = clamp(float(pf.get("momentum_signal_a") or 0.0), -1.0, 1.0)
     # Shot accuracy is a weak attacking-process proxy, not evidence about the
     # opponent's defensive ability. Keep it out of the conceded-goal update.
-    z_h_attack = clamp(0.92 * z_h + 0.08 * proc_h, -2.5, 2.5)
-    z_a_attack = clamp(0.92 * z_a + 0.08 * proc_a, -2.5, 2.5)
+    z_h_attack = clamp(0.90 * z_h + 0.06 * proc_h + 0.04 * momentum_h, -2.5, 2.5)
+    z_a_attack = clamp(0.90 * z_a + 0.06 * proc_a + 0.04 * momentum_a, -2.5, 2.5)
 
     # Mild mean reversion prevents multiplicative ratings from drifting away
     # from neutral indefinitely after many noisy single-match updates.
@@ -4202,6 +4204,10 @@ async def persist_match_feature_archive(
         "goal_residual_h": round(int(match_row.get("home_score") or 0) - prematch_expected[0], 4) if prematch_expected else None,
         "goal_residual_a": round(int(match_row.get("away_score") or 0) - prematch_expected[1], 4) if prematch_expected else None,
         "proxy_xg_h": number("proxy_xg_h"), "proxy_xg_a": number("proxy_xg_a"),
+        "comeback_momentum_snapshots": [
+            get_snap_meta(s).get("comeback_momentum")
+            for s in snaps if get_snap_meta(s).get("comeback_momentum")
+        ],
         "red_h": number("red_h"), "red_a": number("red_a"),
         "feature_source": "final_provider_snapshot",
         "learning_pipeline_version": "DFIS-postmatch-v2-atomic",
@@ -4291,6 +4297,8 @@ async def persist_learned_match(
                 "shots_a": get_snap_meta(snaps[-1]).get("shots_a"),
                 "sot_h": get_snap_meta(snaps[-1]).get("sot_h"),
                 "sot_a": get_snap_meta(snaps[-1]).get("sot_a"),
+                "momentum_signal_h": max((float((get_snap_meta(s).get("comeback_momentum") or {}).get("momentum_multiplier_h") or 1.0) - 1.0 for s in snaps), default=0.0),
+                "momentum_signal_a": max((float((get_snap_meta(s).get("comeback_momentum") or {}).get("momentum_multiplier_a") or 1.0) - 1.0 for s in snaps), default=0.0),
             } if snaps else None
         ),
     )
@@ -5423,6 +5431,7 @@ async def execute_single_match_update(
         "prob_home_zero_goals": live_extra.get("prob_home_zero_goals"),
         "prob_away_zero_goals": live_extra.get("prob_away_zero_goals"),
         "derived_process_features": derive_match_process_features(box_stats),
+        "comeback_momentum": live_extra.get("comeback_momentum"),
         "home_score": home_score,
         "away_score": away_score,
         "ai_home_mod": h_mod,
