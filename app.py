@@ -17,7 +17,7 @@ from matchup_backtest import evaluate_opponent_matchup_rows
 from probability_backtest import evaluate_probability_archive
 from form_adjustment import calculate_recent_form_lambdas
 from match_context import apply_pre_match_context, team_schedule_context
-from bayesian_evidence import reconcile_delayed_goal_sot, reconcile_shot_sot_counters
+from bayesian_evidence import reconcile_cumulative_counter, reconcile_delayed_goal_sot, reconcile_shot_sot_counters
 from learning_queue import finished_matches_pending_learning
 from snapshot_persistence import ensure_successful_writes
 from fastapi import FastAPI, Query
@@ -1256,27 +1256,7 @@ def compute_incremental_proxy_xg(
     prev_pxg_a = float(prev_meta.get("proxy_xg_a") or 0.0)
 
     def _counter_delta(key: str) -> Tuple[float, Optional[float], str]:
-        """Preserve the last valid cumulative counter across missing/stale feeds."""
-        raw_cur = stats.get(key)
-        raw_prev = prev_meta.get(key)
-        try:
-            cur = float(raw_cur) if raw_cur is not None else None
-            prev = float(raw_prev) if raw_prev is not None else None
-        except (TypeError, ValueError):
-            cur, prev = None, None
-        if cur is not None and (not math.isfinite(cur) or cur < 0):
-            cur = None
-        if prev is not None and (not math.isfinite(prev) or prev < 0):
-            prev = None
-        if cur is None:
-            return 0.0, prev, "MISSING_PRESERVED"
-        if prev is None:
-            return cur, cur, "BASELINE_INITIALIZED"
-        if cur < prev:
-            # Provider counter reset/rollback: rebase without inventing negative
-            # or replayed events. The next increase is measured from this value.
-            return 0.0, cur, "COUNTER_RESET_REBASED"
-        return cur - prev, cur, "UPDATED"
+        return reconcile_cumulative_counter(stats.get(key), prev_meta.get(key))
 
     counter_deltas: Dict[str, float] = {}
     counter_values: Dict[str, Optional[float]] = {}
