@@ -2170,16 +2170,23 @@ def build_player_profile(
         )
 
     reliability = clamp(float(data.get("reliability") or 0.0), 0.0, 0.82)
+    dimension_reliability = data.get("dimension_reliability") or {}
     if pos == "GK" and data.get("goalkeeping") is not None:
+        goalkeeping_reliability = clamp(
+            float(dimension_reliability.get("goalkeeping", reliability)), 0.0, 0.82
+        )
         profile.defense = round(clamp(
-            profile.defense + reliability * (float(data["goalkeeping"]) - 0.72), 0.35, 1.45
+            profile.defense + goalkeeping_reliability * (float(data["goalkeeping"]) - 0.72), 0.35, 1.45
         ), 4)
     for field_name in ("attack", "defense", "creation", "finishing", "progression"):
         measured = data.get(field_name)
         if measured is not None:
+            field_reliability = clamp(
+                float(dimension_reliability.get(field_name, reliability)), 0.0, 0.82
+            )
             baseline = float(getattr(profile, field_name))
             setattr(profile, field_name, round(
-                clamp(baseline + reliability * (float(measured) - 0.72), 0.35, 1.45), 4
+                clamp(baseline + field_reliability * (float(measured) - 0.72), 0.35, 1.45), 4
             ))
     return profile
 
@@ -5863,14 +5870,39 @@ async def execute_single_match_update(
                  if _clean_player_key(name) == player_key),
                 None,
             )
-        # ESPN season totals and our archived match rows overlap. Use the
-        # better-supported source; never add the same performances twice.
-        if (
-            season_profile is None
-            or float(archived_profile.get("reliability") or 0.0)
-            >= float(season_profile.get("reliability") or 0.0)
-        ):
+        if season_profile is None:
             player_profiles[player_key] = archived_profile
+            continue
+
+        # Merge each skill dimension independently. A better-supported archive
+        # for attack must not erase defensive data available only from ESPN
+        # season stats (and vice versa). Never sum overlapping sources.
+        merged = dict(season_profile)
+        dimension_reliability: Dict[str, float] = {}
+        for dimension in ("attack", "defense", "creation", "finishing", "progression", "goalkeeping"):
+            season_value = season_profile.get(dimension)
+            archive_value = archived_profile.get(dimension)
+            season_rel = float(season_profile.get("reliability") or 0.0)
+            archive_rel = float(archived_profile.get("reliability") or 0.0)
+            if archive_value is None and season_value is not None:
+                chosen, chosen_rel = season_value, season_rel
+            elif season_value is None and archive_value is not None:
+                chosen, chosen_rel = archive_value, archive_rel
+            elif archive_value is not None and season_value is not None and archive_rel > season_rel:
+                chosen, chosen_rel = archive_value, archive_rel
+            else:
+                chosen, chosen_rel = season_value, season_rel
+            merged[dimension] = chosen
+            if chosen is not None:
+                dimension_reliability[dimension] = chosen_rel
+        merged["dimension_reliability"] = dimension_reliability
+        merged["reliability"] = max(
+            float(season_profile.get("reliability") or 0.0),
+            float(archived_profile.get("reliability") or 0.0),
+        )
+        merged["source"] = "merged_espn_season_and_archived_match_profiles"
+        merged["archive_source"] = archived_profile.get("source")
+        player_profiles[player_key] = merged
     box_stats["archived_player_profile_count"] = len(archived_player_profiles)
     all_events = extract_concrete_events(summary_data, home_team_id, home_team, away_team)
 
