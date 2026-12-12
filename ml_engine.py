@@ -160,6 +160,10 @@ def _feature_schema(example: Dict[str, Any]) -> Tuple[List[float], List[str]]:
     importance = _dict(pc.get("match_importance"))
     imp_value = importance.get("index", importance.get("importance"))
     add("match_importance", imp_value if importance.get("available") else None, 1.0, 0.0, 2.0)
+    add("prematch_lineup_confirmed",
+        1.0 if pc.get("lineup_confirmed") is True else (
+            0.0 if pc.get("lineup_confirmed") is False else None
+        ), 1.0, 0.0, 1.0)
 
     # Provider availability/provenance is itself useful for uncertainty control.
     for key in ("home_schedule", "away_schedule", "home_lineup_context",
