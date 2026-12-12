@@ -5002,8 +5002,17 @@ async def learn_bootstrap():
     async with httpx.AsyncClient(timeout=90.0) as client:
         existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client)
 
+        learning_start_at = ratings_map.get("_learning_started_at")
+        epoch_dt = _parse_iso_utc(learning_start_at) if learning_start_at else None
         finished_matches = sorted(
-            [m for m in existing_matches.values() if m.get("status") == "FINISHED"],
+            [
+                m for m in existing_matches.values()
+                if m.get("status") == "FINISHED"
+                and (
+                    epoch_dt is None
+                    or _parse_iso_utc(str(m.get("match_date") or "")) >= epoch_dt
+                )
+            ],
             key=lambda x: str(x.get("match_date") or ""),
         )
         archive_logs: List[Dict[str, Any]] = []
