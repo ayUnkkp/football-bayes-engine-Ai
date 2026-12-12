@@ -15,10 +15,11 @@ import httpx
 from ml_engine import apply_residual_model, train_residual_model
 from matchup_backtest import evaluate_opponent_matchup_rows
 from form_adjustment import calculate_recent_form_lambdas
+from match_context import apply_pre_match_context, team_schedule_context
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="DFIS Football Narrative Engine", version="3.9.0-independent-form-shrinkage")
+app = FastAPI(title="DFIS Football Narrative Engine", version="4.0.0-context-aware-lambda")
 
 app.add_middleware(
     CORSMiddleware,
@@ -3842,6 +3843,7 @@ def estimate_base_lambdas(
     league_slug: str = "",
     league_cn: str = "",
     match_id: str = "",
+    match_context: Optional[Dict[str, Any]] = None,
 ) -> Tuple[float, float]:
     prof = get_comp_profile(league_slug, league_cn)
     avg_h = float(prof["avg_h"])
@@ -3859,6 +3861,16 @@ def estimate_base_lambdas(
     )
     lam_h = float(form_result["lambda_home"])
     lam_a = float(form_result["lambda_away"])
+    context_result = apply_pre_match_context(
+        lam_h, lam_a,
+        home_profile=(ratings_map or {}).get("_feature_profiles", {}).get(home_team),
+        away_profile=(ratings_map or {}).get("_feature_profiles", {}).get(away_team),
+        all_profiles=(ratings_map or {}).get("_feature_profiles", {}),
+        home_schedule=(match_context or {}).get("home_schedule"),
+        away_schedule=(match_context or {}).get("away_schedule"),
+    )
+    lam_h = float(context_result["lambda_home"])
+    lam_a = float(context_result["lambda_away"])
     form_h_atk = float(form_result["home_attack_effective_factor"])
     form_a_def = float(form_result["away_defence_effective_factor"])
     form_a_atk = float(form_result["away_attack_effective_factor"])
@@ -3937,6 +3949,7 @@ def estimate_base_lambdas(
         "away_recent_form_reliability": form_result["away_form_reliability"],
         "away_recent_defence_reliability": form_result["away_defence_reliability"],
         "recent_form_weight": form_result["form_weight"],
+        "pre_match_context": context_result,
         "away_recent_defence_factor": round(form_a_def, 4),
         "away_recent_attack_factor": round(form_a_atk, 4),
         "home_recent_defence_factor": round(form_h_def, 4),
@@ -4346,6 +4359,10 @@ async def execute_single_match_update(
         league_slug=league_slug,
         league_cn=league_cn,
         match_id=match_id,
+        match_context={
+            "home_schedule": team_schedule_context(home_team, match_id, match_date, existing_matches),
+            "away_schedule": team_schedule_context(away_team, match_id, match_date, existing_matches),
+        },
     )
 
     box_stats = extract_all_boxscore_stats(summary_data, home_team_id)
