@@ -4697,7 +4697,10 @@ async def backfill_recent_player_performances(
             existing_count = int(feature_data.get("player_performance_count") or 0)
         except (TypeError, ValueError):
             existing_count = 0
-        if existing_count > 0 or feature_data.get("player_performance_status") == "collected":
+        parser_version = feature_data.get("player_performance_parser_version")
+        if parser_version == "espn-rosters-v3" and (
+            existing_count > 0 or feature_data.get("player_performance_status") == "collected"
+        ):
             continue
         attempted = (
             feature_data.get("player_performance_backfill_attempted_at")
