@@ -19,6 +19,7 @@ from form_adjustment import calculate_recent_form_lambdas
 from match_context import apply_pre_match_context, team_schedule_context
 from bayesian_evidence import reconcile_delayed_goal_sot
 from learning_queue import finished_matches_pending_learning
+from snapshot_persistence import ensure_successful_writes
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -5458,18 +5459,11 @@ async def execute_single_match_update(
             json=patch_body,
         ),
     )
-    # Do not report a successful live update when either durable write failed.
-    # Include the response body in the raised error so the tick logs expose the
-    # actual Supabase/PostgREST rejection instead of silently losing the snapshot.
-    for write_name, response in (
-        ("prediction_snapshots insert", snapshot_response),
-        ("matches_history patch", match_response),
-    ):
-        if response.is_error:
-            raise RuntimeError(
-                f"{write_name} failed for {match_id}: "
-                f"HTTP {response.status_code} {response.text[:500]}"
-            )
+    ensure_successful_writes(
+        (("prediction_snapshots insert", snapshot_response),
+         ("matches_history patch", match_response)),
+        match_id,
+    )
 
     learned_summary = None
     if norm_status == "FINISHED" and ratings_map is not None:
