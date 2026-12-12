@@ -612,6 +612,10 @@ def compute_outcome_and_matrix(
     p_tail_joint_home_win = 0.0
     p_tail_joint_draw = 0.0
     p_tail_joint_away_win = 0.0
+    p_home_zero_draw = 0.0
+    p_home_zero_away_win = 0.0
+    p_away_zero_home_win = 0.0
+    p_away_zero_draw = 0.0
     # Expected goals are means, not guaranteed scoring quotas. Keep each side's
     # full-distribution probability of finishing on zero goals, including tails.
     p_home_zero_goals = 0.0
@@ -620,8 +624,16 @@ def compute_outcome_and_matrix(
     for _, _, fh, fa, prob in norm_entries:
         if fh == 0:
             p_home_zero_goals += prob
+            if fa == 0:
+                p_home_zero_draw += prob
+            else:
+                p_home_zero_away_win += prob
         if fa == 0:
             p_away_zero_goals += prob
+            if fh == 0:
+                p_away_zero_draw += prob
+            else:
+                p_away_zero_home_win += prob
         if fh > fa:
             p_home += prob
         elif fh == fa:
@@ -673,6 +685,10 @@ def compute_outcome_and_matrix(
         "tail_joint_home_win": round(p_tail_joint_home_win, 8),
         "tail_joint_draw": round(p_tail_joint_draw, 8),
         "tail_joint_away_win": round(p_tail_joint_away_win, 8),
+        "home_zero_goals_draw_component": round(p_home_zero_draw, 8),
+        "home_zero_goals_away_win_component": round(p_home_zero_away_win, 8),
+        "away_zero_goals_home_win_component": round(p_away_zero_home_win, 8),
+        "away_zero_goals_draw_component": round(p_away_zero_draw, 8),
         "most_likely_score": f"{top_exact[2]}-{top_exact[3]}" if top_exact else None,
         "most_likely_score_probability": round(top_exact[4], 8) if top_exact else None,
         "prob_home_zero_goals": round(p_home_zero_goals, 8),
@@ -1017,15 +1033,22 @@ def _apply_probability_calibration_to_joint(
         + float(adjusted_tail.get("tail_away_8plus") or 0.0)
         + adjusted_tail["tail_joint_8plus"], 8)
     adjusted_tail["tail_matrix_0_7"] = round(sum(adjusted_matrix.values()), 8)
-    # Recompute zero-goal marginals from the adjusted joint distribution.
+    # Recompute zero-goal marginals from outcome-specific components,
+    # including scorelines outside the visible 0-7 matrix.
+    adjusted_tail["home_zero_goals_draw_component"] = round(
+        float(adjusted_tail.get("home_zero_goals_draw_component") or 0.0) * factors[1], 8)
+    adjusted_tail["home_zero_goals_away_win_component"] = round(
+        float(adjusted_tail.get("home_zero_goals_away_win_component") or 0.0) * factors[2], 8)
+    adjusted_tail["away_zero_goals_home_win_component"] = round(
+        float(adjusted_tail.get("away_zero_goals_home_win_component") or 0.0) * factors[0], 8)
+    adjusted_tail["away_zero_goals_draw_component"] = round(
+        float(adjusted_tail.get("away_zero_goals_draw_component") or 0.0) * factors[1], 8)
     adjusted_tail["prob_home_zero_goals"] = round(
-        sum(value for key, value in adjusted_matrix.items()
-            if re.fullmatch(r"(\d+)-(\d+)", key) and key.split("-")[0] == "0")
-        + float(adjusted_tail.get("tail_away_8plus") or 0.0), 8)
+        float(adjusted_tail["home_zero_goals_draw_component"])
+        + float(adjusted_tail["home_zero_goals_away_win_component"]), 8)
     adjusted_tail["prob_away_zero_goals"] = round(
-        sum(value for key, value in adjusted_matrix.items()
-            if re.fullmatch(r"(\d+)-(\d+)", key) and key.split("-")[1] == "0")
-        + float(adjusted_tail.get("tail_home_8plus") or 0.0), 8)
+        float(adjusted_tail["away_zero_goals_home_win_component"])
+        + float(adjusted_tail["away_zero_goals_draw_component"]), 8)
     top_score = str(adjusted_tail.get("most_likely_score") or "")
     top_match = re.fullmatch(r"(\d+)-(\d+)", top_score)
     if top_match and adjusted_tail.get("most_likely_score_probability") is not None:
