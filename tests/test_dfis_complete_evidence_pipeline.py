@@ -107,19 +107,20 @@ class CompleteFeaturePipelineTests(unittest.TestCase):
         self.assertFalse(diagnostics["applied"])
 
     def test_1x2_calibration_preserves_joint_mass_and_zero_goal_marginals(self):
-        matrix = {"1-0": 0.40, "0-0": 0.20, "0-1": 0.10, "1-1": 0.05}
+        matrix = {"1-0": 0.21, "2-0": 0.19, "0-0": 0.24, "1-1": 0.01, "0-1": 0.10}
         tail = {
             "tail_home_8plus": 0.10, "tail_away_8plus": 0.10,
             "tail_joint_8plus": 0.05, "tail_other_overflow": 0.25,
             "tail_home_win": 0.10, "tail_draw": 0.05, "tail_away_win": 0.10,
             "tail_joint_home_win": 0.0, "tail_joint_draw": 0.05,
             "tail_joint_away_win": 0.0, "tail_matrix_0_7": 0.75,
-            "home_zero_goals_draw_component": 0.20,
+            "overflow_scorelines": {"8-0": 0.10, "0-8": 0.10, "8-8": 0.05},
+            "home_zero_goals_draw_component": 0.24,
             "home_zero_goals_away_win_component": 0.10,
             "away_zero_goals_home_win_component": 0.40,
-            "away_zero_goals_draw_component": 0.20,
-            "prob_home_zero_goals": 0.30, "prob_away_zero_goals": 0.60,
-            "most_likely_score": "1-0", "most_likely_score_probability": 0.40,
+            "away_zero_goals_draw_component": 0.24,
+            "prob_home_zero_goals": 0.34, "prob_away_zero_goals": 0.64,
+            "most_likely_score": "0-0", "most_likely_score_probability": 0.24,
         }
         calibrator = {
             "enabled": True, "version": "DFIS-1X2-temp-prior-calibration-v1",
@@ -139,7 +140,7 @@ class CompleteFeaturePipelineTests(unittest.TestCase):
         self.assertAlmostEqual(home_mass, ph, places=6)
         self.assertAlmostEqual(draw_mass, pd, places=6)
         self.assertAlmostEqual(away_mass, pa, places=6)
-        total_mass = sum(adjusted_matrix.values()) + adjusted_tail["tail_other_overflow"]
+        total_mass = sum(adjusted_matrix.values()) + sum(adjusted_tail["overflow_scorelines"].values())
         self.assertAlmostEqual(total_mass, 1.0, places=6)
         self.assertAlmostEqual(
             adjusted_tail["prob_home_zero_goals"],
@@ -147,6 +148,7 @@ class CompleteFeaturePipelineTests(unittest.TestCase):
             + adjusted_tail["home_zero_goals_away_win_component"],
             places=8,
         )
+        self.assertEqual(adjusted_tail["most_likely_score"], "1-0")
 
 
 if __name__ == "__main__":

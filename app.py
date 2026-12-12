@@ -607,6 +607,7 @@ def compute_outcome_and_matrix(
     p_draw = 0.0
     p_away = 0.0
     raw_8x8: Dict[str, float] = {}
+    raw_overflow_scores: Dict[str, float] = {}
 
     p_matrix_0_7 = 0.0
     p_home_only_8plus = 0.0
@@ -650,6 +651,7 @@ def compute_outcome_and_matrix(
         h_8p = fh >= 8
         a_8p = fa >= 8
         if h_8p or a_8p:
+            raw_overflow_scores[f"{fh}-{fa}"] = raw_overflow_scores.get(f"{fh}-{fa}", 0.0) + prob
             if fh > fa:
                 p_tail_home_win += prob
                 if h_8p and a_8p:
@@ -691,6 +693,9 @@ def compute_outcome_and_matrix(
         "tail_joint_home_win": round(p_tail_joint_home_win, 8),
         "tail_joint_draw": round(p_tail_joint_draw, 8),
         "tail_joint_away_win": round(p_tail_joint_away_win, 8),
+        "overflow_scorelines": ({
+            key: round(value, 8) for key, value in raw_overflow_scores.items()
+        } if not is_live else {}),
         "home_zero_goals_draw_component": round(p_home_zero_draw, 8),
         "home_zero_goals_away_win_component": round(p_home_zero_away_win, 8),
         "away_zero_goals_home_win_component": round(p_away_zero_home_win, 8),
@@ -1001,7 +1006,7 @@ def _apply_probability_calibration_to_joint(
     score_matrix: Dict[str, float], tail: Dict[str, Any],
     calibrator: Optional[Dict[str, Any]],
 ) -> Tuple[float, float, float, Dict[str, float], Dict[str, Any], Dict[str, Any]]:
-    """Apply validated 1X2 calibration coherently to finite scores and overflow tails."""
+    """Apply 1X2 calibration to every scoreline, including the overflow distribution."""
     calibrated, diagnostics = apply_probability_calibrator(
         calibrator, [prob_home, prob_draw, prob_away]
     )
@@ -1010,37 +1015,63 @@ def _apply_probability_calibration_to_joint(
     original = [max(1e-10, float(prob_home)), max(1e-10, float(prob_draw)),
                 max(1e-10, float(prob_away))]
     factors = [calibrated[i] / original[i] for i in range(3)]
+
     def outcome_index(home: int, away: int) -> int:
         return 0 if home > away else (1 if home == away else 2)
-    adjusted_matrix: Dict[str, float] = {}
-    for key, raw in (score_matrix or {}).items():
-        match = re.fullmatch(r"(\d+)-(\d+)", str(key))
-        if not match:
-            adjusted_matrix[str(key)] = float(raw)
-            continue
-        idx = outcome_index(int(match.group(1)), int(match.group(2)))
-        adjusted_matrix[str(key)] = round(float(raw) * factors[idx], 8)
+
+    def scale_scorelines(source: Dict[str, Any]) -> Dict[str, float]:
+        adjusted: Dict[str, float] = {}
+        for key, raw in (source or {}).items():
+            match = re.fullmatch(r"(\d+)-(\d+)", str(key))
+            if not match:
+                continue
+            idx = outcome_index(int(match.group(1)), int(match.group(2)))
+            adjusted[str(key)] = round(float(raw) * factors[idx], 8)
+        return adjusted
+
+    adjusted_matrix = scale_scorelines(score_matrix)
     adjusted_tail = dict(tail or {})
-    for key, idx in (("tail_home_win", 0), ("tail_draw", 1), ("tail_away_win", 2),
-                     ("tail_joint_home_win", 0), ("tail_joint_draw", 1),
-                     ("tail_joint_away_win", 2)):
-        if adjusted_tail.get(key) is not None:
-            adjusted_tail[key] = round(float(adjusted_tail[key]) * factors[idx], 8)
+    adjusted_overflow = scale_scorelines(
+        adjusted_tail.get("overflow_scorelines")
+        if isinstance(adjusted_tail.get("overflow_scorelines"), dict) else {}
+    )
+    adjusted_tail["overflow_scorelines"] = adjusted_overflow
+
+    # Rebuild every overflow partition from its scorelines after class scaling.
+    overflow_items = []
+    for key, value in adjusted_overflow.items():
+        match = re.fullmatch(r"(\d+)-(\d+)", key)
+        if not match:
+            continue
+        home, away = int(match.group(1)), int(match.group(2))
+        overflow_items.append((home, away, value))
     adjusted_tail["tail_home_8plus"] = round(
-        float(adjusted_tail.get("tail_home_8plus") or 0.0) * factors[0], 8)
+        sum(value for home, away, value in overflow_items if home >= 8 and away < 8), 8)
     adjusted_tail["tail_away_8plus"] = round(
-        float(adjusted_tail.get("tail_away_8plus") or 0.0) * factors[2], 8)
-    adjusted_tail["tail_joint_8plus"] = round(sum(
-        float(adjusted_tail.get(k) or 0.0)
-        for k in ("tail_joint_home_win", "tail_joint_draw", "tail_joint_away_win")
-    ), 8)
+        sum(value for home, away, value in overflow_items if away >= 8 and home < 8), 8)
+    adjusted_tail["tail_joint_8plus"] = round(
+        sum(value for home, away, value in overflow_items if home >= 8 and away >= 8), 8)
     adjusted_tail["tail_other_overflow"] = round(
-        float(adjusted_tail.get("tail_home_8plus") or 0.0)
-        + float(adjusted_tail.get("tail_away_8plus") or 0.0)
-        + adjusted_tail["tail_joint_8plus"], 8)
+        sum(value for _, _, value in overflow_items), 8)
+    adjusted_tail["tail_home_win"] = round(
+        sum(value for home, away, value in overflow_items if home > away), 8)
+    adjusted_tail["tail_draw"] = round(
+        sum(value for home, away, value in overflow_items if home == away), 8)
+    adjusted_tail["tail_away_win"] = round(
+        sum(value for home, away, value in overflow_items if home < away), 8)
+    adjusted_tail["tail_joint_home_win"] = round(
+        sum(value for home, away, value in overflow_items
+            if home >= 8 and away >= 8 and home > away), 8)
+    adjusted_tail["tail_joint_draw"] = round(
+        sum(value for home, away, value in overflow_items
+            if home >= 8 and away >= 8 and home == away), 8)
+    adjusted_tail["tail_joint_away_win"] = round(
+        sum(value for home, away, value in overflow_items
+            if home >= 8 and away >= 8 and home < away), 8)
     adjusted_tail["tail_matrix_0_7"] = round(sum(adjusted_matrix.values()), 8)
-    # Recompute zero-goal marginals from outcome-specific components,
-    # including scorelines outside the visible 0-7 matrix.
+
+    # Recompute zero-goal marginals from outcome-specific components across
+    # the complete distribution, including all overflow scorelines.
     adjusted_tail["home_zero_goals_draw_component"] = round(
         float(adjusted_tail.get("home_zero_goals_draw_component") or 0.0) * factors[1], 8)
     adjusted_tail["home_zero_goals_away_win_component"] = round(
@@ -1055,14 +1086,15 @@ def _apply_probability_calibration_to_joint(
     adjusted_tail["prob_away_zero_goals"] = round(
         float(adjusted_tail["away_zero_goals_home_win_component"])
         + float(adjusted_tail["away_zero_goals_draw_component"]), 8)
-    top_score = str(adjusted_tail.get("most_likely_score") or "")
-    top_match = re.fullmatch(r"(\d+)-(\d+)", top_score)
-    if top_match and adjusted_tail.get("most_likely_score_probability") is not None:
-        top_idx = outcome_index(int(top_match.group(1)), int(top_match.group(2)))
-        adjusted_tail["most_likely_score_probability"] = round(
-            float(adjusted_tail["most_likely_score_probability"]) * factors[top_idx], 8)
+
+    all_scores = list(adjusted_matrix.items()) + list(adjusted_overflow.items())
+    if all_scores:
+        best_score, best_probability = max(all_scores, key=lambda item: item[1])
+        adjusted_tail["most_likely_score"] = best_score
+        adjusted_tail["most_likely_score_probability"] = round(best_probability, 8)
     adjusted_tail["probability_calibration"] = diagnostics
     return calibrated[0], calibrated[1], calibrated[2], adjusted_matrix, adjusted_tail, diagnostics
+
 
 def compute_goal_market_probs(
     lam_h_rem: float,
@@ -4538,6 +4570,7 @@ async def persist_match_feature_archive(
             str(k): float(v) for k, v in (prematch_snap.get("top_scores") or {}).items()
             if re.fullmatch(r"\d+-\d+", str(k)) and isinstance(v, (int, float))
         } if prematch_snap else {},
+        "prematch_overflow_scorelines": prematch_meta.get("overflow_scorelines") or {},
         "prematch_probability_model_version": prematch_meta.get("probability_model_version"),
         "prematch_env_mixture_enabled": bool(prematch_meta.get("prematch_env_mixture_enabled")),
         "prematch_negbin_r_h": prematch_meta.get("negbin_r_h"),
