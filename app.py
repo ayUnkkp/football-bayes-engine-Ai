@@ -4034,6 +4034,11 @@ def _has_red_card_in_snaps(snaps: List[Dict[str, Any]]) -> bool:
 def _red_card_events_from_snaps(snaps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Collect deduplicated, side-labelled red-card events with their observed clocks."""
     events: Dict[str, Dict[str, Any]] = {}
+    def observed_minute(clock: Any) -> Optional[float]:
+        match = re.search(r"(\\d+)(?:\\+(\\d+))?", str(clock or ""))
+        if not match:
+            return None
+        return float(clamp(int(match.group(1)) + int(match.group(2) or 0), 0, 110))
     for snap in snaps or []:
         meta = get_snap_meta(snap)
         for event in meta.get("new_events") or []:
@@ -4046,7 +4051,7 @@ def _red_card_events_from_snaps(snaps: List[Dict[str, Any]]) -> List[Dict[str, A
             events[uid] = {
                 "uid": uid, "side_key": side,
                 "clock": str(event.get("clock") or ""),
-                "minute": _clock_minute(event.get("clock")),
+                "minute": observed_minute(event.get("clock")),
             }
     return sorted(events.values(), key=lambda item: (
         item.get("minute") if item.get("minute") is not None else 999.0,
@@ -4081,7 +4086,7 @@ def compute_updated_ratings_pair(
             event_side = str(event.get("side_key") or "").upper()
             minute = event.get("minute")
             if minute is None:
-                minute = _clock_minute(event.get("clock"))
+                minute = observed_minute(event.get("clock"))
             # Never invent a sending-off minute. Unknown-time cards receive a
             # conservative, explicit reliability penalty on both sides.
             if minute is None:
