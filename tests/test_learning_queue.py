@@ -16,14 +16,14 @@ class FinishedLearningQueueTests(unittest.TestCase):
             ["a"],
         )
 
-    def test_excludes_matches_already_processed_in_current_tick(self):
+    def test_scoreboard_processed_match_is_still_retried_until_db_confirms_learning(self):
         rows = [
             {"match_id": "a", "status": "FINISHED", "is_learned": False},
             {"match_id": "b", "status": "FINISHED", "is_learned": False},
         ]
         self.assertEqual(
-            [row["match_id"] for row in finished_matches_pending_learning(rows, {"a"})],
-            ["b"],
+            [row["match_id"] for row in finished_matches_pending_learning(rows)],
+            ["a", "b"],
         )
 
     def test_orders_pending_matches_deterministically(self):
