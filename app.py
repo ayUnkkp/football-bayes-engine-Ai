@@ -5724,6 +5724,11 @@ async def execute_single_match_update(
                 calibrated_phi_h=phi_h, calibrated_phi_a=phi_a,
                 calibrated_weight=calibration_weight,
             )
+            ph, pd, pa, mat, tail, probability_calibration = _apply_probability_calibration_to_joint(
+                ph, pd, pa, mat, tail,
+                (ratings_map or {}).get("_probability_calibrator"),
+            )
+            tail["probability_calibration"] = probability_calibration
             return adj_h, adj_a, adj_h, adj_a, ph, pd, pa, mat, tail
         elif norm_status == "FINISHED":
             ph = 1.0 if home_score > away_score else 0.0
