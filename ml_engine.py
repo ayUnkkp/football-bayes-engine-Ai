@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-MODEL_VERSION = "DFIS-residual-ridge-v1"
+MODEL_VERSION = "DFIS-residual-ridge-v2-lineup-context"
 MIN_TRAIN = 100
 MIN_VALIDATION = 25
 RIDGE_ALPHA = 8.0
@@ -31,7 +31,30 @@ def feature_vector(example: Dict[str, Any]) -> List[float]:
     league = str(example.get("league") or "").lower()
     is_cup = float(any(x in league for x in ("cup", "copa", "coppa", "pokal", "杯")))
     is_europe = float(any(x in league for x in ("uefa", "champions", "europa", "欧冠", "欧联")))
-    return [1.0, math.log(lh), math.log(la), is_cup, is_europe]
+    matchup = example.get("opponent_matchup") if isinstance(example.get("opponent_matchup"), dict) else {}
+    pc = matchup.get("pre_match_context") if isinstance(matchup.get("pre_match_context"), dict) else {}
+    hl = pc.get("home_lineup_context") if isinstance(pc.get("home_lineup_context"), dict) else {}
+    al = pc.get("away_lineup_context") if isinstance(pc.get("away_lineup_context"), dict) else {}
+    hs = pc.get("home_schedule") if isinstance(pc.get("home_schedule"), dict) else {}
+    aws = pc.get("away_schedule") if isinstance(pc.get("away_schedule"), dict) else {}
+    def idx(side: Dict[str, Any], key: str) -> float:
+        own = side.get("own_lineup") if isinstance(side.get("own_lineup"), dict) else {}
+        return _num(own.get(key), 1.0) - 1.0
+    def sched(side: Dict[str, Any], key: str, scale: float) -> float:
+        if not side.get("available") or side.get(key) is None:
+            return 0.0
+        return max(-1.0, min(1.0, _num(side.get(key), 0.0) / scale))
+    context_features = [
+        idx(hl, "attack_index"), idx(hl, "creation_index"), idx(hl, "finishing_index"),
+        idx(hl, "defense_index"), idx(hl, "bench_attack_index"), idx(hl, "bench_defense_index"),
+        idx(al, "attack_index"), idx(al, "creation_index"), idx(al, "finishing_index"),
+        idx(al, "defense_index"), idx(al, "bench_attack_index"), idx(al, "bench_defense_index"),
+        sched(hs, "rest_days", 7.0), sched(aws, "rest_days", 7.0),
+        sched(hs, "matches_last_7d", 5.0), sched(aws, "matches_last_7d", 5.0),
+        (_num(pc.get("home_attack_style", {}).get("index"), 1.0) - 1.0) if isinstance(pc.get("home_attack_style"), dict) else 0.0,
+        (_num(pc.get("away_attack_style", {}).get("index"), 1.0) - 1.0) if isinstance(pc.get("away_attack_style"), dict) else 0.0,
+    ]
+    return [1.0, math.log(lh), math.log(la), is_cup, is_europe] + context_features
 
 
 def _targets(example: Dict[str, Any]) -> Optional[Tuple[float, float]]:
@@ -118,12 +141,13 @@ def train_residual_model(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def apply_residual_model(model: Optional[Dict[str, Any]], lam_h: float, lam_a: float,
-                         league: str = "") -> Tuple[float, float, Dict[str, Any]]:
+                         league: str = "", context: Optional[Dict[str, Any]] = None) -> Tuple[float, float, Dict[str, Any]]:
     if not model or not model.get("enabled"):
         return lam_h, lam_a, {"applied": False, "reason": (model or {}).get("reason", "not_trained")}
     x = np.asarray(feature_vector({
         "prematch_lambda_h": lam_h, "prematch_lambda_a": lam_a,
         "league": league,
+        "opponent_matchup": context or {},
     }), dtype=float)
     bh = np.asarray(model.get("beta_h") or [], dtype=float)
     ba = np.asarray(model.get("beta_a") or [], dtype=float)
