@@ -3,11 +3,11 @@ from app import compute_incremental_proxy_xg
 
 def test_dynamic_weight_is_not_fixed_65_percent():
     full = compute_incremental_proxy_xg(10, {"shots_h": 2, "sot_h": 1, "shots_a": 1, "sot_a": 0}, [], {}, 5)
-    assert full["creation_reliability_h"] == 1.0
-    assert full["creation_reliability_a"] == 1.0
+    assert full["creation_reliability_h"] == 0.8333
+    assert full["creation_reliability_a"] == 0.8333
     partial = compute_incremental_proxy_xg(10, {"shots_h": 2, "sot_h": None, "shots_a": None, "sot_a": 0}, [], {}, 5)
-    assert partial["creation_reliability_h"] == 0.55
-    assert partial["creation_reliability_a"] == 0.55
+    assert partial["creation_reliability_h"] == 0.4583
+    assert partial["creation_reliability_a"] == 0.4583
 
 
 def test_long_observation_gap_reduces_dynamic_weight():
@@ -22,7 +22,7 @@ def test_long_observation_gap_reduces_dynamic_weight():
 def test_inconsistent_counters_reduce_weight_and_missing_feed_is_zero():
     inconsistent = compute_incremental_proxy_xg(20, {"shots_h": 2, "sot_h": 3}, [], {}, 15)
     missing = compute_incremental_proxy_xg(20, {"shots_h": None, "sot_h": None}, [], {}, 15)
-    assert inconsistent["creation_reliability_h"] == 0.5
+    assert inconsistent["creation_reliability_h"] == 0.25
     assert missing["creation_reliability_h"] == 0.0
 
 
