@@ -114,18 +114,103 @@ def _roster_index(summary_data: Dict[str, Any], home_team_id: str) -> Dict[str, 
     return index
 
 
+def _clock_minute(value: Any) -> Optional[float]:
+    """Parse ESPN substitution clock values such as 67', 45'+2' or 90:00."""
+    if isinstance(value, dict):
+        clock = value.get("clock") or {}
+        value = clock.get("displayValue") or value.get("displayValue") or value.get("text")
+    if value is None:
+        return None
+    match = re.search(r"(\d{1,3})(?:\s*\+\s*(\d{1,2}))?", str(value).strip())
+    if not match:
+        return None
+    try:
+        return float(int(match.group(1)) + int(match.group(2) or 0))
+    except (TypeError, ValueError):
+        return None
+
+
+def _roster_minutes(entry: Dict[str, Any]) -> Optional[float]:
+    """Use explicit ESPN minutes first; otherwise derive from substitution clocks."""
+    stats = _row_stats(entry, [])
+    for key in ("minutes", "minutesplayed", "mins"):
+        value = _number(stats.get(key))
+        if value is not None:
+            return value
+
+    starter = bool(entry.get("starter"))
+    sub_in = entry.get("subbedIn")
+    sub_out = entry.get("subbedOut")
+    in_did = bool(sub_in.get("didSub")) if isinstance(sub_in, dict) else bool(sub_in)
+    out_did = bool(sub_out.get("didSub")) if isinstance(sub_out, dict) else bool(sub_out)
+    in_minute = _clock_minute(sub_in) if isinstance(sub_in, dict) and in_did else None
+    out_minute = _clock_minute(sub_out) if isinstance(sub_out, dict) and out_did else None
+
+    # Boolean-only substitution flags do not contain a recoverable clock.
+    if out_did and out_minute is None:
+        return None
+    if starter:
+        return max(0.0, out_minute if out_minute is not None else 90.0)
+    if in_did and in_minute is not None:
+        return max(0.0, (out_minute if out_minute is not None else 90.0) - in_minute)
+    return None
+
+
 def extract_player_match_performances(
     summary_data: Dict[str, Any], home_team_id: str
 ) -> Dict[str, Dict[str, Any]]:
-    """Extract per-player, per-match boxscore rows from an ESPN summary payload."""
+    """Extract per-player match rows from ESPN soccer rosters and boxscore payloads.
+
+    ESPN soccer summaries commonly put individual rows under rosters[].roster[],
+    not boxscore.players. Missing statistics remain None.
+    """
     boxscore = summary_data.get("boxscore") or {}
     player_teams = boxscore.get("players") or []
     if isinstance(player_teams, dict):
         player_teams = player_teams.get("teams") or []
+    roster_blocks = summary_data.get("rosters") or []
     roster = _roster_index(summary_data, str(home_team_id or ""))
     result: Dict[str, Dict[str, Any]] = {}
 
-    for team_block in player_teams:
+    def add_record(
+        athlete: Dict[str, Any],
+        row: Dict[str, Any],
+        team_id: str,
+        team_side: str,
+        team_name: Optional[str],
+        category_name: str = "general",
+        keys: Optional[List[str]] = None,
+    ) -> Optional[str]:
+        athlete_id = str(athlete.get("id") or row.get("athleteId") or "").strip()
+        player_name = (
+            athlete.get("displayName") or athlete.get("fullName")
+            or athlete.get("shortName") or row.get("displayName") or row.get("name")
+        )
+        if not athlete_id and not player_name:
+            return None
+        row_stats = _row_stats(row, keys or [])
+        stable_id = athlete_id or f"{team_id}:{str(player_name).strip().lower()}"
+        record = result.setdefault(stable_id, {
+            "athlete_id": athlete_id or None,
+            "name": str(player_name or "").strip(),
+            "team_id": team_id or None,
+            "team": team_name,
+            "team_side": team_side,
+            "position": None,
+            "jersey": None,
+            "starter": None,
+            "raw_stats": {},
+            "categories": [],
+            "source": "ESPN_summary_rosters",
+        })
+        if row_stats:
+            record["raw_stats"].update(row_stats)
+        if category_name not in record["categories"]:
+            record["categories"].append(str(category_name))
+        return stable_id
+
+    # Consume the traditional boxscore.players layout when a provider returns it.
+    for team_block in player_teams if isinstance(player_teams, list) else []:
         team = team_block.get("team") or {}
         team_id = str(team.get("id") or team_block.get("teamId") or "").strip()
         is_home = (
@@ -135,7 +220,6 @@ def extract_player_match_performances(
         )
         team_side = "home" if is_home else "away"
         team_name = team.get("displayName") or team.get("name") or team_block.get("displayName")
-
         for category in team_block.get("statistics") or []:
             if not isinstance(category, dict):
                 continue
@@ -144,46 +228,73 @@ def extract_player_match_performances(
                 category.get("name") or category.get("displayName")
                 or category.get("label") or "general"
             )
-            athlete_rows = category.get("athletes") or category.get("players") or []
-            for player_row in athlete_rows:
-                if not isinstance(player_row, dict):
-                    continue
-                athlete = player_row.get("athlete") or player_row.get("player") or {}
-                athlete_id = str(athlete.get("id") or player_row.get("athleteId") or "").strip()
-                player_name = (
-                    athlete.get("displayName") or athlete.get("fullName")
-                    or athlete.get("shortName") or player_row.get("displayName")
-                    or player_row.get("name")
-                )
-                if not athlete_id and not player_name:
-                    continue
+            for player_row in category.get("athletes") or category.get("players") or []:
+                if isinstance(player_row, dict):
+                    stable_id = add_record(
+                        player_row.get("athlete") or player_row.get("player") or {},
+                        player_row, team_id, team_side, team_name, str(category_name), keys,
+                    )
+                    if stable_id:
+                        result[stable_id]["source"] = "ESPN_summary_boxscore.players"
 
-                row_stats = _row_stats(player_row, keys)
-                if not row_stats:
-                    continue
-                stable_id = athlete_id or f"{team_id}:{str(player_name).strip().lower()}"
-                record = result.setdefault(stable_id, {
-                    "athlete_id": athlete_id or None,
-                    "name": str(player_name or "").strip(),
-                    "team_id": team_id or None,
-                    "team": team_name,
-                    "team_side": team_side,
-                    "position": None,
-                    "jersey": None,
-                    "starter": None,
-                    "raw_stats": {},
-                    "categories": [],
-                    "source": "ESPN_summary_boxscore.players",
-                })
-                record["raw_stats"].update(row_stats)
-                if category_name not in record["categories"]:
-                    record["categories"].append(str(category_name))
+    # ESPN soccer's standard layout: player rows and their stats live in rosters.
+    form = boxscore.get("form") or []
+    for index, roster_block in enumerate(roster_blocks if isinstance(roster_blocks, list) else []):
+        team = roster_block.get("team") or {}
+        if not team and index < len(form):
+            team = (form[index] or {}).get("team") or {}
+        team_id = str(team.get("id") or "").strip()
+        home_away = roster_block.get("homeAway")
+        is_home = (
+            team_id == str(home_team_id)
+            if team_id and home_team_id
+            else home_away == "home" or (not home_away and index == 0)
+        )
+        team_side = "home" if is_home else "away"
+        team_name = team.get("displayName") or team.get("name")
+        for entry in roster_block.get("roster") or []:
+            if not isinstance(entry, dict):
+                continue
+            athlete = entry.get("athlete") or {}
+            sub_in = entry.get("subbedIn")
+            sub_out = entry.get("subbedOut")
+            in_did = bool(sub_in.get("didSub")) if isinstance(sub_in, dict) else bool(sub_in)
+            out_did = bool(sub_out.get("didSub")) if isinstance(sub_out, dict) else bool(sub_out)
+            appeared = bool(entry.get("starter")) or in_did or out_did
+            row_stats = _row_stats(entry, entry.get("keys") or entry.get("statNames") or [])
+            if not (athlete.get("id") or athlete.get("displayName") or athlete.get("fullName")):
+                continue
+            if not (appeared or row_stats):
+                continue
+            stable_id = add_record(
+                athlete, entry, team_id, team_side, team_name,
+                "roster_match_stats", entry.get("keys") or entry.get("statNames") or [],
+            )
+            if stable_id is None:
+                continue
+            record = result[stable_id]
+            position = entry.get("position") or athlete.get("position") or {}
+            if isinstance(position, dict):
+                position = position.get("abbreviation") or position.get("displayName") or position.get("name")
+            record["position"] = position or record.get("position")
+            record["jersey"] = athlete.get("jersey") or entry.get("jersey") or record.get("jersey")
+            record["starter"] = bool(entry.get("starter"))
+            record["team_id"] = team_id or record.get("team_id")
+            record["team_side"] = team_side
+            record["team"] = team_name or record.get("team")
+            minutes = _roster_minutes(entry)
+            if minutes is not None and not any(
+                _number(record["raw_stats"].get(key)) is not None
+                for key in ("minutes", "minutesplayed", "mins", "min")
+            ):
+                record["raw_stats"]["minutes"] = minutes
 
     for record in result.values():
         roster_data = roster.get(str(record.get("athlete_id") or ""), {})
-        record["position"] = roster_data.get("position")
-        record["jersey"] = roster_data.get("jersey")
-        record["starter"] = roster_data.get("starter")
+        record["position"] = record.get("position") or roster_data.get("position")
+        record["jersey"] = record.get("jersey") or roster_data.get("jersey")
+        if record.get("starter") is None:
+            record["starter"] = roster_data.get("starter")
         if roster_data.get("team_id"):
             record["team_id"] = roster_data["team_id"]
             record["team_side"] = roster_data["team_side"]
@@ -203,7 +314,6 @@ def extract_player_match_performances(
         record["data_quality"] = "observed" if record["stat_field_count"] >= 4 else "partial"
 
     return result
-
 
 def _profile_score(rate: Optional[float], reference: float) -> Optional[float]:
     if rate is None:

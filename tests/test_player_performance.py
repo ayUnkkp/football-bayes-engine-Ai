@@ -1,6 +1,6 @@
 import unittest
 
-from player_performance import extract_player_match_performances
+from player_performance import extract_player_match_performances, build_archived_player_profiles
 
 
 class PlayerMatchPerformanceTests(unittest.TestCase):
@@ -156,6 +156,129 @@ class PlayerMatchPerformanceTests(unittest.TestCase):
     def test_archived_profiles_fail_closed_without_target_date(self):
         from player_performance import build_archived_player_profiles
         self.assertEqual(build_archived_player_profiles([], None), {})
+
+
+class ESPNPlayerRosterPerformanceTests(unittest.TestCase):
+    def test_reads_espn_soccer_roster_stats_and_substitution_minutes(self):
+        summary = {
+            "boxscore": {"form": [
+                {"team": {"id": "10", "displayName": "Home FC"}},
+                {"team": {"id": "20", "displayName": "Away FC"}},
+            ]},
+            "rosters": [
+                {
+                    "homeAway": "home",
+                    "team": {"id": "10", "displayName": "Home FC"},
+                    "roster": [
+                        {
+                            "athlete": {"id": "101", "displayName": "Starter One", "jersey": "9"},
+                            "starter": True,
+                            "position": {"abbreviation": "F"},
+                            "subbedIn": False,
+                            "subbedOut": {"didSub": True, "clock": {"displayValue": "75'"}},
+                            "stats": [
+                                {"name": "Goals", "value": "1"},
+                                {"name": "Total Shots", "value": "3"},
+                                {"name": "Shots On Target", "value": "2"},
+                                {"name": "Assists", "value": "0"},
+                            ],
+                        },
+                        {
+                            "athlete": {"id": "102", "displayName": "Substitute Two"},
+                            "starter": False,
+                            "position": {"abbreviation": "M"},
+                            "subbedIn": {"didSub": True, "clock": {"displayValue": "60'"}},
+                            "subbedOut": False,
+                            "stats": [
+                                {"name": "Assists", "value": "1"},
+                                {"name": "Total Shots", "value": "1"},
+                                {"name": "Shots On Target", "value": "1"},
+                            ],
+                        },
+                        {
+                            "athlete": {"id": "103", "displayName": "Unused Sub"},
+                            "starter": False,
+                            "subbedIn": False,
+                            "subbedOut": False,
+                        },
+                    ],
+                },
+                {
+                    "homeAway": "away",
+                    "team": {"id": "20", "displayName": "Away FC"},
+                    "roster": [{
+                        "athlete": {"id": "201", "displayName": "Away Defender"},
+                        "starter": True,
+                        "position": {"abbreviation": "D"},
+                        "subbedIn": False,
+                        "subbedOut": False,
+                        "stats": [
+                            {"name": "Tackles", "value": "4"},
+                            {"name": "Interceptions", "value": "2"},
+                            {"name": "Clearances", "value": "5"},
+                        ],
+                    }],
+                },
+            ],
+        }
+        rows = extract_player_match_performances(summary, "10")
+        self.assertEqual(set(rows), {"101", "102", "201"})
+        self.assertEqual(rows["101"]["team_side"], "home")
+        self.assertTrue(rows["101"]["starter"])
+        self.assertEqual(rows["101"]["metrics"]["minutes"], 75.0)
+        self.assertEqual(rows["101"]["metrics"]["goals"], 1.0)
+        self.assertEqual(rows["101"]["metrics"]["shots"], 3.0)
+        self.assertFalse(rows["102"]["starter"])
+        self.assertEqual(rows["102"]["metrics"]["minutes"], 30.0)
+        self.assertEqual(rows["102"]["metrics"]["assists"], 1.0)
+        self.assertEqual(rows["201"]["team_side"], "away")
+        self.assertEqual(rows["201"]["metrics"]["minutes"], 90.0)
+        self.assertIsNone(rows["201"]["metrics"]["goals"])
+
+    def test_missing_roster_stats_are_not_fabricated_as_zero(self):
+        summary = {
+            "rosters": [{
+                "homeAway": "home",
+                "team": {"id": "10", "displayName": "Home FC"},
+                "roster": [{
+                    "athlete": {"id": "101", "displayName": "Starter One"},
+                    "starter": True,
+                    "subbedIn": False,
+                    "subbedOut": False,
+                }],
+            }]
+        }
+        rows = extract_player_match_performances(summary, "10")
+        self.assertEqual(rows["101"]["metrics"]["minutes"], 90.0)
+        self.assertIsNone(rows["101"]["metrics"]["goals"])
+        self.assertIsNone(rows["101"]["metrics"]["shots"])
+        self.assertEqual(rows["101"]["stat_field_count"], 1)
+
+    def test_roster_match_rows_can_build_future_player_profiles(self):
+        rows = extract_player_match_performances({
+            "rosters": [{
+                "homeAway": "home",
+                "team": {"id": "10", "displayName": "Home FC"},
+                "roster": [{
+                    "athlete": {"id": "101", "displayName": "Starter One"},
+                    "starter": True,
+                    "subbedIn": False,
+                    "subbedOut": False,
+                    "stats": [
+                        {"name": "Goals", "value": "1"},
+                        {"name": "Total Shots", "value": "3"},
+                        {"name": "Shots On Target", "value": "2"},
+                    ],
+                }],
+            }]
+        }, "10")
+        profiles = build_archived_player_profiles([{
+            "match_date": "2026-12-11T12:00:00+00:00",
+            "feature_data": {"player_performances": rows},
+        }], "2026-12-12T12:00:00+00:00")
+        self.assertIn("starterone", profiles)
+        self.assertGreater(profiles["starterone"]["minutes"], 0)
+        self.assertEqual(profiles["starterone"]["source"], "dfis_archived_match_performances")
 
 
 if __name__ == "__main__":

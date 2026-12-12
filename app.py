@@ -4540,6 +4540,8 @@ async def persist_match_feature_archive(
         "player_performance_count": len(player_performances),
         "player_performance_source": final_meta.get("player_performance_source"),
         "player_performance_status": final_meta.get("player_performance_status"),
+        "player_performance_collected_at": final_meta.get("player_performance_collected_at"),
+        "player_performance_backfill_attempted_at": final_meta.get("player_performance_backfill_attempted_at"),
         "home_starters": prematch_meta.get("home_starters") or final_meta.get("home_starters") or [],
         "away_starters": prematch_meta.get("away_starters") or final_meta.get("away_starters") or [],
         "home_bench": prematch_meta.get("home_bench") or final_meta.get("home_bench") or [],
@@ -4659,6 +4661,159 @@ async def persist_match_feature_archive(
     except Exception as exc:
         return {"match_id": row["match_id"], "archived": False, "error": f"{type(exc).__name__}: {exc}"}
 
+
+
+async def backfill_recent_player_performances(
+    client: httpx.AsyncClient,
+    now_utc: datetime,
+    existing_matches: Dict[str, Dict[str, Any]],
+    existing_snaps: Dict[str, List[Dict[str, Any]]],
+    ratings_map: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Recover missing player match rows from ESPN without re-running team learning."""
+    archive_rows = (ratings_map or {}).get("_match_feature_archive") or []
+    archive_by_id = {
+        str(row.get("match_id") or ""): row
+        for row in archive_rows if isinstance(row, dict)
+    }
+    cutoff = now_utc - timedelta(hours=36)
+    candidates: List[Dict[str, Any]] = []
+    for match_row in existing_matches.values():
+        if str(match_row.get("status") or "").upper() != "FINISHED":
+            continue
+        match_id = str(match_row.get("match_id") or "")
+        if not match_id:
+            continue
+        try:
+            match_date = _parse_iso_utc(str(match_row.get("match_date") or ""))
+        except Exception:
+            continue
+        if match_date is None or match_date < cutoff or match_date > now_utc + timedelta(hours=2):
+            continue
+        archive = archive_by_id.get(match_id) or {}
+        feature_data = archive.get("feature_data") or {}
+        try:
+            existing_count = int(feature_data.get("player_performance_count") or 0)
+        except (TypeError, ValueError):
+            existing_count = 0
+        if existing_count > 0 or feature_data.get("player_performance_status") == "collected":
+            continue
+        attempted = (
+            feature_data.get("player_performance_backfill_attempted_at")
+            or feature_data.get("player_performance_collected_at")
+        )
+        if attempted:
+            try:
+                attempted_at = _parse_iso_utc(str(attempted))
+                if attempted_at and now_utc - attempted_at < timedelta(hours=6):
+                    continue
+            except Exception:
+                pass
+        snaps = existing_snaps.get(match_id) or []
+        league_name = str(match_row.get("league") or "").strip()
+        league_aliases = {
+            "Premier League": "eng.1", "英超": "eng.1",
+            "La Liga": "esp.1", "西甲": "esp.1",
+            "Serie A": "ita.1", "意甲": "ita.1",
+            "Bundesliga": "ger.1", "德甲": "ger.1",
+            "Ligue 1": "fra.1", "法甲": "fra.1",
+        }
+        league_slug = LEAGUE_CN_TO_SLUG.get(league_name) or league_aliases.get(league_name)
+        event_id = match_id.replace("espn_", "").strip()
+        if snaps and league_slug and event_id.isdigit():
+            candidates.append({
+                "match": match_row, "match_id": match_id, "snaps": snaps,
+                "league_slug": league_slug, "event_id": event_id,
+            })
+
+    semaphore = asyncio.Semaphore(3)
+
+    async def backfill_one(item: Dict[str, Any]) -> Dict[str, Any]:
+        async with semaphore:
+            match_id = item["match_id"]
+            snaps = item["snaps"]
+            final_snap = snaps[-1]
+            top_scores = dict(final_snap.get("top_scores") or {})
+            meta = dict(top_scores.get("_dfis_meta") or {})
+            error = None
+            try:
+                url = f"{ESPN_BASE}/{item['league_slug']}/summary?event={item['event_id']}"
+                response = await client.get(url, timeout=10.0, headers=ESPN_HEADERS)
+                if response.status_code != 200:
+                    status = "fetch_failed"
+                    performances: Dict[str, Dict[str, Any]] = {}
+                    error = f"ESPN_HTTP_{response.status_code}"
+                else:
+                    summary = response.json()
+                    home_team_id = ""
+                    competitions = ((summary.get("header") or {}).get("competitions")) or []
+                    if competitions:
+                        for competitor in competitions[0].get("competitors") or []:
+                            if competitor.get("homeAway") == "home":
+                                home_team_id = str((competitor.get("team") or {}).get("id") or "")
+                                break
+                    performances = extract_player_match_performances(summary, home_team_id)
+                    status = "collected" if performances else "no_player_rows"
+            except Exception as exc:
+                status = "fetch_failed"
+                performances = {}
+                error = f"{type(exc).__name__}: {exc}"
+
+            attempted_at = now_utc.isoformat()
+            meta["player_match_performances"] = performances
+            meta["player_performance_count"] = len(performances)
+            meta["player_performance_status"] = status
+            meta["player_performance_source"] = (
+                "ESPN_summary_rosters" if performances else None
+            )
+            meta["player_performance_collected_at"] = attempted_at
+            meta["player_performance_backfill_attempted_at"] = attempted_at
+            if error:
+                meta["player_performance_backfill_error"] = error[:240]
+            else:
+                meta.pop("player_performance_backfill_error", None)
+            top_scores["_dfis_meta"] = meta
+            created_at = str(final_snap.get("created_at") or "")
+            if not created_at:
+                return {"match_id": match_id, "status": "snapshot_missing_created_at"}
+            query = (
+                f"match_id=eq.{urllib.parse.quote(match_id, safe='')}"
+                f"&created_at=eq.{urllib.parse.quote(created_at, safe='')}"
+            )
+            try:
+                patch = await client.patch(
+                    f"{SUPABASE_URL}/rest/v1/prediction_snapshots?{query}",
+                    headers=supa_headers(),
+                    json={"top_scores": top_scores},
+                )
+                ensure_successful_writes((("player performance backfill snapshot", patch),), match_id)
+                final_snap["top_scores"] = top_scores
+                archive_result = await persist_match_feature_archive(
+                    client, item["match"], snaps, ratings_map
+                )
+                return {
+                    "match_id": match_id,
+                    "status": status,
+                    "player_count": len(performances),
+                    "archive": bool(archive_result and archive_result.get("archived")),
+                }
+            except Exception as exc:
+                return {
+                    "match_id": match_id,
+                    "status": "persist_failed",
+                    "player_count": len(performances),
+                    "error": f"{type(exc).__name__}: {exc}"[:240],
+                }
+
+    results = await asyncio.gather(*(backfill_one(item) for item in candidates))
+    return {
+        "attempted": len(results),
+        "collected_matches": sum(1 for row in results if row.get("status") == "collected"),
+        "player_rows": sum(int(row.get("player_count") or 0) for row in results),
+        "no_player_rows": sum(1 for row in results if row.get("status") == "no_player_rows"),
+        "failed": sum(1 for row in results if row.get("status") in ("fetch_failed", "persist_failed")),
+        "details": results,
+    }
 
 async def persist_learned_match(
     client: httpx.AsyncClient,
@@ -7037,6 +7192,16 @@ async def run_tick():
                     flush=True,
                 )
                 errors.append(f"postmatch learning retry {match_id} err: {type(exc).__name__}: {exc}")
+
+        player_backfill_result = await backfill_recent_player_performances(
+            client=client,
+            now_utc=now_utc,
+            existing_matches=existing_matches,
+            existing_snaps=existing_snaps,
+            ratings_map=ratings_map,
+        )
+        if player_backfill_result.get("attempted"):
+            print("DFIS_PLAYER_PERFORMANCE_BACKFILL", player_backfill_result, flush=True)
 
         sem = asyncio.Semaphore(4)
 
