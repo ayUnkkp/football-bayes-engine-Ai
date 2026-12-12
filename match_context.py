@@ -88,20 +88,52 @@ def apply_pre_match_context(lambda_home: float, lambda_away: float,
                             away_profile: Optional[Dict[str, Any]] = None,
                             all_profiles: Optional[Dict[str, Dict[str, Any]]] = None,
                             home_schedule: Optional[Dict[str, Any]] = None,
-                            away_schedule: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                            away_schedule: Optional[Dict[str, Any]] = None,
+                            home_lineup: Optional[Dict[str, Any]] = None,
+                            away_lineup: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     profiles = all_profiles or {}
     hs = _profile_style_index(home_profile or {}, profiles)
     aws = _profile_style_index(away_profile or {}, profiles)
     hf, af = _fatigue_factor(home_schedule or {}), _fatigue_factor(away_schedule or {})
-    h_factor, a_factor = hs["index"] * hf, aws["index"] * af
+    def lineup_factor(own: Optional[Dict[str, Any]], opp: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        own, opp = own or {}, opp or {}
+        own_n, opp_n = int(own.get("starter_count") or 0), int(opp.get("starter_count") or 0)
+        own_ok = own_n >= 10 and own.get("confidence") not in ("missing", "low_confidence")
+        opp_ok = opp_n >= 10 and opp.get("confidence") not in ("missing", "low_confidence")
+        own_attack = _number(own.get("attack_index")) if own_ok else None
+        own_creation = _number(own.get("creation_index")) if own_ok else None
+        own_finishing = _number(own.get("finishing_index")) if own_ok else None
+        own_progression = _number(own.get("progression_index")) if own_ok else None
+        opp_defense = _number(opp.get("defense_index")) if opp_ok else None
+        own_bench_attack = _number(own.get("bench_attack_index")) if own_ok else None
+        own_bench_defense = _number(own.get("bench_defense_index")) if own_ok else None
+        components = [(own_attack, 0.45), (own_creation, 0.25), (own_finishing, 0.20), (own_progression, 0.10)]
+        components = [(v, w) for v, w in components if v is not None]
+        own_attack_signal = math.exp(sum(math.log(max(0.75, min(1.15, v))) * w for v, w in components) / sum(w for _, w in components)) if components else 1.0
+        defense_signal = (max(0.75, min(1.15, opp_defense)) ** -0.55) if opp_defense is not None else 1.0
+        bench_components = [(v, w) for v, w in ((own_bench_attack, 0.6), (own_bench_defense, 0.4)) if v is not None]
+        bench_signal = math.exp(sum(math.log(max(0.75, min(1.15, v))) * w for v, w in bench_components) / sum(w for _, w in bench_components)) if bench_components else 1.0
+        bench_factor = max(0.985, min(1.015, 1.0 + 0.10 * (bench_signal - 1.0)))
+        factor = max(0.90, min(1.10, own_attack_signal * defense_signal * bench_factor))
+        return {"available": bool(own_ok or opp_ok), "factor": round(factor, 4),
+                "own_attack_signal": round(own_attack_signal, 4),
+                "opponent_defense_signal": round(defense_signal, 4),
+                "bench_factor": round(bench_factor, 4), "own_lineup": own,
+                "opponent_lineup": opp, "rotation_is_metadata_only": True}
+
+    home_lineup_ctx = lineup_factor(home_lineup, away_lineup)
+    away_lineup_ctx = lineup_factor(away_lineup, home_lineup)
+    h_factor, a_factor = hs["index"] * hf * home_lineup_ctx["factor"], aws["index"] * af * away_lineup_ctx["factor"]
     return {
         "lambda_home": max(0.20, float(lambda_home) * h_factor),
         "lambda_away": max(0.20, float(lambda_away) * a_factor),
         "home_attack_style": hs, "away_attack_style": aws,
+        "home_lineup_context": home_lineup_ctx, "away_lineup_context": away_lineup_ctx,
         "home_schedule": home_schedule or {"available": False},
         "away_schedule": away_schedule or {"available": False},
         "home_fatigue_factor": round(hf, 4), "away_fatigue_factor": round(af, 4),
         "home_context_factor": round(h_factor, 4), "away_context_factor": round(a_factor, 4),
+        "home_lineup_factor": home_lineup_ctx["factor"], "away_lineup_factor": away_lineup_ctx["factor"],
         "match_importance": {"available": False, "reason": "缺少可靠积分榜/晋级形势接口，保持中性"},
         "lineup": {"handled_by": "existing_scheduled_lineup_strength_adjustment"},
     }
