@@ -271,6 +271,151 @@ def train_residual_model(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+PROBABILITY_CALIBRATOR_VERSION = "DFIS-1X2-temp-prior-calibration-v1"
+PROBABILITY_MIN_TRAIN = 100
+PROBABILITY_MIN_VALIDATION = 25
+
+
+def _probability_row(row: Dict[str, Any]) -> Optional[Tuple[str, List[float], int]]:
+    feature = _dict(row.get("feature_data"))
+    raw = [feature.get("prematch_prob_home"), feature.get("prematch_prob_draw"),
+           feature.get("prematch_prob_away")]
+    try:
+        probs = [float(value) for value in raw]
+    except (TypeError, ValueError):
+        return None
+    if any(not math.isfinite(p) or p <= 0.0 or p >= 1.0 for p in probs):
+        return None
+    total = sum(probs)
+    if not 0.98 <= total <= 1.02:
+        return None
+    outcome = str(feature.get("actual_outcome") or "").upper()
+    if outcome not in ("H", "D", "A"):
+        gh, ga = feature.get("goals_h"), feature.get("goals_a")
+        if gh is None or ga is None:
+            return None
+        try:
+            gh, ga = int(gh), int(ga)
+        except (TypeError, ValueError):
+            return None
+        outcome = "H" if gh > ga else ("A" if ga > gh else "D")
+    return str(row.get("match_date") or ""), [p / total for p in probs], ("HDA".index(outcome))
+
+
+def _softmax(values: np.ndarray) -> np.ndarray:
+    shifted = values - np.max(values, axis=-1, keepdims=True)
+    exp_values = np.exp(np.clip(shifted, -40.0, 40.0))
+    return exp_values / np.maximum(exp_values.sum(axis=-1, keepdims=True), 1e-12)
+
+
+def _calibrated_probs(probabilities: np.ndarray, temperature: float,
+                      bias: Sequence[float]) -> np.ndarray:
+    logits = np.log(np.clip(probabilities, 1e-8, 1.0)) / max(0.35, float(temperature))
+    logits = logits + np.asarray(bias, dtype=float)
+    return _softmax(logits)
+
+
+def train_probability_calibrator(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """Fit a conservative 1X2 post-model calibrator on chronological archived forecasts."""
+    usable = [item for row in rows if (item := _probability_row(row)) is not None]
+    usable.sort(key=lambda item: item[0])
+    n = len(usable)
+    empty = {
+        "enabled": False, "version": PROBABILITY_CALIBRATOR_VERSION,
+        "sample_count": n, "validation_count": 0, "reason": "insufficient_samples",
+    }
+    if n < PROBABILITY_MIN_TRAIN + PROBABILITY_MIN_VALIDATION:
+        return empty
+
+    split = max(PROBABILITY_MIN_TRAIN, int(n * 0.80))
+    train, valid = usable[:split], usable[split:]
+    if len(valid) < PROBABILITY_MIN_VALIDATION:
+        return empty
+
+    def arrays(items: Sequence[Tuple[str, List[float], int]]) -> Tuple[np.ndarray, np.ndarray]:
+        return (np.asarray([x[1] for x in items], dtype=float),
+                np.asarray([x[2] for x in items], dtype=int))
+
+    x_train, y_train = arrays(train)
+    x_valid, y_valid = arrays(valid)
+    observed = np.bincount(y_train, minlength=3).astype(float) / len(y_train)
+    mean_predicted = np.mean(x_train, axis=0)
+    # Empirical prior correction is centered and shrunk to avoid overreacting.
+    raw_bias = np.log(np.clip(observed, 1e-5, 1.0) / np.clip(mean_predicted, 1e-5, 1.0))
+    raw_bias -= float(np.mean(raw_bias))
+
+    def nll(probs: np.ndarray, labels: np.ndarray) -> float:
+        return float(-np.mean(np.log(np.clip(probs[np.arange(len(labels)), labels], 1e-9, 1.0))))
+
+    baseline = nll(x_valid, y_valid)
+    best = (baseline, 1.0, [0.0, 0.0, 0.0])
+    for temperature in np.arange(0.65, 1.56, 0.05):
+        for strength in (0.0, 0.25, 0.50, 0.75, 1.0):
+            bias = raw_bias * strength
+            score = nll(_calibrated_probs(x_valid, float(temperature), bias), y_valid)
+            if score < best[0]:
+                best = (score, float(temperature), [float(v) for v in bias])
+    improvement = (baseline - best[0]) / max(1e-9, baseline)
+    if not math.isfinite(improvement) or improvement <= 0.005:
+        return {**empty, "validation_count": len(valid),
+                "baseline_log_loss": round(baseline, 6),
+                "calibrated_log_loss": round(best[0], 6),
+                "validation_improvement": round(improvement, 6),
+                "reason": "no_out_of_sample_gain"}
+
+    # Refit the simple prior correction on all eligible historical forecasts.
+    x_all, y_all = arrays(usable)
+    observed_all = np.bincount(y_all, minlength=3).astype(float) / len(y_all)
+    mean_all = np.mean(x_all, axis=0)
+    bias_all = np.log(np.clip(observed_all, 1e-5, 1.0) / np.clip(mean_all, 1e-5, 1.0))
+    bias_all -= float(np.mean(bias_all))
+    # Keep the validated shrinkage strength and temperature, not an in-sample optimum.
+    validated_strength = min(
+        (0.0, 0.25, 0.50, 0.75, 1.0),
+        key=lambda strength: abs(
+            np.asarray(best[2]) - raw_bias * strength
+        ).sum(),
+    )
+    final_bias = [float(v * validated_strength) for v in bias_all]
+    return {
+        "enabled": True, "version": PROBABILITY_CALIBRATOR_VERSION,
+        "sample_count": n, "validation_count": len(valid),
+        "temperature": best[1], "bias": final_bias,
+        "validation_baseline_log_loss": round(baseline, 6),
+        "validation_calibrated_log_loss": round(best[0], 6),
+        "validation_improvement": round(improvement, 6),
+        "trained_through": usable[-1][0],
+    }
+
+
+def apply_probability_calibrator(model: Optional[Dict[str, Any]],
+                                 probabilities: Sequence[float]
+                                 ) -> Tuple[List[float], Dict[str, Any]]:
+    raw = np.asarray(list(probabilities), dtype=float)
+    if raw.shape != (3,) or not np.all(np.isfinite(raw)) or np.any(raw < 0.0):
+        return list(probabilities), {"applied": False, "reason": "invalid_probabilities"}
+    total = float(raw.sum())
+    if total <= 0.0:
+        return list(probabilities), {"applied": False, "reason": "zero_probability_mass"}
+    raw = raw / total
+    if not model or not model.get("enabled"):
+        return [float(v) for v in raw], {
+            "applied": False, "reason": (model or {}).get("reason", "not_trained")
+        }
+    if model.get("version") != PROBABILITY_CALIBRATOR_VERSION:
+        return [float(v) for v in raw], {"applied": False, "reason": "calibrator_version_mismatch"}
+    adjusted = _calibrated_probs(
+        raw.reshape(1, 3), float(model.get("temperature") or 1.0),
+        model.get("bias") or [0.0, 0.0, 0.0],
+    )[0]
+    return [float(v) for v in adjusted], {
+        "applied": True, "version": model["version"],
+        "sample_count": int(model.get("sample_count") or 0),
+        "validation_improvement": model.get("validation_improvement"),
+        "temperature": model.get("temperature"),
+    }
+
+
 def apply_residual_model(model: Optional[Dict[str, Any]], lam_h: float, lam_a: float,
                          league: str = "", context: Optional[Dict[str, Any]] = None
                          ) -> Tuple[float, float, Dict[str, Any]]:
