@@ -11,9 +11,11 @@ def test_dynamic_weight_is_not_fixed_65_percent():
 
 
 def test_long_observation_gap_reduces_dynamic_weight():
-    short = compute_incremental_proxy_xg(20, {"shots_h": 4, "sot_h": 2}, [], {}, 15)
+    short = compute_incremental_proxy_xg(20, {"shots_h": 4, "sot_h": 2}, [], {}, 5)
+    medium = compute_incremental_proxy_xg(40, {"shots_h": 6, "sot_h": 2}, [], {}, 15)
     long = compute_incremental_proxy_xg(60, {"shots_h": 8, "sot_h": 3}, [], {}, 30)
-    assert short["creation_reliability_h"] == 1.0
+    assert short["creation_reliability_h"] == 0.8333
+    assert medium["creation_reliability_h"] == 0.5
     assert long["creation_reliability_h"] == 0.5
 
 
