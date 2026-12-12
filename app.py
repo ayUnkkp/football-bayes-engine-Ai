@@ -4950,6 +4950,8 @@ def estimate_base_lambdas(
         "home_recent_defence_factor": round(form_h_def, 4),
         "home_discipline_profile": hr.get("discipline_profile") or {},
         "away_discipline_profile": ar.get("discipline_profile") or {},
+        "home_process_profile": hr.get("process_profile") or {},
+        "away_process_profile": ar.get("process_profile") or {},
         "home_matches_learned": h_n,
         "away_matches_learned": a_n,
         "matchup_lambda_home_before_ml": round(lam_h, 4),
