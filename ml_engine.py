@@ -159,6 +159,18 @@ def _feature_schema(example: Dict[str, Any]) -> Tuple[List[float], List[str]]:
                            ("fouls_per_match", 15.0), ("matches", 20.0)):
             add(f"{side_name}_discipline_{key}", discipline.get(key), scale,
                 0.0, 3.0)
+        process = _dict(matchup.get(f"{side_name}_process_profile"))
+        availability = _dict(process.get("availability"))
+        for key, scale in (
+            ("shot_volume", 0.20), ("shots_on_target", 0.20),
+            ("shot_accuracy", 0.20), ("possession", 0.20),
+            ("corners", 0.20), ("proxy_xg", 0.20),
+            ("pass_accuracy", 0.20), ("offsides", 0.20),
+            ("saves", 0.20), ("fouls", 0.20), ("yellow_cards", 0.20),
+        ):
+            add(f"{side_name}_process_{key}", process.get(key), scale)
+            add(f"{side_name}_process_{key}_observations", availability.get(key), 10.0, 0.0, 3.0)
+        add(f"{side_name}_process_profile_matches", process.get("matches"), 20.0, 0.0, 3.0)
     for side_name in ("home", "away"):
         add(f"{side_name}_context_factor", pc.get(f"{side_name}_context_factor"), 0.20)
         add(f"{side_name}_lineup_factor", pc.get(f"{side_name}_lineup_factor"), 0.20)
