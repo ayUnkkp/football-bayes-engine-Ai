@@ -70,9 +70,9 @@ def evaluate_probability_archive(rows: Iterable[Dict[str, Any]]) -> Dict[str, An
             exact_p = _number(matrix.get(f"{goals_h}-{goals_a}"))
             if exact_p is not None and exact_p >= 0.0:
                 scoreline_losses.append(-math.log(max(exact_p, 1e-12)))
-                if matrix:
-                    top_key = max(matrix, key=lambda k: _number(matrix.get(k)) or -1.0)
-                    scoreline_top_hits += int(top_key == f"{goals_h}-{goals_a}")
+        predicted_top_score = str(feature.get("prematch_most_likely_score") or "")
+        if predicted_top_score:
+            scoreline_top_hits += int(predicted_top_score == f"{goals_h}-{goals_a}")
 
     n = len(evaluated)
     if not n:
@@ -130,6 +130,6 @@ def evaluate_probability_archive(rows: Iterable[Dict[str, Any]]) -> Dict[str, An
         "observed_frequencies": {k: round(observed[k] / n, 4) for k in OUTCOMES},
         "scoreline_log_loss": round(sum(scoreline_losses) / len(scoreline_losses), 6) if scoreline_losses else None,
         "scoreline_samples": len(scoreline_losses),
-        "scoreline_top_hit_rate": round(scoreline_top_hits / len(scoreline_losses), 4) if scoreline_losses else None,
+        "most_likely_score_hit_rate": round(scoreline_top_hits / n, 4),
         "calibration": calibration,
     }
