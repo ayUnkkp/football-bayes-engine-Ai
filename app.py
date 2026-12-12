@@ -2602,6 +2602,10 @@ def _hazard_rate_at_minute(
     lineup_opp: Optional[LineupStrengthReport] = None,
     substitution_mod_self: float = 1.0,
     pressure_warning_self: float = 0.0,
+    possession_self: Optional[float] = None,
+    possession_opp: Optional[float] = None,
+    shots_self: Optional[float] = None,
+    shots_opp: Optional[float] = None,
 ) -> float:
     base_rate = max(0.0005, float(base_lam_self) / 90.0)
     log_base = math.log(base_rate)
@@ -2655,10 +2659,30 @@ def _hazard_rate_at_minute(
         u_min >= 80.0 and state_self.score_state == "EVEN"
     ) else 0.0
 
+    # Possession is a weak contextual signal, not a direct goal-probability conversion.
+    # Damp it when shot volume contradicts possession (sterile circulation).
+    possession_log = 0.0
+    if possession_self is not None and possession_opp is not None:
+        try:
+            poss_s, poss_o = float(possession_self), float(possession_opp)
+            if 0.0 <= poss_s <= 100.0 and 0.0 <= poss_o <= 100.0 and 85.0 <= poss_s + poss_o <= 115.0:
+                poss_signal = clamp((poss_s - 50.0) / 25.0, -1.0, 1.0)
+                activity_weight = 1.0
+                if shots_self is not None and shots_opp is not None:
+                    sh_s, sh_o = max(0.0, float(shots_self)), max(0.0, float(shots_opp))
+                    if (poss_signal > 0.0 and sh_s < sh_o) or (poss_signal < 0.0 and sh_s > sh_o):
+                        activity_weight = 0.35
+                    elif sh_s + sh_o <= 0.0:
+                        activity_weight = 0.50
+                possession_log = 0.025 * poss_signal * activity_weight
+        except (TypeError, ValueError):
+            possession_log = 0.0
+
     beta_l, beta_p, beta_s, beta_t, beta_f = 0.85, 0.80, 0.85, 0.80, 0.85
     log_h_u = (
         log_base + beta_l * l_feat + beta_p * p_feat + beta_s * s_feat
         + beta_t * t_feat + beta_f * fatigue_u + lineup_log + sub_log + pressure_log
+        + possession_log
     )
     return math.exp(clamp(log_h_u, -8.0, -0.5))
 
@@ -2735,6 +2759,8 @@ def compute_dynamic_hazard_lambdas(
                 lineup_opp=lineup_a,
                 substitution_mod_self=substitution_mod_h,
                 pressure_warning_self=pressure_warning_h,
+                possession_self=stats.get("poss_h"), possession_opp=stats.get("poss_a"),
+                shots_self=stats.get("shots_h"), shots_opp=stats.get("shots_a"),
             )
             rate_a = _hazard_rate_at_minute(
                 base_lam_self=base_lam_a,
@@ -2750,6 +2776,8 @@ def compute_dynamic_hazard_lambdas(
                 lineup_opp=lineup_h,
                 substitution_mod_self=substitution_mod_a,
                 pressure_warning_self=pressure_warning_a,
+                possession_self=stats.get("poss_a"), possession_opp=stats.get("poss_h"),
+                shots_self=stats.get("shots_a"), shots_opp=stats.get("shots_h"),
             )
 
             total_rate = max(0.0, rate_h + rate_a)
