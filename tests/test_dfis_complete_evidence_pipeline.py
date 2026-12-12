@@ -115,12 +115,12 @@ class CompleteFeaturePipelineTests(unittest.TestCase):
             "tail_joint_home_win": 0.0, "tail_joint_draw": 0.05,
             "tail_joint_away_win": 0.0, "tail_matrix_0_7": 0.75,
             "overflow_scorelines": {"8-0": 0.10, "0-8": 0.10, "8-8": 0.05},
-            "home_zero_goals_draw_component": 0.20,
+            "home_zero_goals_draw_component": 0.24,
             "home_zero_goals_away_win_component": 0.10,
             "away_zero_goals_home_win_component": 0.40,
-            "away_zero_goals_draw_component": 0.20,
-            "prob_home_zero_goals": 0.30, "prob_away_zero_goals": 0.60,
-            "most_likely_score": "1-0", "most_likely_score_probability": 0.40,
+            "away_zero_goals_draw_component": 0.24,
+            "prob_home_zero_goals": 0.34, "prob_away_zero_goals": 0.64,
+            "most_likely_score": "0-0", "most_likely_score_probability": 0.24,
         }
         calibrator = {
             "enabled": True, "version": "DFIS-1X2-temp-prior-calibration-v1",
