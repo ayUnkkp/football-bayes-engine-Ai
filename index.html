@@ -1335,8 +1335,8 @@
                 <div class="text-[10px] sm:text-[11px] text-slate-400 leading-relaxed">
                   联合比分分布 Top 1：<span class="text-slate-200 font-semibold">${reality.model_top_score || "--"}</span>
                   （${fmtFinePct(topProbability, false)}）·
-                  ${sameAsTop ? "本比分即联合分布 Top 1" : "与矩阵 Top 1 不同"}。
-                  选择规则：直接选择联合比分矩阵中精确比分概率最高者；胜平负方向与双方 λ 仅作辅助解释，不强制改写比分。不会修改上方任何概率。
+                  ${sameAsTop ? "本比分即联合分布 Top 1" : "与联合分布 Top 1 不同"}。
+                  选择规则：直接选择完整联合比分分布中精确比分概率最高者；胜平负方向与双方 λ 仅作辅助解释，不强制改写比分。不会修改上方任何概率。
                 </div>
               </section>
             `;
