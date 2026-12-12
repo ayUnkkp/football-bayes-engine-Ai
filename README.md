@@ -935,6 +935,8 @@ new_home_defense_weakness =
 
 这项保护依赖数据库迁移 `20261212_atomic_match_learning.sql` 已执行；迁移会创建 `match_learning_ledger`，每场新学习比赛保留一条唯一记录，包含赛前样本数、更新后双方评级和算法版本。未执行迁移时，新的后端调用会失败并保留未学习状态，不会回退到旧的非原子写入方式。历史上已经标记 `is_learned=true` 的比赛不会自动补造账本记录。
 
+
+
 ## 14.9 独立残差机器学习引擎
 
 新增 `ml_engine.py`，与 `team_ratings` 赛后评级引擎隔离：
@@ -998,7 +1000,7 @@ ML 是辅助残差层，不是第二套球队实力评级。它不会直接修�
 - avg_possession
 - avg_corners
 
-后端读取汇总视图，把长期档案作为下一场 λ 的辅助特征。
+后端读取汇总视图用于诊断；历史进球聚合不再直接叠加到下一场 λ。新残差 ML 使用独立学习纪元内的赛前 λ 与最终进球进行训练。
 
 ## 15.3 缺失值
 
@@ -1138,6 +1140,7 @@ persist_learned_match()
 supabase/migrations/20261211_match_feature_archive.sql
 supabase/migrations/20261211_scoreline_calibration.sql
 supabase/migrations/20261212_atomic_match_learning.sql
+supabase/migrations/20261212_fresh_start_residual_ml.sql
 
 执行相应迁移会创建或更新：
 
@@ -1373,7 +1376,7 @@ MAE = (1/N) × Σ_i |prediction_i - actual_i|
 ## 22.1 已知限制
 
 1. **定时器：** 仓库提供 /tick，但没有内置常驻调度器。
-2. **学习账本：** 当前主要依赖 matches_history.is_learned，没有逐场 ledger 和完整事务恢复机制。
+2. **学习账本：** 球队评级已有原子 ledger；ML 样本以 match_feature_archive 的 match_id 唯一键去重，尚无独立 ML 样本账本。
 3. **Bootstrap 加载边界：** 只处理后端当前加载到的比赛与快照，不保证无上限扫描整个数据库。
 4. **数据覆盖：** ESPN 对不同赛事和字段的覆盖不一致。
 5. **官方 xG：** 当前是代理 xG。
@@ -1393,7 +1396,7 @@ MAE = (1/N) × Σ_i |prediction_i - actual_i|
 - 自动结构化抓取所有教练发布会全文。
 - 完整伤病数据库和球员预计复出模型。
 - 逐球员真实能力、位置和战术角色数据库。
-- 逐场学习 ledger、事务化学习和回滚。
+- ML 模型的独立持久化版本注册与回滚界面（当前每次巡检从新纪元档案重训）。
 - 自动识别并修复缺失历史比赛。
 - 全量联赛和历史赛季数据仓库。
 - 自动超参数寻优与模型版本比较平台。
