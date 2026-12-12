@@ -503,26 +503,28 @@
     }
 
     function fmtRelativeUpdateTime(isoStr, isLatest = false) {
-      if (isLatest) return "最新";
-      if (!isoStr) return "--";
+      if (!isoStr) return isLatest ? "最新 · 时间未知" : "--";
       const date = new Date(isoStr);
-      if (Number.isNaN(date.getTime())) return isoStr;
+      if (Number.isNaN(date.getTime())) return isLatest ? `最新 · ${isoStr}` : isoStr;
 
       const diffMs = Math.max(0, Date.now() - date.getTime());
       const minute = 60 * 1000;
       const hour = 60 * minute;
       const day = 24 * hour;
+      let relativeTime = "";
 
-      // 不使用“刚刚/最新”这种模糊标签，始终给出可判断的时间跨度。
-      if (diffMs < hour) return `${Math.max(1, Math.floor(diffMs / minute))}分钟前`;
-      if (diffMs < day) return `${Math.floor(diffMs / hour)}小时前`;
-      if (diffMs <= 7 * day) return `${Math.floor(diffMs / day)}天前`;
+      if (diffMs < hour) relativeTime = `${Math.max(1, Math.floor(diffMs / minute))}分钟前`;
+      else if (diffMs < day) relativeTime = `${Math.floor(diffMs / hour)}小时前`;
+      else if (diffMs <= 7 * day) relativeTime = `${Math.floor(diffMs / day)}天前`;
+      else {
+        const yyyy = date.getFullYear();
+        const nowYear = new Date().getFullYear();
+        const month = date.getMonth() + 1;
+        const dayOfMonth = date.getDate();
+        relativeTime = yyyy === nowYear ? `${month}月${dayOfMonth}日` : `${yyyy}年${month}月${dayOfMonth}日`;
+      }
 
-      const yyyy = date.getFullYear();
-      const nowYear = new Date().getFullYear();
-      const month = date.getMonth() + 1;
-      const dayOfMonth = date.getDate();
-      return yyyy === nowYear ? `${month}月${dayOfMonth}日` : `${yyyy}年${month}月${dayOfMonth}日`;
+      return isLatest ? `最新 · ${relativeTime}` : relativeTime;
     }
 
     function fmtTimeShort(isoStr) {
