@@ -1813,8 +1813,7 @@ def _espn_flatten_player_stats(payload: Any) -> Dict[str, float]:
     ignored = {
         "id", "uid", "guid", "href", "displayvalue", "description",
         "shortdescription", "abbreviation", "rank", "type", "season",
-        "team", "athlete", "league", "event", "statistics", "splits",
-        "categories", "labels", "names", "keys",
+        "team", "athlete", "league", "event", "labels", "names", "keys",
     }
 
     def put(name: Any, value: Any) -> None:
