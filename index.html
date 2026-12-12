@@ -1806,8 +1806,7 @@
       try {
         const m = (allMatches || []).find(item => item.match_id === selectedMatchId);
         if (!m) {
-          const preservedChartWrap = panel.querySelector("#probabilityChartWrap");
-        panel.innerHTML = `<div class="p-8 rounded-2xl bg-slate-900/70 border border-slate-800 text-center text-slate-400 text-sm">未找到比赛详情</div>`;
+          panel.innerHTML = `<div class="p-8 rounded-2xl bg-slate-900/70 border border-slate-800 text-center text-slate-400 text-sm">未找到比赛详情</div>`;
           return;
         }
 
@@ -2101,6 +2100,7 @@
         renderProbabilityChart(m, snaps, ev);
       } catch (err) {
         console.error("renderDetailPanel 渲染异常:", err);
+        const preservedChartWrap = panel.querySelector("#probabilityChartWrap");
         panel.innerHTML = `
           <div class="p-5 rounded-2xl bg-rose-950/30 border border-rose-700/50 text-xs text-rose-200 space-y-1">
             <div class="font-semibold">详情面板渲染出错</div>
