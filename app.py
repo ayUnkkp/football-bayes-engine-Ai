@@ -4031,6 +4031,28 @@ def _has_red_card_in_snaps(snaps: List[Dict[str, Any]]) -> bool:
             return True
     return False
 
+def _red_card_events_from_snaps(snaps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Collect deduplicated, side-labelled red-card events with their observed clocks."""
+    events: Dict[str, Dict[str, Any]] = {}
+    for snap in snaps or []:
+        meta = get_snap_meta(snap)
+        for event in meta.get("new_events") or []:
+            if not isinstance(event, dict) or event.get("type") != "red_card":
+                continue
+            side = str(event.get("side_key") or "").upper()
+            if side not in ("HOME", "AWAY"):
+                continue
+            uid = str(event.get("uid") or f"{side}:{event.get('clock') or ''}")
+            events[uid] = {
+                "uid": uid, "side_key": side,
+                "clock": str(event.get("clock") or ""),
+                "minute": _clock_minute(event.get("clock")),
+            }
+    return sorted(events.values(), key=lambda item: (
+        item.get("minute") if item.get("minute") is not None else 999.0,
+        item["uid"],
+    ))
+
 
 def _continuous_learning_rate(n_samples: int, lr_max: float = 0.11, lr_min: float = 0.035, half_scale: float = 8.0) -> float:
     n = max(0, int(n_samples))
@@ -4048,11 +4070,33 @@ def compute_updated_ratings_pair(
     ratings_map: Dict[str, Dict[str, Any]],
     has_red_card: bool = False,
     process_features: Optional[Dict[str, Any]] = None,
+    red_card_events: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     prof = get_comp_profile("", league_cn)
     comp_learn_weight = float(prof.get("learn_w") or 1.0)
-    red_card_weight = 0.50 if has_red_card else 1.00
-    context_scale = comp_learn_weight * red_card_weight
+    red_events = [e for e in (red_card_events or []) if isinstance(e, dict)]
+    def red_learning_reliability(side: str) -> float:
+        reliability = 1.0
+        for event in red_events:
+            event_side = str(event.get("side_key") or "").upper()
+            minute = event.get("minute")
+            if minute is None:
+                minute = _clock_minute(event.get("clock"))
+            # Never invent a sending-off minute. Unknown-time cards receive a
+            # conservative, explicit reliability penalty on both sides.
+            if minute is None:
+                reliability *= 0.65
+                continue
+            exposure = clamp((90.0 - float(minute)) / 90.0, 0.0, 1.0)
+            if event_side == side:
+                reliability *= 1.0 - 0.40 * exposure
+            elif event_side in ("HOME", "AWAY"):
+                reliability *= 1.0 - 0.20 * exposure
+        if has_red_card and not red_events:
+            return 0.65
+        return clamp(reliability, 0.45, 1.0)
+    red_rel_h = red_learning_reliability("HOME")
+    red_rel_a = red_learning_reliability("AWAY")
 
     h_rec = dict(ratings_map.get(home_team) or {
         "team_name": home_team,
@@ -4072,8 +4116,11 @@ def compute_updated_ratings_pair(
     h_n = int(h_rec.get("matches_learned") or 0)
     a_n = int(a_rec.get("matches_learned") or 0)
 
-    lr_h = _continuous_learning_rate(h_n) * context_scale
-    lr_a = _continuous_learning_rate(a_n) * context_scale
+    # Side/time-aware evidence discount: an early dismissal reduces the
+    # reliability of both teams' match evidence, with a larger discount for
+    # the side playing short. Later dismissals have proportionally less effect.
+    lr_h = _continuous_learning_rate(h_n) * comp_learn_weight * red_rel_h
+    lr_a = _continuous_learning_rate(a_n) * comp_learn_weight * red_rel_a
 
     safe_exp_h = max(0.35, float(exp_h))
     safe_exp_a = max(0.35, float(exp_a))
@@ -4120,32 +4167,44 @@ def compute_updated_ratings_pair(
             return 0.0
         return clamp((v - centre) / max(0.01, scale), -1.5, 1.5) * clamp(reliability, 0.0, 0.45)
 
-    def side_process(side: str) -> Dict[str, float]:
-        shots = pf.get(f"shots_{side}")
-        sot = pf.get(f"sot_{side}")
-        try:
-            sh, so = float(shots), float(sot)
-        except (TypeError, ValueError):
-            sh, so = 0.0, 0.0
-        shot_rel = clamp(sh / (sh + 20.0), 0.0, 0.45) if sh >= 5 else 0.0
-        possession = pf.get(f"possession_{side}")
-        corners = pf.get(f"corners_{side}")
-        proxy_xg = pf.get(f"proxy_xg_{side}")
+    def side_process(side: str) -> Dict[str, Optional[float]]:
+        def numeric(key: str) -> Optional[float]:
+            try:
+                value = pf.get(f"{key}_{side}")
+                value = float(value) if value is not None else None
+                return value if value is not None and math.isfinite(value) else None
+            except (TypeError, ValueError):
+                return None
+        sh, so = numeric("shots"), numeric("sot")
+        shot_rel = clamp(sh / (sh + 20.0), 0.0, 0.45) if sh is not None and sh >= 5 else 0.0
+        accuracy = so / sh if sh is not None and sh > 0 and so is not None else None
         return {
-            "shot_volume": bounded_signal(sh, 12.0, 7.0, shot_rel),
-            "shots_on_target": bounded_signal(so, 4.0, 3.0, shot_rel),
-            "shot_accuracy": bounded_signal(so / sh if sh > 0 else None, 0.30, 0.20, shot_rel),
-            "possession": bounded_signal(possession, 50.0, 20.0, 0.20),
-            "corners": bounded_signal(corners, 5.0, 4.0, 0.18),
-            "proxy_xg": bounded_signal(proxy_xg, 1.25, 0.85, 0.30),
+            "shot_volume": bounded_signal(sh, 12.0, 7.0, shot_rel) if sh is not None else None,
+            "shots_on_target": bounded_signal(so, 4.0, 3.0, shot_rel) if so is not None else None,
+            "shot_accuracy": bounded_signal(accuracy, 0.30, 0.20, shot_rel) if accuracy is not None else None,
+            "possession": bounded_signal(numeric("possession"), 50.0, 20.0, 0.20) if numeric("possession") is not None else None,
+            "corners": bounded_signal(numeric("corners"), 5.0, 4.0, 0.18) if numeric("corners") is not None else None,
+            "proxy_xg": bounded_signal(numeric("proxy_xg"), 1.25, 0.85, 0.30) if numeric("proxy_xg") is not None else None,
+            "pass_accuracy": bounded_signal(numeric("pass_pct"), 82.0, 12.0, 0.12) if numeric("pass_pct") is not None else None,
+            "offsides": bounded_signal(numeric("offsides"), 2.0, 2.0, 0.10) if numeric("offsides") is not None else None,
+            "saves": bounded_signal(numeric("saves"), 3.0, 2.5, 0.10) if numeric("saves") is not None else None,
+            "fouls": bounded_signal(numeric("fouls"), 12.0, 6.0, 0.08) if numeric("fouls") is not None else None,
         }
 
     hp, ap = side_process("h"), side_process("a")
-    def weighted_process(parts: Dict[str, float]) -> float:
-        weights = {"shot_volume": 0.12, "shots_on_target": 0.18,
-                   "shot_accuracy": 0.12, "possession": 0.08,
-                   "corners": 0.08, "proxy_xg": 0.42}
-        return sum(parts[k] * w for k, w in weights.items())
+    def weighted_process(parts: Dict[str, Optional[float]]) -> float:
+        weights = {
+            "shot_volume": 0.08, "shots_on_target": 0.13,
+            "shot_accuracy": 0.10, "possession": 0.06,
+            "corners": 0.06, "proxy_xg": 0.35,
+            "pass_accuracy": 0.05, "offsides": 0.03,
+            "saves": 0.04, "fouls": 0.02,
+        }
+        available_weight = sum(weights[key] for key, value in parts.items() if value is not None)
+        if available_weight <= 0.0:
+            return 0.0
+        return sum(float(value) * weights[key] for key, value in parts.items()
+                   if value is not None) / available_weight
 
     process_h, process_a = weighted_process(hp), weighted_process(ap)
     # Goals remain the dominant evidence. Process stats refine attack and the
@@ -4180,9 +4239,14 @@ def compute_updated_ratings_pair(
         count = max(0, int(previous.get("matches") or 0))
         alpha = 1.0 / min(count + 1, 12)
         updated = {}
+        availability = dict(previous.get("availability") or {})
         for key, value in side_values.items():
+            if value is None:
+                continue
             old_value = previous.get(key)
             updated[key] = round(float(value) if old_value is None else float(old_value) + alpha * (float(value) - float(old_value)), 4)
+            availability[key] = int(availability.get(key) or 0) + 1
+        updated["availability"] = availability
         updated["matches"] = count + 1
         updated["last_updated"] = now_iso
         return updated
