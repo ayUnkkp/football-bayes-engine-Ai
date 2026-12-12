@@ -400,16 +400,9 @@ def train_probability_calibrator(rows: Sequence[Dict[str, Any]]) -> Dict[str, An
                 "validation_improvement": round(improvement, 6),
                 "reason": "no_out_of_sample_gain"}
 
-    # Refit only the class-prior bias on all eligible raw forecasts, keeping
-    # the temperature and shrinkage strength selected on the training partition.
-    x_all, y_all = arrays(usable)
-    observed_all = np.bincount(y_all, minlength=3).astype(float) / len(y_all)
-    mean_all = np.mean(x_all, axis=0)
-    bias_all = np.log(
-        np.clip(observed_all, 1e-5, 1.0) / np.clip(mean_all, 1e-5, 1.0)
-    )
-    bias_all -= float(np.mean(bias_all))
-    final_bias = [float(v * best_train[3]) for v in bias_all]
+    # Keep the exact train-fitted parameters that passed the untouched holdout;
+    # do not refit on validation rows after reporting their score.
+    final_bias = [float(v) for v in best_train[2]]
     return {
         "enabled": True, "version": PROBABILITY_CALIBRATOR_VERSION,
         "sample_count": n, "validation_count": len(valid),
