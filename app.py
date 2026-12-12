@@ -14,10 +14,11 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 from ml_engine import apply_residual_model, train_residual_model
 from matchup_backtest import evaluate_opponent_matchup_rows
+from form_adjustment import calculate_recent_form_lambdas
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="DFIS Football Narrative Engine", version="3.8.0-opponent-matchup-diagnostics")
+app = FastAPI(title="DFIS Football Narrative Engine", version="3.9.0-independent-form-shrinkage")
 
 app.add_middleware(
     CORSMiddleware,
@@ -3847,36 +3848,21 @@ def estimate_base_lambdas(
     avg_a = float(prof["avg_a"])
     is_cup = prof["kind"] == "CUP"
 
-    lam_h = avg_h
-    lam_a = avg_a
     hf = home_form or {}
     af = away_form or {}
 
-    # Recent form is a short-horizon signal. Team ratings provide the
-    # longer-horizon opponent-specific attack-vs-defence matchup.
-    form_h_atk = form_a_def = form_a_atk = form_h_def = 1.0
-    if hf.get("has_data") and af.get("has_data"):
-        h_gf = float(hf["avg_gf"])
-        h_ga = float(hf["avg_ga"])
-        a_gf = float(af["avg_gf"])
-        a_ga = float(af["avg_ga"])
-        if is_cup:
-            league_mean_gf = 0.5 * (avg_h + avg_a)
-            h_gf = 0.85 * h_gf + 0.15 * league_mean_gf
-            a_gf = 0.85 * a_gf + 0.15 * league_mean_gf
-            h_ga = 0.85 * h_ga + 0.15 * league_mean_gf
-            a_ga = 0.85 * a_ga + 0.15 * league_mean_gf
-
-        form_h_atk = clamp(h_gf / max(0.5, avg_h), 0.65, 1.50)
-        form_a_def = clamp(a_ga / max(0.5, avg_a), 0.65, 1.50)
-        form_a_atk = clamp(a_gf / max(0.5, avg_a), 0.65, 1.50)
-        form_h_def = clamp(h_ga / max(0.5, avg_h), 0.65, 1.50)
-
-        form_lam_h = avg_h * math.sqrt(form_h_atk * form_a_def)
-        form_lam_a = avg_a * math.sqrt(form_a_atk * form_h_def)
-        w_form = 0.45 if is_cup else 0.55
-        lam_h = (1.0 - w_form) * avg_h + w_form * form_lam_h
-        lam_a = (1.0 - w_form) * avg_a + w_form * form_lam_a
+    # Recent form is evaluated independently per side and shrunk by the
+    # number of usable recent matches. Missing form on one side no longer
+    # discards the other team's valid information.
+    form_result = calculate_recent_form_lambdas(
+        avg_h, avg_a, hf, af, is_cup=is_cup
+    )
+    lam_h = float(form_result["lambda_home"])
+    lam_a = float(form_result["lambda_away"])
+    form_h_atk = float(form_result["home_attack_effective_factor"])
+    form_a_def = float(form_result["away_defence_effective_factor"])
+    form_a_atk = float(form_result["away_attack_effective_factor"])
+    form_h_def = float(form_result["home_defence_effective_factor"])
 
     hr = (ratings_map or {}).get(home_team) or {}
     ar = (ratings_map or {}).get(away_team) or {}
@@ -3941,6 +3927,16 @@ def estimate_base_lambdas(
         "away_attack_effective": round(a_atk_eff, 4),
         "away_defense_weakness_effective": round(a_def_eff, 4),
         "home_recent_attack_factor": round(form_h_atk, 4),
+        "home_recent_defence_factor": round(form_h_def, 4),
+        "away_recent_attack_factor": round(form_a_atk, 4),
+        "away_recent_defence_factor": round(form_a_def, 4),
+        "home_recent_matches_used": int(form_result["home_matches_used"]),
+        "away_recent_matches_used": int(form_result["away_matches_used"]),
+        "home_recent_form_reliability": form_result["home_form_reliability"],
+        "home_recent_defence_reliability": form_result["home_defence_reliability"],
+        "away_recent_form_reliability": form_result["away_form_reliability"],
+        "away_recent_defence_reliability": form_result["away_defence_reliability"],
+        "recent_form_weight": form_result["form_weight"],
         "away_recent_defence_factor": round(form_a_def, 4),
         "away_recent_attack_factor": round(form_a_atk, 4),
         "home_recent_defence_factor": round(form_h_def, 4),
