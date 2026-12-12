@@ -4385,7 +4385,13 @@ async def persist_learned_match(
     act_a = int(match_row.get("away_score") or 0)
     has_red = _has_red_card_in_snaps(snaps)
 
-    working_ratings = {k: dict(v) for k, v in ratings_map.items()}
+    # ratings_map also contains reserved cache entries such as
+    # _match_feature_archive (a list), not only per-team rating dictionaries.
+    # Clone team/dict records while preserving non-dict cache values unchanged.
+    working_ratings = {
+        k: dict(v) if isinstance(v, dict) else v
+        for k, v in ratings_map.items()
+    }
     h_rec, a_rec = compute_updated_ratings_pair(
         home_team=home_team,
         away_team=away_team,
