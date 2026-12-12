@@ -4540,6 +4540,7 @@ async def persist_learned_match(
     act_h = int(match_row.get("home_score") or 0)
     act_a = int(match_row.get("away_score") or 0)
     has_red = _has_red_card_in_snaps(snaps)
+    red_card_events = _red_card_events_from_snaps(snaps)
 
     # ratings_map also contains reserved cache entries such as
     # _match_feature_archive (a list), not only per-team rating dictionaries.
@@ -4558,6 +4559,7 @@ async def persist_learned_match(
         actual_a=act_a,
         ratings_map=working_ratings,
         has_red_card=has_red,
+        red_card_events=red_card_events,
         process_features=(
             {
                 "shots_h": get_snap_meta(snaps[-1]).get("shots_h"),
@@ -4568,6 +4570,14 @@ async def persist_learned_match(
                 "possession_a": get_snap_meta(snaps[-1]).get("poss_a"),
                 "corners_h": get_snap_meta(snaps[-1]).get("corners_h"),
                 "corners_a": get_snap_meta(snaps[-1]).get("corners_a"),
+                "saves_h": get_snap_meta(snaps[-1]).get("saves_h"),
+                "saves_a": get_snap_meta(snaps[-1]).get("saves_a"),
+                "fouls_h": get_snap_meta(snaps[-1]).get("fouls_h"),
+                "fouls_a": get_snap_meta(snaps[-1]).get("fouls_a"),
+                "offsides_h": get_snap_meta(snaps[-1]).get("offsides_h"),
+                "offsides_a": get_snap_meta(snaps[-1]).get("offsides_a"),
+                "pass_pct_h": get_snap_meta(snaps[-1]).get("pass_pct_h"),
+                "pass_pct_a": get_snap_meta(snaps[-1]).get("pass_pct_a"),
                 "proxy_xg_h": get_snap_meta(snaps[-1]).get("proxy_xg_h"),
                 "proxy_xg_a": get_snap_meta(snaps[-1]).get("proxy_xg_a"),
                 "momentum_signal_h": max((float((get_snap_meta(s).get("comeback_momentum") or {}).get("momentum_multiplier_h") or 1.0) - 1.0 for s in snaps), default=0.0),
@@ -4637,6 +4647,7 @@ async def persist_learned_match(
         "match": f"{home_team} {act_h}-{act_a} {away_team}",
         "expected": f"{exp_h:.2f}-{exp_a:.2f}",
         "red_card_discounted": has_red,
+        "red_card_events_used": red_card_events,
         "home_rating": f"攻{h_rec['attack_strength']}/守{h_rec['defense_weakness']} (n={h_rec['matches_learned']})",
         "away_rating": f"攻{a_rec['attack_strength']}/守{a_rec['defense_weakness']} (n={a_rec['matches_learned']})",
     }
