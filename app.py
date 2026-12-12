@@ -669,9 +669,9 @@ def select_realistic_score(
     tail_summary: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
-    Select the most likely exact score directly from the model's joint score
-    matrix. The 1X2 probabilities and lambdas are diagnostics only: they must
-    not force the exact-score pick toward a result or an expected-goal centre.
+    Select the most likely exact score directly from the normalized joint
+    distribution (0-15 goal support per side). The 1X2 probabilities and lambdas
+    are diagnostics only and must not force the exact-score pick.
     """
     try:
         lh = max(0.0, float(lam_h))
