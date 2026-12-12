@@ -1291,11 +1291,17 @@ def compute_incremental_proxy_xg(
     d_shots_a = counter_deltas["shots_a"]
     d_sot_h = counter_deltas["sot_h"]
     d_sot_a = counter_deltas["sot_a"]
-    # Do not clip SOT deltas to shot deltas: feeds can publish the two
-    # cumulative counters at different times. Their reconciliation is handled
-    # by the pending-goal ledger below; inconsistent totals are diagnosed.
-    d_nonsot_h = max(0.0, d_shots_h - d_sot_h)
-    d_nonsot_a = max(0.0, d_shots_a - d_sot_a)
+    # Provider shot and SOT counters can update on different refreshes.
+    # Carry unmatched SOTs forward so a later shots-counter catch-up cannot
+    # count the same attempts again as non-target shots.
+    prior_unpaired_sot_h = max(0.0, float(prev_meta.get("bayes_unpaired_sot_h") or 0.0))
+    prior_unpaired_sot_a = max(0.0, float(prev_meta.get("bayes_unpaired_sot_a") or 0.0))
+    net_sot_h = prior_unpaired_sot_h + d_sot_h - d_shots_h
+    net_sot_a = prior_unpaired_sot_a + d_sot_a - d_shots_a
+    d_nonsot_h = max(0.0, -net_sot_h)
+    d_nonsot_a = max(0.0, -net_sot_a)
+    unpaired_sot_h = max(0.0, net_sot_h)
+    unpaired_sot_a = max(0.0, net_sot_a)
 
     pen_goals_h = 0
     pen_goals_a = 0
@@ -1373,6 +1379,8 @@ def compute_incremental_proxy_xg(
         "bayes_pending_creation_weighted_xg_a": sot_a["pending_weighted_xg"],
         "bayes_pending_goal_count_h": sot_h["pending_goals"],
         "bayes_pending_goal_count_a": sot_a["pending_goals"],
+        "bayes_unpaired_sot_h": unpaired_sot_h,
+        "bayes_unpaired_sot_a": unpaired_sot_a,
         "live_counter_status": counter_status,
         **counter_values,
         "proxy_xg_h": proxy_xg_h,
