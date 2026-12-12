@@ -4687,7 +4687,8 @@ def estimate_base_lambdas(
     matchup_context["prematch_lambda_away_final"] = round(lam_a, 4)
     matchup_context["ml_lambda_delta_home"] = round(lam_h - ml_base_h, 4)
     matchup_context["ml_lambda_delta_away"] = round(lam_a - ml_base_a, 4)
-    matchup_context["ml_model_enabled"] = bool(ml_diagnostics.get("enabled")) if isinstance(ml_diagnostics, dict) else False
+    matchup_context["ml_model_enabled"] = bool(ml_diagnostics.get("applied")) if isinstance(ml_diagnostics, dict) else False
+    matchup_context["ml_model_diagnostics"] = ml_diagnostics if isinstance(ml_diagnostics, dict) else {}
     if ratings_map is not None and match_id:
         ratings_map.setdefault("_matchup_context_by_match", {})[str(match_id)] = matchup_context
 
