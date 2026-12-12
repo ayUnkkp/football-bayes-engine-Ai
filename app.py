@@ -2477,6 +2477,19 @@ def update_bayesian_creation_state(
             + 0.25 * math.log(finishing_multiplier)
         )
 
+        evidence_added = reliability > 0.0 and (
+            float(delta_xg or 0.0) > 0.0 or float(correction_xg or 0.0) > 0.0
+        )
+        exposure_added = reliability > 0.0 and elapsed_min > 0.0
+        posterior_changed = abs(alpha - float(old_creation.get("alpha", prior_alpha))) > 1e-9 or abs(
+            beta - float(old_creation.get("beta", prior_beta))
+        ) > 1e-9
+        update_status = (
+            "EVIDENCE_AND_EXPOSURE_UPDATED" if evidence_added and exposure_added
+            else "EVIDENCE_UPDATED" if evidence_added
+            else "EXPOSURE_UPDATED" if exposure_added
+            else "NO_NEW_EVIDENCE"
+        )
         result[f"bayes_creation_state_{side}"] = {
             "alpha": round(alpha, 6),
             "beta": round(beta, 6),
@@ -2485,6 +2498,9 @@ def update_bayesian_creation_state(
             "evidence_reliability": reliability,
             "last_minute": max(last_minute, float(minute)),
             "exposure_min_added": round(elapsed_min if reliability > 0.0 else 0.0, 2),
+            "update_status": update_status,
+            "posterior_changed": posterior_changed,
+            "evidence_added": evidence_added,
         }
         result[f"bayes_creation_multiplier_{side}"] = round(creation_multiplier, 4)
         result[f"bayes_finishing_state_{side}"] = {
@@ -5430,7 +5446,7 @@ async def execute_single_match_update(
     if narrative_mode in ("PREMATCH_INITIAL", "PREMATCH_6H", "PREMATCH_INTEL", "LINEUP", "HALFTIME", "FULLTIME") or not prev_match.get("ai_summary") or is_manual_force:
         patch_body["ai_summary"] = ai_analysis_text
 
-    await asyncio.gather(
+    snapshot_response, match_response = await asyncio.gather(
         client.post(
             f"{SUPABASE_URL}/rest/v1/prediction_snapshots",
             headers=supa_headers(),
@@ -5442,6 +5458,18 @@ async def execute_single_match_update(
             json=patch_body,
         ),
     )
+    # Do not report a successful live update when either durable write failed.
+    # Include the response body in the raised error so the tick logs expose the
+    # actual Supabase/PostgREST rejection instead of silently losing the snapshot.
+    for write_name, response in (
+        ("prediction_snapshots insert", snapshot_response),
+        ("matches_history patch", match_response),
+    ):
+        if response.is_error:
+            raise RuntimeError(
+                f"{write_name} failed for {match_id}: "
+                f"HTTP {response.status_code} {response.text[:500]}"
+            )
 
     learned_summary = None
     if norm_status == "FINISHED" and ratings_map is not None:
