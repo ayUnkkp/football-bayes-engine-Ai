@@ -179,6 +179,66 @@
     let isForceUpdating = false;
     let selectedForceMode = "AUTO";
     let currentTheme = localStorage.getItem("dfis_theme_mode") || "dark";
+    const UI_STATE_KEY = "dfis_ui_state_v1";
+    let uiStateRestored = false;
+
+    function readSavedUiState() {
+      try {
+        return JSON.parse(sessionStorage.getItem(UI_STATE_KEY) || "null") || {};
+      } catch (_) {
+        return {};
+      }
+    }
+
+    function saveUiState() {
+      try {
+        const panel = document.getElementById("detailPanel");
+        sessionStorage.setItem(UI_STATE_KEY, JSON.stringify({
+          selectedMatchId,
+          currentFilter,
+          showArchivedHistory,
+          mobileDetailOpen,
+          pageScrollY: window.scrollY || 0,
+          detailScrollTop: panel?.scrollTop || 0,
+          savedAt: Date.now()
+        }));
+      } catch (_) {}
+    }
+
+    function restoreUiStateAfterRender() {
+      if (uiStateRestored) return;
+      const saved = readSavedUiState();
+      if (saved.selectedMatchId && allMatches.some(m => m.match_id === saved.selectedMatchId)) {
+        selectedMatchId = saved.selectedMatchId;
+      }
+      if (["ALL", "IN_PLAY", "SCHEDULED", "FINISHED"].includes(saved.currentFilter)) {
+        currentFilter = saved.currentFilter;
+      }
+      showArchivedHistory = saved.showArchivedHistory === true;
+      mobileDetailOpen = saved.mobileDetailOpen === true && !!selectedMatchId;
+      document.querySelectorAll(".filter-btn").forEach(btn => {
+        const active = btn.dataset.filter === currentFilter;
+        btn.className = active
+          ? "filter-btn px-2 py-1 rounded bg-sky-600 text-white touch-manipulation"
+          : "filter-btn px-2 py-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700 touch-manipulation";
+      });
+      syncResponsiveContainers();
+      renderMatchList();
+      renderDetailPanel();
+      requestAnimationFrame(() => {
+        const panel = document.getElementById("detailPanel");
+        if (panel && Number.isFinite(Number(saved.detailScrollTop))) {
+          panel.scrollTop = Number(saved.detailScrollTop);
+        }
+        window.scrollTo(0, Math.max(0, Number(saved.pageScrollY) || 0));
+        uiStateRestored = true;
+        saveUiState();
+      });
+    }
+
+    window.addEventListener("pagehide", saveUiState);
+    window.addEventListener("beforeunload", saveUiState);
+    window.addEventListener("scroll", saveUiState, { passive: true });
 
     function applyTheme(mode) {
       currentTheme = mode === "light" ? "light" : "dark";
@@ -400,11 +460,26 @@
           }
         }
 
-        if (!selectedMatchId && allMatches.length > 0) {
-          const visibleMatches = allMatches.filter(m => !isOlderThanOneDay(m));
-          const pool = visibleMatches.length ? visibleMatches : allMatches;
-          const liveFirst = pool.find(m => m.status === "IN_PLAY" || m.status === "PAUSED") || pool[0];
-          selectedMatchId = liveFirst.match_id;
+        if (!uiStateRestored) {
+          const saved = readSavedUiState();
+          if (saved.selectedMatchId && allMatches.some(m => m.match_id === saved.selectedMatchId)) {
+            selectedMatchId = saved.selectedMatchId;
+          }
+          if (!selectedMatchId && allMatches.length > 0) {
+            const visibleMatches = allMatches.filter(m => !isOlderThanOneDay(m));
+            const pool = visibleMatches.length ? visibleMatches : allMatches;
+            const liveFirst = pool.find(m => m.status === "IN_PLAY" || m.status === "PAUSED") || pool[0];
+            selectedMatchId = liveFirst.match_id;
+          }
+          if (["ALL", "IN_PLAY", "SCHEDULED", "FINISHED"].includes(saved.currentFilter)) currentFilter = saved.currentFilter;
+          showArchivedHistory = saved.showArchivedHistory === true;
+          mobileDetailOpen = saved.mobileDetailOpen === true && !!selectedMatchId;
+          document.querySelectorAll(".filter-btn").forEach(btn => {
+            const active = btn.dataset.filter === currentFilter;
+            btn.className = active
+              ? "filter-btn px-2 py-1 rounded bg-sky-600 text-white touch-manipulation"
+              : "filter-btn px-2 py-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700 touch-manipulation";
+          });
         }
 
         syncResponsiveContainers();
@@ -437,6 +512,8 @@
         }
         document.getElementById("lastSyncText").textContent =
           `${manual ? "已同步" : "自动同步"} · ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
+        if (!uiStateRestored) restoreUiStateAfterRender();
+        else saveUiState();
       } catch (err) {
         console.error("loadAllData 失败:", err);
         document.getElementById("lastSyncText").textContent = "同步失败";
@@ -451,6 +528,7 @@
         });
         btn.className = "filter-btn px-2 py-1 rounded bg-sky-600 text-white touch-manipulation";
         renderMatchList();
+        saveUiState();
       });
     });
 
@@ -1184,6 +1262,7 @@
       syncResponsiveContainers();
       renderMatchList();
       renderDetailPanel();
+      saveUiState();
 
       if (userTriggered) {
         const panel = document.getElementById("detailPanel");
