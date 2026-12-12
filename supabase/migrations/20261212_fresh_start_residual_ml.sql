@@ -10,12 +10,19 @@ CREATE TABLE IF NOT EXISTS public.dfis_learning_control (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
-INSERT INTO public.dfis_learning_control (singleton, learning_started_at, epoch_name)
-VALUES (true, now(), 'DFIS-fresh-start-v1')
-ON CONFLICT (singleton) DO NOTHING;
+DO $
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM public.dfis_learning_control WHERE singleton = true
+  ) THEN
+    INSERT INTO public.dfis_learning_control (singleton, learning_started_at, epoch_name)
+    VALUES (true, now(), 'DFIS-fresh-start-v1');
 
--- Reset only learned team state. Historical match records remain untouched.
-DELETE FROM public.team_ratings;
+    -- Reset only learned team state, exactly once on first epoch creation.
+    DELETE FROM public.team_ratings;
+  END IF;
+END;
+$;
 
 GRANT SELECT ON TABLE public.dfis_learning_control TO service_role;
 
