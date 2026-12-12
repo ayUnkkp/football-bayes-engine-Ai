@@ -35,12 +35,16 @@ def feature_vector(example: Dict[str, Any]) -> List[float]:
 
 
 def _targets(example: Dict[str, Any]) -> Optional[Tuple[float, float]]:
-    lh = max(0.20, _num(example.get("prematch_lambda_h"), -1.0))
-    la = max(0.20, _num(example.get("prematch_lambda_a"), -1.0))
+    raw_lh = example.get("prematch_lambda_h")
+    raw_la = example.get("prematch_lambda_a")
     gh = example.get("goals_h")
     ga = example.get("goals_a")
-    if gh is None or ga is None or _num(gh, -1) < 0 or _num(ga, -1) < 0:
+    if raw_lh is None or raw_la is None or gh is None or ga is None:
         return None
+    if _num(raw_lh, -1) <= 0 or _num(raw_la, -1) <= 0 or _num(gh, -1) < 0 or _num(ga, -1) < 0:
+        return None
+    lh = max(0.20, _num(raw_lh))
+    la = max(0.20, _num(raw_la))
     # Standardized residuals prevent high-scoring leagues dominating the fit.
     return ((_num(gh) - lh) / math.sqrt(lh + 0.14 * lh * lh),
             (_num(ga) - la) / math.sqrt(la + 0.14 * la * la))
