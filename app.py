@@ -4433,6 +4433,15 @@ async def persist_match_feature_archive(
         "prematch_most_likely_score_probability": prematch_meta.get("most_likely_score_probability"),
         "prematch_openness_score": prematch_meta.get("openness_score"),
         "prematch_uncertainty_score": prematch_meta.get("uncertainty_score"),
+        "prematch_probability_calibration": prematch_meta.get("probability_calibration"),
+        "prematch_tail_home_win": prematch_meta.get("tail_home_win"),
+        "prematch_tail_draw": prematch_meta.get("tail_draw"),
+        "prematch_tail_away_win": prematch_meta.get("tail_away_win"),
+        "prematch_tail_joint_home_win": prematch_meta.get("tail_joint_home_win"),
+        "prematch_tail_joint_draw": prematch_meta.get("tail_joint_draw"),
+        "prematch_tail_joint_away_win": prematch_meta.get("tail_joint_away_win"),
+        "prematch_lineup_confirmed": bool(prematch_meta.get("lineup_confirmed")),
+        "prematch_injury_context": matchup_context.get("pre_match_context", {}).get("injury_context"),
         "actual_outcome": (
             "H" if int(match_row.get("home_score") or 0) > int(match_row.get("away_score") or 0)
             else ("A" if int(match_row.get("home_score") or 0) < int(match_row.get("away_score") or 0) else "D")
@@ -4443,6 +4452,11 @@ async def persist_match_feature_archive(
         "shot_accuracy_a": round(sot_a / shots_a, 4) if sot_a is not None and shots_a and shots_a > 0 else None,
         "possession_h": number("poss_h"), "possession_a": number("poss_a"),
         "corners_h": number("corners_h"), "corners_a": number("corners_a"),
+        "saves_h": number("saves_h"), "saves_a": number("saves_a"),
+        "fouls_h": number("fouls_h"), "fouls_a": number("fouls_a"),
+        "offsides_h": number("offsides_h"), "offsides_a": number("offsides_a"),
+        "pass_pct_h": number("pass_pct_h"), "pass_pct_a": number("pass_pct_a"),
+        "yellow_h": number("yellow_h"), "yellow_a": number("yellow_a"),
         "goals_h": int(match_row.get("home_score") or 0),
         "goals_a": int(match_row.get("away_score") or 0),
         "home_scoreless_actual": int(match_row.get("home_score") or 0) == 0,
@@ -4455,6 +4469,7 @@ async def persist_match_feature_archive(
             for s in snaps if get_snap_meta(s).get("comeback_momentum")
         ],
         "red_h": number("red_h"), "red_a": number("red_a"),
+        "red_card_events": _red_card_events_from_snaps(snaps),
         "feature_source": "final_provider_snapshot",
         "learning_pipeline_version": "DFIS-postmatch-v3-multidimensional",
         "learning_eligible": bool(prematch_expected is not None),
@@ -4667,6 +4682,10 @@ def estimate_base_lambdas(
         home_lineup=(match_context or {}).get("home_lineup"),
         away_lineup=(match_context or {}).get("away_lineup"),
     )
+    context_result["injury_context"] = (match_context or {}).get(
+        "injury_context", {"available": False, "home": {}, "away": {}}
+    )
+    context_result["lineup_confirmed"] = bool((match_context or {}).get("lineup_confirmed"))
     lam_h = float(context_result["lambda_home"])
     lam_a = float(context_result["lambda_away"])
     form_h_atk = float(form_result["home_attack_effective_factor"])
@@ -5386,6 +5405,14 @@ async def execute_single_match_update(
         match_context={
             "home_schedule": team_schedule_context(home_team, match_id, match_date, existing_matches),
             "away_schedule": team_schedule_context(away_team, match_id, match_date, existing_matches),
+            "lineup_confirmed": bool(box_stats.get("lineup_confirmed")),
+            "injury_context": {
+                "available": box_stats.get("espn_injuries") is not None,
+                "home": {"count": sum(1 for item in (box_stats.get("espn_injuries") or [])
+                                      if str(item).casefold().startswith(f"{home_team}:".casefold()))},
+                "away": {"count": sum(1 for item in (box_stats.get("espn_injuries") or [])
+                                      if str(item).casefold().startswith(f"{away_team}:".casefold()))},
+            },
             "home_lineup": asdict(calculate_live_lineup_strength(
                 starters=box_stats["home_starters"], bench=box_stats["home_bench"],
                 all_events=[], side_key="HOME", minute=0, rotated_count=home_rot["rotated_count"],
