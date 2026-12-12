@@ -343,12 +343,12 @@ def build_archived_player_profiles(
     archive_rows: List[Dict[str, Any]],
     target_match_date: Any,
 ) -> Dict[str, Dict[str, Any]]:
-    """Build leakage-safe player ability profiles from prior archived matches.
+    """Build leakage-safe, time-aware player profiles from prior match archives.
 
-    Only completed matches strictly before target_match_date are considered.
-    Per-match values are accumulated over observed minutes; missing metrics are
-    excluded rather than interpreted as zero. The result is keyed by normalized
-    player name so the existing lineup/substitution engine can consume it.
+    Long-term ability uses a 180-day half-life; recent form uses a 45-day
+    half-life and is blended conservatively according to its own sample size.
+    Starts and substitute appearances are tracked separately. Missing metrics
+    remain missing, and only matches strictly before the target kickoff count.
     """
     from datetime import datetime, timezone
 
@@ -378,6 +378,9 @@ def build_archived_player_profiles(
         match_date = parse_date(match.get("match_date"))
         if match_date is None or match_date >= target:
             continue
+        age_days = max(0.0, (target - match_date).total_seconds() / 86400.0)
+        long_weight = math.pow(0.5, age_days / 180.0)
+        recent_weight = math.pow(0.5, age_days / 45.0)
         feature_data = match.get("feature_data") or {}
         performances = feature_data.get("player_performances") or {}
         records = performances.values() if isinstance(performances, dict) else performances
@@ -395,13 +398,26 @@ def build_archived_player_profiles(
                 continue
             bucket = totals.setdefault(key, {
                 "name": name, "position": record.get("position"),
-                "minutes": 0.0, "matches": 0, "sums": {}, "metric_minutes": {},
+                "athlete_id": record.get("athlete_id"),
+                "weighted_minutes": 0.0, "recent_weighted_minutes": 0.0,
+                "appearances": 0, "starts": 0, "sub_appearances": 0,
+                "sums": {}, "metric_minutes": {},
+                "recent_sums": {}, "recent_metric_minutes": {},
                 "save_pct_weighted": 0.0, "save_pct_minutes": 0.0,
+                "recent_save_pct_weighted": 0.0, "recent_save_pct_minutes": 0.0,
             })
-            bucket["minutes"] += minutes
-            bucket["matches"] += 1
+            bucket["weighted_minutes"] += minutes * long_weight
+            bucket["recent_weighted_minutes"] += minutes * recent_weight
+            bucket["appearances"] += 1
+            if record.get("starter") is True:
+                bucket["starts"] += 1
+            elif record.get("starter") is False:
+                bucket["sub_appearances"] += 1
             if not bucket.get("position") and record.get("position"):
                 bucket["position"] = record.get("position")
+            if not bucket.get("athlete_id") and record.get("athlete_id"):
+                bucket["athlete_id"] = record.get("athlete_id")
+
             for metric in metric_names:
                 raw = metrics.get(metric)
                 if raw is None:
@@ -413,85 +429,152 @@ def build_archived_player_profiles(
                 if not math.isfinite(value):
                     continue
                 if metric == "save_percentage":
-                    bucket["save_pct_weighted"] += value * minutes
-                    bucket["save_pct_minutes"] += minutes
+                    bucket["save_pct_weighted"] += value * minutes * long_weight
+                    bucket["save_pct_minutes"] += minutes * long_weight
+                    bucket["recent_save_pct_weighted"] += value * minutes * recent_weight
+                    bucket["recent_save_pct_minutes"] += minutes * recent_weight
                 else:
-                    bucket["sums"][metric] = bucket["sums"].get(metric, 0.0) + value
-                    bucket["metric_minutes"][metric] = bucket["metric_minutes"].get(metric, 0.0) + minutes
+                    bucket["sums"][metric] = bucket["sums"].get(metric, 0.0) + value * long_weight
+                    bucket["metric_minutes"][metric] = bucket["metric_minutes"].get(metric, 0.0) + minutes * long_weight
+                    bucket["recent_sums"][metric] = bucket["recent_sums"].get(metric, 0.0) + value * recent_weight
+                    bucket["recent_metric_minutes"][metric] = bucket["recent_metric_minutes"].get(metric, 0.0) + minutes * recent_weight
 
     profiles: Dict[str, Dict[str, Any]] = {}
     for key, bucket in totals.items():
-        minutes = float(bucket["minutes"])
-        rates: Dict[str, Optional[float]] = {}
-        for metric in metric_names:
-            if metric == "save_percentage":
-                denominator = float(bucket["save_pct_minutes"])
-                rates[metric] = bucket["save_pct_weighted"] / denominator if denominator > 0 else None
+        def make_rates(recent: bool = False) -> Dict[str, Optional[float]]:
+            sums = bucket["recent_sums"] if recent else bucket["sums"]
+            metric_minutes = bucket["recent_metric_minutes"] if recent else bucket["metric_minutes"]
+            save_weighted = bucket["recent_save_pct_weighted"] if recent else bucket["save_pct_weighted"]
+            save_minutes = bucket["recent_save_pct_minutes"] if recent else bucket["save_pct_minutes"]
+            rates: Dict[str, Optional[float]] = {}
+            for metric in metric_names:
+                if metric == "save_percentage":
+                    rates[metric] = save_weighted / save_minutes if save_minutes > 0 else None
+                else:
+                    denominator = float(metric_minutes.get(metric) or 0.0)
+                    rates[metric] = (
+                        float(sums.get(metric) or 0.0) * 90.0 / denominator
+                        if denominator > 0 else None
+                    )
+            return rates
+
+        def compose(rates: Dict[str, Optional[float]]) -> Dict[str, Optional[float]]:
+            pos = str(bucket.get("position") or "").upper()
+            if pos in ("ST", "CF", "FW", "LW", "RW", "F"):
+                refs = {"goals": 0.42, "shots": 3.2, "shots_on_target": 1.25,
+                        "assists": 0.20, "key_passes": 0.95, "tackles": 0.9,
+                        "interceptions": 0.55, "clearances": 0.8,
+                        "progressive_passes": 3.5, "progressive_carries": 1.5,
+                        "successful_dribbles": 1.35, "passes_completed": 25.0}
+            elif pos in ("CB", "DF", "LB", "RB", "LWB", "RWB", "D"):
+                refs = {"goals": 0.08, "shots": 0.9, "shots_on_target": 0.3,
+                        "assists": 0.10, "key_passes": 0.65, "tackles": 2.0,
+                        "interceptions": 1.25, "clearances": 3.6,
+                        "progressive_passes": 4.5, "progressive_carries": 1.0,
+                        "successful_dribbles": 0.7, "passes_completed": 48.0}
             else:
-                denominator = float(bucket["metric_minutes"].get(metric) or 0.0)
-                rates[metric] = (
-                    float(bucket["sums"].get(metric) or 0.0) * 90.0 / denominator
-                    if denominator > 0 else None
+                refs = {"goals": 0.20, "shots": 1.9, "shots_on_target": 0.65,
+                        "assists": 0.16, "key_passes": 1.35, "tackles": 1.65,
+                        "interceptions": 0.95, "clearances": 2.0,
+                        "progressive_passes": 5.0, "progressive_carries": 1.6,
+                        "successful_dribbles": 1.1, "passes_completed": 48.0}
+
+            def weighted(parts: List[Tuple[Optional[float], float, float]]) -> Optional[float]:
+                usable = [(value, weight, reference) for value, weight, reference in parts if value is not None]
+                if not usable:
+                    return None
+                total_weight = sum(weight for _, weight, _ in usable)
+                return sum((_profile_score(value, reference) or 0.72) * weight
+                           for value, weight, reference in usable) / total_weight
+
+            goals, assists = rates["goals"], rates["assists"]
+            shots, sot = rates["shots"], rates["shots_on_target"]
+            key_passes = rates["key_passes"]
+            tackles, interceptions = rates["tackles"], rates["interceptions"]
+            clearances, blocks = rates["clearances"], rates["blocked_shots"]
+            prog_passes, prog_carries = rates["progressive_passes"], rates["progressive_carries"]
+            dribbles, passes = rates["successful_dribbles"], rates["passes_completed"]
+            saves, save_pct = rates["saves"], rates["save_percentage"]
+            clean_sheets, goals_against = rates["clean_sheets"], rates["goals_against"]
+            attack = weighted([
+                (goals, 0.34, refs["goals"]), (shots, 0.28, refs["shots"]),
+                (sot, 0.20, refs["shots_on_target"]), (assists, 0.18, refs["assists"]),
+            ])
+            creation = weighted([
+                (assists, 0.28, refs["assists"]), (key_passes, 0.42, refs["key_passes"]),
+                (prog_passes, 0.18, refs["progressive_passes"]),
+                (dribbles, 0.12, refs["successful_dribbles"]),
+            ])
+            defense = weighted([
+                (tackles, 0.28, refs["tackles"]), (interceptions, 0.25, refs["interceptions"]),
+                (clearances, 0.30, refs["clearances"]), (blocks, 0.17, 0.45),
+            ])
+            progression = weighted([
+                (prog_passes, 0.36, refs["progressive_passes"]),
+                (prog_carries, 0.28, refs["progressive_carries"]),
+                (dribbles, 0.20, refs["successful_dribbles"]),
+                (passes, 0.16, refs["passes_completed"]),
+            ])
+            conversion = max(0.0, min(0.65, goals / max(0.08, shots))) if goals is not None and shots is not None else None
+            finishing = weighted([
+                (goals, 0.50, refs["goals"]), (sot, 0.25, refs["shots_on_target"]),
+                (conversion, 0.25, 0.12),
+            ])
+            save_rate = save_pct / 100.0 if save_pct is not None and save_pct > 1.0 else save_pct
+            goalkeeping = weighted([
+                (saves, 0.40, 3.0), (save_rate, 0.35, 0.70),
+                (clean_sheets, 0.15, 0.30),
+                (None if goals_against is None else max(0.0, 1.0 - goals_against), 0.10, 0.50),
+            ])
+            return {"attack": attack, "creation": creation, "defense": defense,
+                    "progression": progression, "finishing": finishing,
+                    "goalkeeping": goalkeeping}
+
+        long_rates = make_rates(False)
+        recent_rates = make_rates(True)
+        long_scores = compose(long_rates)
+        recent_scores = compose(recent_rates)
+        long_minutes = float(bucket["weighted_minutes"])
+        recent_minutes = float(bucket["recent_weighted_minutes"])
+        long_reliability = max(0.05, min(0.82, long_minutes / (long_minutes + 900.0)))
+        recent_reliability = max(0.0, min(0.55, recent_minutes / (recent_minutes + 900.0)))
+        blended: Dict[str, Optional[float]] = {}
+        for dimension, long_score in long_scores.items():
+            recent_score = recent_scores.get(dimension)
+            if long_score is None:
+                blended[dimension] = recent_score
+            elif recent_score is None:
+                blended[dimension] = long_score
+            else:
+                blended[dimension] = round(
+                    long_score + 0.30 * recent_reliability * (recent_score - long_score), 5
                 )
-
-        def weighted(parts: List[Tuple[Optional[float], float, float]]) -> Optional[float]:
-            usable = [(value, weight, reference) for value, weight, reference in parts if value is not None]
-            if not usable:
-                return None
-            total_weight = sum(weight for _, weight, _ in usable)
-            return sum((_profile_score(value, reference) or 0.72) * weight
-                       for value, weight, reference in usable) / total_weight
-
-        goals, assists = rates["goals"], rates["assists"]
-        shots, sot = rates["shots"], rates["shots_on_target"]
-        key_passes = rates["key_passes"]
-        tackles, interceptions = rates["tackles"], rates["interceptions"]
-        clearances, blocks = rates["clearances"], rates["blocked_shots"]
-        prog_passes, prog_carries = rates["progressive_passes"], rates["progressive_carries"]
-        dribbles, passes = rates["successful_dribbles"], rates["passes_completed"]
-        saves, save_pct = rates["saves"], rates["save_percentage"]
-        clean_sheets, goals_against = rates["clean_sheets"], rates["goals_against"]
-
-        attack = weighted([
-            (goals, 0.34, 0.35), (shots, 0.28, 2.8),
-            (sot, 0.20, 1.0), (assists, 0.18, 0.20),
-        ])
-        creation = weighted([
-            (assists, 0.28, 0.20), (key_passes, 0.42, 1.25),
-            (prog_passes, 0.18, 4.0), (dribbles, 0.12, 1.2),
-        ])
-        defense = weighted([
-            (tackles, 0.28, 1.7), (interceptions, 0.25, 1.0),
-            (clearances, 0.30, 2.5), (blocks, 0.17, 0.45),
-        ])
-        progression = weighted([
-            (prog_passes, 0.36, 4.0), (prog_carries, 0.28, 1.5),
-            (dribbles, 0.20, 1.2), (passes, 0.16, 42.0),
-        ])
-        conversion = (
-            max(0.0, min(0.65, goals / max(0.08, shots)))
-            if goals is not None and shots is not None else None
-        )
-        finishing = weighted([
-            (goals, 0.50, 0.35), (sot, 0.25, 1.0),
-            (conversion, 0.25, 0.12),
-        ])
-        save_rate = save_pct / 100.0 if save_pct is not None and save_pct > 1.0 else save_pct
-        goalkeeping = weighted([
-            (saves, 0.40, 3.0), (save_rate, 0.35, 0.70),
-            (clean_sheets, 0.15, 0.30),
-            (None if goals_against is None else max(0.0, 1.0 - goals_against), 0.10, 0.50),
-        ])
-        available = [value for value in rates.values() if value is not None]
+        available = [value for value in long_rates.values() if value is not None]
         if len(available) < 3:
             continue
-        reliability = max(0.05, min(0.82, minutes / (minutes + 900.0)))
         profiles[key] = {
-            "attack": attack, "creation": creation, "defense": defense,
-            "progression": progression, "finishing": finishing,
-            "goalkeeping": goalkeeping, "reliability": reliability,
-            "minutes": minutes, "appearances": float(bucket["matches"]),
-            "matches": bucket["matches"], "source": "dfis_archived_match_performances",
-            "stat_fields": len(available), "position": bucket.get("position"),
+            **blended,
+            "long_term": long_scores,
+            "recent_form": recent_scores,
+            "long_term_rates_per90": long_rates,
+            "recent_rates_per90": recent_rates,
+            "reliability": long_reliability,
+            "recent_reliability": recent_reliability,
+            "minutes": round(long_minutes, 2),
+            "recent_weighted_minutes": round(recent_minutes, 2),
+            "appearances": float(bucket["appearances"]),
+            "matches": bucket["appearances"],
+            "starts": bucket["starts"],
+            "sub_appearances": bucket["sub_appearances"],
+            "athlete_id": bucket.get("athlete_id"),
+            "source": "dfis_archived_match_performances_v2_time_decay_role_adjusted",
+            "stat_fields": len(available),
+            "position": bucket.get("position"),
+            "profile_method": {
+                "long_term_half_life_days": 180,
+                "recent_form_half_life_days": 45,
+                "recent_blend_cap": 0.30,
+                "opponent_adjustment": "not_applied_without_reliable_match_level_opponent_features",
+            },
         }
     return profiles
