@@ -11,8 +11,8 @@ import numpy as np
 
 MODEL_VERSION = "DFIS-residual-ridge-v3-unified-prematch"
 FEATURE_PIPELINE_VERSION = "DFIS-feature-pipeline-v3"
-MIN_TRAIN = 100
-MIN_VALIDATION = 25
+MIN_TRAIN = 300
+MIN_VALIDATION = 75
 RIDGE_ALPHA = 10.0
 MAX_RESIDUAL_Z = 0.65
 MAX_LAMBDA_CHANGE = 0.10
@@ -282,8 +282,8 @@ def train_residual_model(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 PROBABILITY_CALIBRATOR_VERSION = "DFIS-1X2-temp-prior-calibration-v1"
-PROBABILITY_MIN_TRAIN = 100
-PROBABILITY_MIN_VALIDATION = 25
+PROBABILITY_MIN_TRAIN = 150
+PROBABILITY_MIN_VALIDATION = 50
 
 
 def _probability_row(row: Dict[str, Any]) -> Optional[Tuple[str, List[float], int]]:
