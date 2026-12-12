@@ -1529,3 +1529,11 @@ LIMIT 30;
 - **比赛重要性**：当前已接入数据没有可靠的实时积分榜、争冠/保级/晋级情景字段，因此不猜测重要性，不对 λ 作虚假修正。
 
 所有新情景因子均记录在赛前 `pre_match_context` 中，缺失数据回到中性值。新增修正是保守启发式，必须继续通过按时间切分的历史回测验证，不能仅凭单场结果认定提高了准确率。
+
+
+### Official lineup-conditioned pre-match calibration (v4.1)
+- Existing ESPN roster extraction supplies confirmed starting XI and bench names/positions; these are now passed into pre-match lambda calibration before the forecast is generated.
+- Starting-XI attack, creation, finishing, progression and defence indices are compared with the recent frequent-starter reference. The opponent defensive index adjusts the scoring side. Bench quality is stored separately and contributes only a small depth adjustment; rotation count is retained as a feature/diagnostic and is not double-counted as another penalty.
+- Missing or unconfirmed lineups remain neutral. Player-level ability is still a conservative position/frequency proxy, not verified player performance data.
+- Full prematch lineup/schedule/style context is stored inside the immutable opponent matchup archive. Residual ridge training now receives lineup, bench, rest and schedule-density features, and remains gated by chronological out-of-sample validation.
+- Live substitution-aware lineup strength remains a separate in-play calculation. Match importance remains neutral until a reliable standings/qualification data source is available.
