@@ -2082,25 +2082,6 @@
       const canvas = document.getElementById("probTrendChart");
       if (!canvas) return;
       if (probChartInstance) {
-        // 以用户交互时主动保存的视窗状态为准；Chart.js 的 scale.min/max
-        // 在自动刷新、布局重算期间可能短暂回退为全量范围，不能用它覆盖用户缩放。
-        if (!probChartViewState) {
-          const oldScale = probChartInstance.scales?.x;
-          if (oldScale && Number.isFinite(Number(oldScale.min)) && Number.isFinite(Number(oldScale.max))) {
-            const oldMin = Number(oldScale.min);
-            const oldMax = Number(oldScale.max);
-            probChartViewState = {
-              min: oldMin,
-              max: oldMax,
-              range: Math.max(2, oldMax - oldMin),
-              followLatest: (() => {
-                const oldLastPoint = probChartInstance.data?.datasets?.[0]?.data?.slice(-1)?.[0];
-                const oldLatestX = Number(oldLastPoint?.x);
-                return Number.isFinite(oldLatestX) ? oldMax >= oldLatestX - 1.5 : oldMax >= oldScale.max - 1.5;
-              })(),
-            };
-          }
-        }
         probChartInstance.destroy();
         probChartInstance = null;
       }
@@ -2116,11 +2097,6 @@
       if (firstLiveIdx === -1 && snaps.length > 0 && (m.status === "IN_PLAY" || m.status === "PAUSED" || m.status === "FINISHED")) {
         firstLiveIdx = snaps.length > 1 ? 1 : 0;
       }
-      // Some legacy matches have no explicit in-play stage label. Match the phase split
-      // fallback above so their plotted coordinates use the same prematch/live boundary.
-      const plotPreFlags = preFlags.map((isPre, idx) =>
-        firstLiveIdx >= 0 && preFlags.every(Boolean) ? idx < firstLiveIdx : isPre
-      );
 
       const phaseBackgroundPlugin = {
         id: "dfisPhaseBackground",
@@ -2132,27 +2108,23 @@
           const top = chartArea.top;
           const bottom = chartArea.bottom;
           const xAxis = scales.x;
-          const splitIdx = firstLiveIdx;
+          const splitIdx = firstLiveIdx > 0 ? firstLiveIdx : -1;
 
-          if (splitIdx < 0) {
-            // Scheduled fixture: every available point belongs to the prematch phase.
+          if (splitIdx !== 0) {
+            const preStartX = chartArea.left;
+            const preEndX = splitIdx > 0
+              ? (xAxis.getPixelForValue(splitIdx - 1) + xAxis.getPixelForValue(splitIdx)) / 2
+              : chartArea.right;
             ctx.fillStyle = isLight ? "rgba(2, 132, 199, 0.06)" : "rgba(56, 189, 248, 0.045)";
-            ctx.fillRect(chartArea.left, top, chartArea.width, bottom - top);
-          } else {
-            // The phase boundary is kickoff (minute 0), not halfway to the first
-            // live snapshot. The first live snapshot may arrive at 10', 20', etc.
-            const liveStartPixel = Math.max(
-              chartArea.left,
-              Math.min(chartArea.right, xAxis.getPixelForValue(0))
-            );
+            ctx.fillRect(preStartX, top, Math.max(0, preEndX - preStartX), bottom - top);
+          }
 
-            if (splitIdx > 0) {
-              ctx.fillStyle = isLight ? "rgba(2, 132, 199, 0.06)" : "rgba(56, 189, 248, 0.045)";
-              ctx.fillRect(chartArea.left, top, Math.max(0, liveStartPixel - chartArea.left), bottom - top);
-            }
-
+          if (splitIdx >= 0) {
+            const liveStartX = splitIdx > 0
+              ? (xAxis.getPixelForValue(splitIdx - 1) + xAxis.getPixelForValue(splitIdx)) / 2
+              : chartArea.left;
             ctx.fillStyle = isLight ? "rgba(217, 119, 6, 0.06)" : "rgba(251, 191, 36, 0.045)";
-            ctx.fillRect(liveStartPixel, top, Math.max(0, chartArea.right - liveStartPixel), bottom - top);
+            ctx.fillRect(liveStartX, top, Math.max(0, chartArea.right - liveStartX), bottom - top);
 
             if (splitIdx > 0) {
               ctx.save();
@@ -2160,14 +2132,14 @@
               ctx.strokeStyle = isLight ? "rgba(217, 119, 6, 0.65)" : "rgba(251, 191, 36, 0.55)";
               ctx.lineWidth = 1.2;
               ctx.beginPath();
-              ctx.moveTo(liveStartPixel, top);
-              ctx.lineTo(liveStartPixel, bottom);
+              ctx.moveTo(liveStartX, top);
+              ctx.lineTo(liveStartX, bottom);
               ctx.stroke();
 
               ctx.setLineDash([]);
               ctx.font = "10px sans-serif";
               ctx.fillStyle = isLight ? "#b45309" : "#fcd34d";
-              ctx.fillText("← 赛前 | 赛中 →", Math.min(liveStartPixel + 6, chartArea.right - 78), top + 13);
+              ctx.fillText("← 赛前 | 赛中 →", Math.min(liveStartX + 6, chartArea.right - 78), top + 13);
               ctx.restore();
             }
           }
@@ -2209,7 +2181,6 @@
             markerGroups.get(idx).push(marker);
           };
 
-          const seenEventMarkers = new Set();
           snaps.forEach((snap, sourceIdx) => {
             const meta = getMeta(snap);
             const events = Array.isArray(meta.new_events) ? meta.new_events : [];
@@ -2223,10 +2194,6 @@
             events.forEach((evItem) => {
               const marker = iconForEvent(evItem);
               if (!marker) return;
-              // Some providers repeat the same event in successive snapshots; show it once.
-              const eventKey = `${evItem.type || ""}|${String(evItem.text_cn || "").trim()}`;
-              if (seenEventMarkers.has(eventKey)) return;
-              seenEventMarkers.add(eventKey);
               const minuteMatch = String(evItem.text_cn || "").match(/(\d{1,3})(?:\+\d+)?['′]/);
               let targetIdx = sourceIdx;
 
@@ -2264,7 +2231,7 @@
             const x = point.x;
             const visibleMarkers = markers.slice(0, 3);
             const rowGap = 18;
-            const firstY = chartArea.bottom + (isMobile ? 40 : 30);
+            const firstY = chartArea.bottom + 18;
 
             visibleMarkers.forEach((marker, markerIdx) => {
               const markerY = firstY + markerIdx * rowGap;
@@ -2291,59 +2258,9 @@
         },
       };
 
-      // Keep real match time as the source, but compress only dense one-minute
-      // polling intervals. Wider gaps (normal updates / key events) retain their spacing.
-      const kickoffX = 0;
-      const preCount = Math.max(1, plotPreFlags.filter(Boolean).length);
-      let lastLiveMinute = kickoffX;
-      let lastLiveX = kickoffX;
-      const liveTimeMap = [];
-      const chartXValues = snaps.map((s, idx) => {
-        if (plotPreFlags[idx]) {
-          const preIndex = plotPreFlags.slice(0, idx + 1).filter(Boolean).length;
-          return -7 + (preIndex / (preCount + 1)) * 6;
-        }
-        const meta = getMeta(s);
-        const clockText = String(meta.clock_label || "");
-        const clockMatch = clockText.match(/(\d{1,3})(?:\+(\d{1,2}))?\s*['′]?/);
-        const clockMinute = clockMatch
-          ? Number(clockMatch[1]) + Number(clockMatch[2] || 0)
-          : null;
-        const directMinute = Number(s.minute);
-        const minute = clockMinute !== null
-          ? clockMinute
-          : (Number.isFinite(directMinute) && directMinute > 0 ? directMinute : null);
-        const actualMinute = minute !== null ? Math.max(lastLiveMinute, minute) : lastLiveMinute;
-        if (liveTimeMap.length === 0) {
-          lastLiveX = actualMinute;
-        } else {
-          const elapsed = Math.max(0, actualMinute - lastLiveMinute);
-          // A one-minute auto-refresh point gets 35% of normal horizontal spacing.
-          // All other intervals remain proportional to their actual elapsed minutes.
-          lastLiveX += elapsed > 0 && elapsed <= 1.1 ? elapsed * 0.35 : elapsed;
-        }
-        lastLiveMinute = actualMinute;
-        liveTimeMap.push({ x: lastLiveX, minute: actualMinute });
-        return lastLiveX;
-      });
-      const minuteForChartX = value => {
-        if (value <= 0 || liveTimeMap.length === 0) return value;
-        if (value <= liveTimeMap[0].x) return liveTimeMap[0].minute;
-        for (let i = 1; i < liveTimeMap.length; i++) {
-          const left = liveTimeMap[i - 1];
-          const right = liveTimeMap[i];
-          if (value <= right.x) {
-            const span = right.x - left.x;
-            const ratio = span > 0 ? (value - left.x) / span : 0;
-            return left.minute + (right.minute - left.minute) * ratio;
-          }
-        }
-        const last = liveTimeMap[liveTimeMap.length - 1];
-        return last.minute + (value - last.x);
-      };
       const labels = snaps.map((s, idx) => {
         const meta = getMeta(s);
-        const isPre = plotPreFlags[idx];
+        const isPre = isPrematchSnapshot(s);
         const star = (ev && ev.maxSwingIdx === idx) ? "★" : "";
         if (!isPre) {
           const minStr = meta.clock_label && meta.clock_label !== "赛前"
@@ -2351,7 +2268,7 @@
             : (Number(s.minute || 0) > 0 ? `${s.minute}'` : fmtTimeShort(s.created_at));
           return `${star}${minStr}`;
         }
-        return `${star}赛前 ${fmtTimeShort(s.created_at)}`;
+        return `${star}${fmtTimeShort(s.created_at)}`;
       });
 
       // 完整阶段说明保留在 Tooltip 顶部标题中
@@ -2359,7 +2276,7 @@
         const meta = getMeta(s);
         const t = fmtTimeShort(s.created_at);
         const clkPart = meta.clock_label ? ` ${meta.clock_label}` : (Number(s.minute || 0) > 0 ? ` ${s.minute}'` : "");
-        const phaseTag = plotPreFlags[idx] ? "[赛前]" : "[赛中]";
+        const phaseTag = isPrematchSnapshot(s) ? "[赛前]" : "[赛中]";
         const hasConcreteEvent = Array.isArray(meta.new_events) && meta.new_events.length > 0;
         const star = (ev && ev.maxSwingIdx === idx) ? "★" : (hasConcreteEvent ? "●" : "");
         return `${star}${phaseTag}${t}${clkPart} · ${s.stage_label || "节点"}`;
@@ -2390,7 +2307,7 @@
           datasets: [
             {
               label: `${m.home_team} 胜 (%)`,
-              data: snaps.map((s, idx) => ({ x: chartXValues[idx], y: Number(((s.prob_home || 0) * 100).toFixed(1)) })),
+              data: snaps.map(s => Number(((s.prob_home || 0) * 100).toFixed(1))),
               borderColor: isLight ? "#0284c7" : "#38bdf8",
               backgroundColor: gradHome,
               fill: true,
@@ -2402,7 +2319,7 @@
             },
             {
               label: "平局 (%)",
-              data: snaps.map((s, idx) => ({ x: chartXValues[idx], y: Number(((s.prob_draw || 0) * 100).toFixed(1)) })),
+              data: snaps.map(s => Number(((s.prob_draw || 0) * 100).toFixed(1))),
               borderColor: isLight ? "#64748b" : "#94a3b8",
               backgroundColor: "rgba(148, 163, 184, 0.06)",
               fill: false,
@@ -2414,7 +2331,7 @@
             },
             {
               label: `${m.away_team} 胜 (%)`,
-              data: snaps.map((s, idx) => ({ x: chartXValues[idx], y: Number(((s.prob_away || 0) * 100).toFixed(1)) })),
+              data: snaps.map(s => Number(((s.prob_away || 0) * 100).toFixed(1))),
               borderColor: isLight ? "#d97706" : "#fbbf24",
               backgroundColor: gradAway,
               fill: true,
@@ -2430,8 +2347,7 @@
           responsive: true,
           maintainAspectRatio: false,
           layout: {
-            // Reserve a separate lane beneath the x-axis so event markers never cover time ticks.
-            padding: { left: 0, right: isMobile ? 4 : 8, top: 2, bottom: isMobile ? 112 : 76 },
+            padding: { left: 0, right: isMobile ? 4 : 8, top: 2, bottom: isMobile ? 96 : 30 },
           },
           interaction: { mode: "index", intersect: false },
           animation: { duration: 450, easing: "easeOutQuart" },
@@ -2495,17 +2411,12 @@
           },
           scales: {
             x: {
-              type: "linear",
               ticks: {
                 color: tickColor,
                 maxRotation: 0,
                 minRotation: 0,
                 autoSkip: true,
                 maxTicksLimit: isMobile ? 5 : 8,
-                callback: (value, index) => {
-                  if (value < kickoffX) return index === 0 ? "赛前" : "";
-                  return `${Math.max(0, Math.round(minuteForChartX(value) - kickoffX))}'`;
-                },
                 padding: 4,
                 font: { size: 10 },
               },
@@ -2532,67 +2443,37 @@
       const resetBtn = document.getElementById("probChartReset");
       const expandBtn = document.getElementById("probChartExpand");
 
-      const hasPrematchPoints = plotPreFlags.some(Boolean);
-      const axisMin = hasPrematchPoints ? -8 : kickoffX;
-      const latestIndex = Math.max(axisMin, ...chartXValues);
-      let viewMin = axisMin;
-      let viewMax = latestIndex;
-      if (probChartViewState && snaps.length > 1) {
-        const saved = probChartViewState;
-        const range = Math.min(Math.max(2, latestIndex - axisMin), Math.max(2, saved.range || (saved.max - saved.min)));
-        if (saved.followLatest) {
-          // 用户原本看着最新节点时，新快照到来后保持相同缩放比例并跟随最新数据。
-          viewMax = latestIndex;
-          viewMin = Math.max(axisMin, viewMax - range);
-        } else {
-          // 用户正在查看历史区间时，保留原来的缩放范围与横向位置。
-          viewMin = Math.max(axisMin, Math.min(latestIndex - range, saved.min));
-          viewMax = Math.min(latestIndex, viewMin + range);
-        }
-      }
+      let viewMin = 0;
+      let viewMax = Math.max(0, snaps.length - 1);
       const applyView = () => {
         probChartInstance.options.scales.x.min = viewMin;
         probChartInstance.options.scales.x.max = viewMax;
-        probChartViewState = {
-          min: viewMin,
-          max: viewMax,
-          range: Math.max(2, viewMax - viewMin),
-          followLatest: viewMax >= latestIndex - 1.5,
-        };
         probChartInstance.update("none");
       };
-      // 首次创建或轮询重绘后，立即恢复视窗；不改变用户上次选择的缩放级别。
-      probChartInstance.options.scales.x.min = viewMin;
-      probChartInstance.options.scales.x.max = viewMax;
-      probChartInstance.update("none");
       const zoomBy = (factor) => {
         const currentRange = Math.max(2, viewMax - viewMin);
-        const nextRange = Math.max(2, Math.min(latestIndex - axisMin, currentRange * factor));
+        const nextRange = Math.max(2, Math.min(snaps.length - 1, currentRange * factor));
         const center = (viewMin + viewMax) / 2;
-        viewMin = Math.max(axisMin, center - nextRange / 2);
-        viewMax = Math.min(latestIndex, center + nextRange / 2);
-        if (viewMin === axisMin) viewMax = Math.min(latestIndex, axisMin + nextRange);
-        if (viewMax >= latestIndex - 0.001) viewMin = Math.max(axisMin, viewMax - nextRange);
+        viewMin = Math.max(0, center - nextRange / 2);
+        viewMax = Math.min(snaps.length - 1, center + nextRange / 2);
+        if (viewMin === 0) viewMax = Math.min(snaps.length - 1, nextRange);
+        if (viewMax === snaps.length - 1) viewMin = Math.max(0, viewMax - nextRange);
         applyView();
       };
 
-      // renderProbabilityChart is called again on every refresh. Assign handlers
-      // instead of addEventListener so old closures from previous chart instances
-      // cannot fire after the new chart has rendered (causing reset-then-shrink flicker).
-      if (zoomInBtn) zoomInBtn.onclick = () => zoomBy(0.7);
-      if (zoomOutBtn) zoomOutBtn.onclick = () => zoomBy(1.4);
-      if (resetBtn) resetBtn.onclick = () => {
-        viewMin = axisMin;
-        viewMax = latestIndex;
-        probChartViewState = null;
+      zoomInBtn?.addEventListener("click", () => zoomBy(0.7));
+      zoomOutBtn?.addEventListener("click", () => zoomBy(1.4));
+      resetBtn?.addEventListener("click", () => {
+        viewMin = 0;
+        viewMax = Math.max(0, snaps.length - 1);
         applyView();
-      };
-      if (expandBtn) expandBtn.onclick = () => {
+      });
+      expandBtn?.addEventListener("click", () => {
         const expanded = chartWrap.classList.toggle("is-expanded");
         expandBtn.textContent = expanded ? "收起" : "⛶ 展开";
         document.body.style.overflow = expanded ? "hidden" : "";
         probChartInstance.resize();
-      };
+      });
 
       const chartCanvas = document.getElementById("probTrendChart");
       const activePointers = new Map();
@@ -2609,7 +2490,7 @@
       const distanceBetween = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
       const midpointBetween = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 
-      if (chartCanvas) chartCanvas.onpointerdown = (event) => {
+      chartCanvas?.addEventListener("pointerdown", (event) => {
         if (event.pointerType === "mouse" && event.button !== 0) return;
         activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
         chartCanvas.setPointerCapture?.(event.pointerId);
@@ -2636,9 +2517,9 @@
             max: viewMax,
           };
         }
-      };
+      });
 
-      if (chartCanvas) chartCanvas.onpointermove = (event) => {
+      chartCanvas?.addEventListener("pointermove", (event) => {
         if (!activePointers.has(event.pointerId)) return;
         activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
 
@@ -2648,25 +2529,25 @@
           const distance = Math.max(1, distanceBetween(pair[0], pair[1]));
           const midpoint = midpointBetween(pair[0], pair[1]);
           const areaWidth = Math.max(1, probChartInstance.chartArea?.width || chartCanvas.clientWidth);
-          const fullRange = Math.max(2, latestIndex - axisMin);
+          const fullRange = Math.max(2, snaps.length - 1);
           const initialRange = Math.max(2, pinchStart.max - pinchStart.min);
           const nextRange = Math.max(2, Math.min(fullRange, initialRange * pinchStart.distance / distance));
           const midpointShift = (pinchStart.midpointX - midpoint.x) / areaWidth * initialRange;
           const center = pinchStart.centerIndex + midpointShift;
-          viewMin = Math.max(axisMin, Math.min(latestIndex - nextRange, center - nextRange / 2));
-          viewMax = Math.min(latestIndex, viewMin + nextRange);
+          viewMin = Math.max(0, Math.min(fullRange - nextRange, center - nextRange / 2));
+          viewMax = viewMin + nextRange;
           applyView();
           return;
         }
 
-        if (!panStart || viewMax - viewMin >= latestIndex - axisMin) return;
+        if (!panStart || viewMax - viewMin >= snaps.length - 1) return;
         const areaWidth = Math.max(1, probChartInstance.chartArea?.width || chartCanvas.clientWidth);
         const shift = (panStart.x - event.clientX) / areaWidth * (panStart.max - panStart.min);
         const range = panStart.max - panStart.min;
-        viewMin = Math.max(axisMin, Math.min(latestIndex - range, panStart.min + shift));
+        viewMin = Math.max(0, Math.min(snaps.length - 1 - range, panStart.min + shift));
         viewMax = viewMin + range;
         applyView();
-      };
+      });
 
       const finishPointer = (event) => {
         activePointers.delete(event.pointerId);
@@ -2694,11 +2575,9 @@
           pinchStart = null;
         }
       };
-      if (chartCanvas) {
-        chartCanvas.onpointerup = finishPointer;
-        chartCanvas.onpointercancel = finishPointer;
-        chartCanvas.onlostpointercapture = finishPointer;
-      }
+      chartCanvas?.addEventListener("pointerup", finishPointer);
+      chartCanvas?.addEventListener("pointercancel", finishPointer);
+      chartCanvas?.addEventListener("lostpointercapture", finishPointer);
     }
 
     function openCalcModal(matchId) {
