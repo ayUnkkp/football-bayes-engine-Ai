@@ -693,9 +693,9 @@ def compute_outcome_and_matrix(
         "tail_joint_home_win": round(p_tail_joint_home_win, 8),
         "tail_joint_draw": round(p_tail_joint_draw, 8),
         "tail_joint_away_win": round(p_tail_joint_away_win, 8),
-        "overflow_scorelines": {
+        "overflow_scorelines": ({
             key: round(value, 8) for key, value in raw_overflow_scores.items()
-        },
+        } if not is_live else {}),
         "home_zero_goals_draw_component": round(p_home_zero_draw, 8),
         "home_zero_goals_away_win_component": round(p_home_zero_away_win, 8),
         "away_zero_goals_home_win_component": round(p_away_zero_home_win, 8),
