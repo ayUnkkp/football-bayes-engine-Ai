@@ -87,6 +87,14 @@ def _row_stats(row: Dict[str, Any], keys: List[str]) -> Dict[str, Any]:
             node_keys = node.get("keys") or node.get("names") or node.get("labels")
             if not isinstance(node_keys, list):
                 node_keys = inherited_keys or []
+            metadata_keys = {
+                "name", "displayname", "key", "abbreviation", "label",
+                "value", "displayvalue", "keys", "names", "labels",
+            }
+            for name, value in node.items():
+                if _key(name) not in metadata_keys and isinstance(value, (str, int, float)):
+                    if str(value).strip() not in ("", "--", "-"):
+                        result[_key(name)] = value
             for field in ("stats", "statistics", "values"):
                 child = node.get(field)
                 if isinstance(child, dict):
