@@ -35,8 +35,8 @@ def feature_vector(example: Dict[str, Any]) -> List[float]:
 
 
 def _targets(example: Dict[str, Any]) -> Optional[Tuple[float, float]]:
-    raw_lh = example.get("prematch_lambda_h")
-    raw_la = example.get("prematch_lambda_a")
+    raw_lh = example.get("ml_base_lambda_h", example.get("prematch_lambda_h"))
+    raw_la = example.get("ml_base_lambda_a", example.get("prematch_lambda_a"))
     gh = example.get("goals_h")
     ga = example.get("goals_a")
     if raw_lh is None or raw_la is None or gh is None or ga is None:
