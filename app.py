@@ -2078,10 +2078,10 @@ async def fetch_espn_player_profiles(
         base = f"https://sports.core.api.espn.com/v2/sports/soccer/leagues/{league_slug}/athletes/{athlete_id}"
         current_season = now.year
         urls = [
-            (f"{base}/statistics?season={current_season}", "core_v2_current_season"),
             (f"{base}/statistics", "core_v2_career_fallback"),
-            (f"{base}/statisticslog", "core_v2_statisticslog"),
             (f"https://site.web.api.espn.com/apis/common/v3/sports/soccer/{league_slug}/athletes/{athlete_id}/stats", "common_v3_fallback"),
+            (f"{base}/statistics?season={current_season}", "core_v2_current_season"),
+            (f"{base}/statisticslog", "core_v2_statisticslog"),
         ]
         combined: Dict[str, float] = {}
         successful_sources: List[str] = []
@@ -2096,11 +2096,17 @@ async def fetch_espn_player_profiles(
                         failed_sources.append(f"{source_name}:{response.status_code}")
                         continue
                     payload = response.json()
+                    if source_name == "core_v2_statisticslog":
+                        # This endpoint is a log/index, not a season-total row.
+                        # Keep its availability in provenance, but never flatten
+                        # multiple match entries into one synthetic season total.
+                        successful_sources.append(source_name)
+                        continue
                     flattened = _espn_flatten_player_stats(payload)
                     if flattened:
                         combined.update(flattened)
                         successful_sources.append(source_name)
-                    elif source_name != "core_v2_statisticslog":
+                    else:
                         failed_sources.append(f"{source_name}:empty_parse")
                 except Exception as exc:
                     failed_sources.append(f"{source_name}:{type(exc).__name__}")
