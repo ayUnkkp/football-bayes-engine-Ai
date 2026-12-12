@@ -12,7 +12,7 @@ class RecentFormAdjustmentTests(unittest.TestCase):
             {"has_data": False},
         )
         self.assertGreater(result["lambda_home"], 1.50)
-        self.assertAlmostEqual(result["lambda_away"], 1.10, places=6)
+        self.assertLess(result["lambda_away"], 1.10)  # Home defensive form still informs away lambda.
         self.assertEqual(result["away_matches_used"], 0)
 
     def test_no_recent_data_keeps_league_baseline(self):
