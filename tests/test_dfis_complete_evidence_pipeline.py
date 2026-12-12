@@ -114,6 +114,7 @@ class CompleteFeaturePipelineTests(unittest.TestCase):
             "tail_home_win": 0.10, "tail_draw": 0.05, "tail_away_win": 0.10,
             "tail_joint_home_win": 0.0, "tail_joint_draw": 0.05,
             "tail_joint_away_win": 0.0, "tail_matrix_0_7": 0.75,
+            "overflow_scorelines": {"8-0": 0.10, "0-8": 0.10, "8-8": 0.05},
             "home_zero_goals_draw_component": 0.20,
             "home_zero_goals_away_win_component": 0.10,
             "away_zero_goals_home_win_component": 0.40,
@@ -139,7 +140,7 @@ class CompleteFeaturePipelineTests(unittest.TestCase):
         self.assertAlmostEqual(home_mass, ph, places=6)
         self.assertAlmostEqual(draw_mass, pd, places=6)
         self.assertAlmostEqual(away_mass, pa, places=6)
-        total_mass = sum(adjusted_matrix.values()) + adjusted_tail["tail_other_overflow"]
+        total_mass = sum(adjusted_matrix.values()) + sum(adjusted_tail["overflow_scorelines"].values())
         self.assertAlmostEqual(total_mass, 1.0, places=6)
         self.assertAlmostEqual(
             adjusted_tail["prob_home_zero_goals"],
