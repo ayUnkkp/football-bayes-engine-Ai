@@ -475,7 +475,13 @@
 
     function fmtFinePct(v, compact = false) {
       const pct = Number(v || 0) * 100;
-      if (pct <= 0 || pct < 0.05) {
+      // Exact zero (including impossible live scorelines) must display as 0%,
+      // not as a small non-zero probability. Keep the threshold label only
+      // for strictly positive probabilities below 0.05%.
+      if (pct === 0) {
+        return "0%";
+      }
+      if (pct < 0.05) {
         return compact ? "<0.05%" : "小于 0.05%";
       }
       if (pct < 1.0) {
