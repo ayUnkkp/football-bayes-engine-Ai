@@ -2652,7 +2652,6 @@ async def fetch_team_recent_form(
     ratings_map: Optional[Dict[str, Dict[str, Any]]] = None,
     existing_matches: Optional[Dict[str, dict]] = None,
     existing_snaps: Optional[Dict[str, List[dict]]] = None,
-    learning_start_at: Optional[str] = None,
 ) -> Dict[str, Any]:
     empty_res: Dict[str, Any] = {
         "has_data": False,
@@ -2716,9 +2715,6 @@ async def fetch_team_recent_form(
                 ev_dt = _parse_iso_utc(ev_date_str)
                 if ev_dt >= cutoff_dt:
                     continue
-                if learning_start_at and ev_dt < _parse_iso_utc(learning_start_at):
-                    continue
-
                 competitors = comp.get("competitors") or []
                 if len(competitors) < 2:
                     continue
@@ -4029,7 +4025,7 @@ async def fetch_existing_data(
             headers=supa_headers(),
         ),
         client.get(
-            f"{SUPABASE_URL}/rest/v1/dfis_learning_control?select=learning_started_at&singleton=eq.true&limit=1",
+            f"{SUPABASE_URL}/rest/v1/dfis_learning_control?select=*&singleton=eq.true&limit=1",
             headers=supa_headers(),
         ),
     )
@@ -4084,23 +4080,29 @@ async def fetch_existing_data(
                 calibration_profiles[mapped_slug] = profile
     ratings_map["_scoreline_calibration"] = calibration_profiles
 
-    # Fresh-start epoch: pre-epoch matches are retained for audit only and are
-    # excluded from form calculations and ML training.
-    learning_started_at = None
-    if epoch_res.status_code == 200 and epoch_res.json():
-        learning_started_at = epoch_res.json()[0].get("learning_started_at")
-    epoch_configured = bool(learning_started_at)
-    if not epoch_configured:
-        # Fail closed: never fall back to pre-epoch team ratings or historical form.
-        ratings_map = {k: v for k, v in ratings_map.items() if str(k).startswith("_")}
-        learning_started_at = datetime.now(timezone.utc).isoformat()
-    ratings_map["_learning_started_at"] = learning_started_at
-    ratings_map["_learning_epoch_configured"] = epoch_configured
+    # Rating continuation and ML training have independent time windows.
+    # Existing team ratings are always retained; a missing control row must
+    # never silently erase the in-memory rating map.
+    control_row = (
+        epoch_res.json()[0]
+        if epoch_res.status_code == 200 and epoch_res.json()
+        else {}
+    )
+    rating_learning_started_at = (
+        control_row.get("rating_learning_started_at")
+        or control_row.get("learning_started_at")
+    )
+    ml_training_started_at = control_row.get("ml_training_started_at")
+    ratings_map["_rating_learning_started_at"] = rating_learning_started_at
+    ratings_map["_ml_training_started_at"] = ml_training_started_at
+    # Backward-compatible aliases for status/older call sites.
+    ratings_map["_learning_started_at"] = rating_learning_started_at
+    ratings_map["_learning_epoch_configured"] = bool(rating_learning_started_at)
 
-    if epoch_configured:
+    if ml_training_started_at:
         archive_url = (
             f"{SUPABASE_URL}/rest/v1/match_feature_archive?select=match_id,match_date,league,feature_data"
-            f"&match_date=gte.{urllib.parse.quote(str(learning_started_at), safe='')}"
+            f"&match_date=gte.{urllib.parse.quote(str(ml_training_started_at), safe='')}"
             f"&order=match_date.desc&limit=5000"
         )
         try:
@@ -4112,7 +4114,10 @@ async def fetch_existing_data(
                 "enabled": False, "reason": f"training_data_unavailable:{type(exc).__name__}"
             }
     else:
-        ratings_map["_ml_model"] = {"enabled": False, "reason": "learning_epoch_not_configured"}
+        ratings_map["_ml_model"] = {
+            "enabled": False,
+            "reason": "ml_training_window_not_configured" if control_row else "learning_control_not_configured",
+        }
 
     return matches_map, snaps_map, ratings_map
 
@@ -4359,13 +4364,11 @@ async def execute_single_match_update(
             client, league_slug, home_team_id, home_team, match_date,
             target_is_home=True, ratings_map=ratings_map,
             existing_matches=existing_matches, existing_snaps=existing_snaps,
-            learning_start_at=(ratings_map or {}).get("_learning_started_at"),
         ),
         fetch_team_recent_form(
             client, league_slug, away_team_id, away_team, match_date,
             target_is_home=False, ratings_map=ratings_map,
             existing_matches=existing_matches, existing_snaps=existing_snaps,
-            learning_start_at=(ratings_map or {}).get("_learning_started_at"),
         ),
     )
 
@@ -5270,7 +5273,7 @@ async def evaluate_opponent_matchup():
 
     async with httpx.AsyncClient(timeout=90.0) as client:
         epoch_resp = await client.get(
-            f"{SUPABASE_URL}/rest/v1/dfis_learning_control?select=learning_started_at&singleton=eq.true&limit=1",
+            f"{SUPABASE_URL}/rest/v1/dfis_learning_control?select=*&singleton=eq.true&limit=1",
             headers=supa_headers(),
         )
         if epoch_resp.status_code != 200 or not epoch_resp.json():
@@ -5279,7 +5282,10 @@ async def evaluate_opponent_matchup():
                 "reason": "learning_epoch_not_configured",
                 "evaluated_matches": 0,
             }
-        learning_started_at = epoch_resp.json()[0].get("learning_started_at")
+        learning_started_at = (
+            epoch_resp.json()[0].get("ml_training_started_at")
+            or epoch_resp.json()[0].get("learning_started_at")
+        )
         if not learning_started_at:
             return {
                 "status": "unavailable",
@@ -5312,7 +5318,7 @@ async def evaluate_opponent_matchup():
                 break
 
     result = evaluate_opponent_matchup_rows(archive_rows)
-    result["learning_epoch_started_at"] = learning_started_at
+    result["ml_training_started_at"] = learning_started_at
     result["archive_rows_scanned"] = len(archive_rows)
     result["scan_limit"] = page_size * max_pages
     result["scan_limit_reached"] = len(archive_rows) >= page_size * max_pages
@@ -5328,8 +5334,10 @@ async def ml_status():
     model = ratings_map.get("_ml_model") or {}
     return {
         "status": "ok",
-        "learning_epoch_started_at": ratings_map.get("_learning_started_at"),
-        "learning_epoch_configured": bool(ratings_map.get("_learning_epoch_configured")),
+        "learning_epoch_started_at": ratings_map.get("_rating_learning_started_at"),
+        "rating_learning_started_at": ratings_map.get("_rating_learning_started_at"),
+        "ml_training_started_at": ratings_map.get("_ml_training_started_at"),
+        "learning_epoch_configured": bool(ratings_map.get("_rating_learning_started_at")),
         "rated_teams": sum(1 for k, v in ratings_map.items() if not str(k).startswith("_") and isinstance(v, dict)),
         "ml": {
             "enabled": bool(model.get("enabled")),
@@ -5355,12 +5363,12 @@ async def learn_bootstrap():
     async with httpx.AsyncClient(timeout=90.0) as client:
         existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client)
 
-        learning_start_at = ratings_map.get("_learning_started_at")
-        epoch_dt = _parse_iso_utc(learning_start_at) if ratings_map.get("_learning_epoch_configured") else None
+        learning_start_at = ratings_map.get("_rating_learning_started_at")
+        epoch_dt = _parse_iso_utc(learning_start_at) if learning_start_at else None
         finished_matches = sorted(
             [
                 m for m in existing_matches.values()
-                if ratings_map.get("_learning_epoch_configured")
+                if epoch_dt is not None
                 and m.get("status") == "FINISHED"
                 and epoch_dt is not None
                 and _parse_iso_utc(str(m.get("match_date") or "")) >= epoch_dt
