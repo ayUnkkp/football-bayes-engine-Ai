@@ -5238,6 +5238,7 @@ async def persist_learned_match(
         "status": "learned",
         "match_id": match_row["match_id"],
         "archive": archive_result,
+        "canonical_sync": canonical_sync,
         "match": f"{home_team} {act_h}-{act_a} {away_team}",
         "expected": f"{exp_h:.2f}-{exp_a:.2f}",
         "red_card_discounted": has_red,
