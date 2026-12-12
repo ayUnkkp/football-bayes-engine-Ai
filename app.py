@@ -3610,27 +3610,50 @@ async def persist_learned_match(
         ),
     )
 
-    upsert_headers = dict(supa_headers())
-    upsert_headers["Prefer"] = "resolution=merge-duplicates,return=representation"
-
+    # Commit both team ratings and the learned flag in one database transaction.
+    # The RPC also checks the expected prior sample counts to prevent stale
+    # concurrent workers from overwriting a newer team rating.
     try:
-        ratings_resp = await client.post(
-            f"{SUPABASE_URL}/rest/v1/team_ratings?on_conflict=team_name",
-            headers=upsert_headers,
-            json=[h_rec, a_rec],
-        )
-        ratings_resp.raise_for_status()
-        learned_resp = await client.patch(
-            f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_row['match_id']}",
+        commit_resp = await client.post(
+            f"{SUPABASE_URL}/rest/v1/rpc/dfis_commit_match_learning",
             headers=supa_headers(),
-            json={"is_learned": True},
+            json={
+                "p_match_id": str(match_row["match_id"]),
+                "p_home_rating": h_rec,
+                "p_away_rating": a_rec,
+                "p_expected_home_matches": h_n,
+                "p_expected_away_matches": a_n,
+            },
         )
-        learned_resp.raise_for_status()
+        commit_resp.raise_for_status()
+        commit_result = commit_resp.json()
+        if isinstance(commit_result, list) and commit_result:
+            commit_result = commit_result[0]
+        commit_status = (commit_result or {}).get("status")
+        if commit_status == "already_learned":
+            match_row["is_learned"] = True
+            return {
+                "match_id": match_row.get("match_id"),
+                "archive": archive_result,
+                "already_learned": True,
+            }
+        if commit_status == "stale_rating_state":
+            return {
+                "status": "retry",
+                "match_id": match_row.get("match_id"),
+                "error": "球队评级已被其他学习任务更新；本场未写入，请在下一轮重新读取评级后重试。",
+            }
+        if commit_status != "learned":
+            return {
+                "status": "error",
+                "match_id": match_row.get("match_id"),
+                "error": f"数据库未确认学习事务提交：{commit_result}",
+            }
     except Exception as exc:
         return {
             "status": "error",
             "match_id": match_row.get("match_id"),
-            "error": f"学习结果未完成持久化：{type(exc).__name__}: {exc}",
+            "error": f"学习事务未完成：{type(exc).__name__}: {exc}",
         }
     ratings_map[home_team] = h_rec
     ratings_map[away_team] = a_rec
@@ -3712,34 +3735,10 @@ def estimate_base_lambdas(
             lam_h = (1.0 - w_learn) * lam_h + w_learn * learned_h
             lam_a = (1.0 - w_learn) * lam_a + w_learn * learned_a
 
-    # Historical shot-process profile: shrink team shot accuracy toward a
-    # neutral league prior and apply only a small, sample-dependent lambda modifier.
-    profiles = (ratings_map or {}).get("_feature_profiles", {}) if ratings_map else {}
-    hp = profiles.get(home_team, {})
-    ap = profiles.get(away_team, {})
-    # Team goal averages overlap heavily with the outcomes already learned by
-    # team_ratings. Do not feed the same historical goals back as a second,
-    # full-strength rating. Retain only a small, strongly shrunk archive residual.
-    h_n = int(hp.get("matches") or 0)
-    a_n = int(ap.get("matches") or 0)
-    h_gf, h_ga = hp.get("avg_goals"), hp.get("avg_conceded")
-    a_gf, a_ga = ap.get("avg_goals"), ap.get("avg_conceded")
-    if h_n >= 5 and a_n >= 5 and None not in (h_gf, a_ga, a_gf, h_ga):
-        long_h = math.sqrt(
-            clamp(float(h_gf) / max(0.5, avg_h), 0.75, 1.30)
-            * clamp(float(a_ga) / max(0.5, avg_a), 0.75, 1.30)
-        )
-        long_a = math.sqrt(
-            clamp(float(a_gf) / max(0.5, avg_a), 0.75, 1.30)
-            * clamp(float(h_ga) / max(0.5, avg_h), 0.75, 1.30)
-        )
-        archive_reliability = min(
-            h_n / (h_n + 15.0),
-            a_n / (a_n + 15.0),
-        )
-        long_weight = 0.08 * archive_reliability
-        lam_h *= (1.0 - long_weight) + long_weight * long_h
-        lam_a *= (1.0 - long_weight) + long_weight * long_a
+    # Historical goal averages are retained in feature_profiles for diagnostics
+    # and future residual-model training, but are not multiplied into lambda here:
+    # those same goals already feed team_ratings and recent form, so reusing them
+    # as a third independent strength signal would double-count the outcomes.
 
     # Shot accuracy (SOT/shots) is not finishing conversion or xG. It remains
     # archived for diagnostics but is intentionally not used as a direct lambda
