@@ -46,10 +46,14 @@ def comeback_features(
     def pressure(side: str) -> float:
         other = "a" if side == "h" else "h"
         parts = []
+        # Direct attacking output dominates. Possession, passing and territory
+        # are supporting context and intentionally carry much smaller weights.
         for key, weight, scale in (
-            (f"sot_{side}", 0.45, 6.0),
-            (f"shots_{side}", 0.35, 16.0),
-            (f"corners_{side}", 0.20, 8.0),
+            (f"sot_{side}", 0.38, 6.0),
+            (f"shots_{side}", 0.27, 16.0),
+            (f"corners_{side}", 0.15, 8.0),
+            (f"offsides_{side}", 0.04, 4.0),
+            (f"saves_{other}", 0.04, 4.0),
         ):
             raw = stats.get(key)
             if raw is None:
@@ -61,8 +65,24 @@ def comeback_features(
             if not math.isfinite(value) or value < 0.0:
                 continue
             parts.append((weight, min(value / scale, 1.0)))
-        # These are explicitly cumulative fallback context features.
-        # Missing fields are excluded and remaining weights are renormalized.
+
+        for key, weight, baseline, scale in (
+            (f"poss_{side}", 0.07, 50.0, 30.0),
+            (f"pass_pct_{side}", 0.05, 75.0, 20.0),
+        ):
+            raw = stats.get(key)
+            if raw is None:
+                continue
+            try:
+                value = float(raw)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(value):
+                continue
+            parts.append((weight, _clamp((value - baseline) / scale, 0.0, 1.0)))
+
+        # Cumulative provider statistics are context, not a fabricated recent
+        # interval. Missing fields are excluded and remaining weights renormalized.
         total_weight = sum(weight for weight, _ in parts)
         return _clamp(
             sum(weight * value for weight, value in parts) / total_weight,

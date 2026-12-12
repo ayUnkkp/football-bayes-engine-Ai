@@ -12,7 +12,8 @@ from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
-from ml_engine import apply_residual_model, train_residual_model
+from ml_engine import (apply_residual_model, train_residual_model,
+                       apply_probability_calibrator, train_probability_calibrator)
 from matchup_backtest import evaluate_opponent_matchup_rows
 from probability_backtest import evaluate_probability_archive
 from form_adjustment import calculate_recent_form_lambdas
@@ -376,13 +377,30 @@ def estimate_match_openness_and_uncertainty(
     rot_a = float((away_rot or {}).get("rotated_count") or 0)
     rot_unc = clamp((rot_h + rot_a) / 14.0, 0.0, 0.45)
 
-    inj_cnt = len(st.get("espn_injuries") or [])
-    inj_unc = clamp(inj_cnt * 0.06, 0.0, 0.30)
+    if st.get("injury_data_available"):
+        inj_cnt = len(st.get("espn_injuries") or [])
+        inj_unc = clamp(inj_cnt * 0.06, 0.0, 0.30)
+    else:
+        # Missing injury feed increases forecast uncertainty; it is not treated
+        # as a verified clean bill of health.
+        inj_unc = 0.06
 
     red_unc = 0.25 if (int(st.get("red_h") or 0) > 0 or int(st.get("red_a") or 0) > 0) else 0.0
     cup_unc = 0.12 if prof["kind"] == "CUP" else 0.0
 
-    uncertainty = clamp(0.45 * sample_unc + 0.35 * rot_unc + inj_unc + red_unc + cup_unc, 0.08, 0.95)
+    # Historical discipline is a low-weight uncertainty signal, not a direct
+    # goal-rate bonus. Red cards observed in the current match are live evidence
+    # and are not fed back into this pre-match calculation.
+    h_disc = (ratings_map or {}).get(home_team, {}).get("discipline_profile") or {}
+    a_disc = (ratings_map or {}).get(away_team, {}).get("discipline_profile") or {}
+    yellow_rate = float(h_disc.get("yellow_per_match") or 0.0) + float(a_disc.get("yellow_per_match") or 0.0)
+    red_rate = float(h_disc.get("red_per_match") or 0.0) + float(a_disc.get("red_per_match") or 0.0)
+    discipline_unc = clamp(0.10 * red_rate + 0.02 * max(0.0, yellow_rate - 3.0), 0.0, 0.12)
+
+    uncertainty = clamp(
+        0.45 * sample_unc + 0.35 * rot_unc + inj_unc + red_unc + cup_unc + discipline_unc,
+        0.08, 0.95,
+    )
     return round(openness, 4), round(uncertainty, 4)
 
 
@@ -594,6 +612,16 @@ def compute_outcome_and_matrix(
     p_home_only_8plus = 0.0
     p_away_only_8plus = 0.0
     p_joint_8plus = 0.0
+    p_tail_home_win = 0.0
+    p_tail_draw = 0.0
+    p_tail_away_win = 0.0
+    p_tail_joint_home_win = 0.0
+    p_tail_joint_draw = 0.0
+    p_tail_joint_away_win = 0.0
+    p_home_zero_draw = 0.0
+    p_home_zero_away_win = 0.0
+    p_away_zero_home_win = 0.0
+    p_away_zero_draw = 0.0
     # Expected goals are means, not guaranteed scoring quotas. Keep each side's
     # full-distribution probability of finishing on zero goals, including tails.
     p_home_zero_goals = 0.0
@@ -602,8 +630,16 @@ def compute_outcome_and_matrix(
     for _, _, fh, fa, prob in norm_entries:
         if fh == 0:
             p_home_zero_goals += prob
+            if fa == 0:
+                p_home_zero_draw += prob
+            else:
+                p_home_zero_away_win += prob
         if fa == 0:
             p_away_zero_goals += prob
+            if fh == 0:
+                p_away_zero_draw += prob
+            else:
+                p_away_zero_home_win += prob
         if fh > fa:
             p_home += prob
         elif fh == fa:
@@ -613,6 +649,19 @@ def compute_outcome_and_matrix(
 
         h_8p = fh >= 8
         a_8p = fa >= 8
+        if h_8p or a_8p:
+            if fh > fa:
+                p_tail_home_win += prob
+                if h_8p and a_8p:
+                    p_tail_joint_home_win += prob
+            elif fh == fa:
+                p_tail_draw += prob
+                if h_8p and a_8p:
+                    p_tail_joint_draw += prob
+            else:
+                p_tail_away_win += prob
+                if h_8p and a_8p:
+                    p_tail_joint_away_win += prob
         if h_8p and a_8p:
             p_joint_8plus += prob
         elif h_8p and not a_8p:
@@ -624,18 +673,28 @@ def compute_outcome_and_matrix(
             raw_8x8[f"{fh}-{fa}"] = raw_8x8.get(f"{fh}-{fa}", 0.0) + prob
 
     full_8x8: Dict[str, float] = {
-        f"{h}-{a}": round(raw_8x8.get(f"{h}-{a}", 0.0), 6)
+        f"{h}-{a}": round(raw_8x8.get(f"{h}-{a}", 0.0), 8)
         for h in range(8)
         for a in range(8)
     }
 
     top_exact = max(norm_entries, key=lambda item: item[4]) if norm_entries else None
     tail_summary = {
-        "tail_matrix_0_7": round(p_matrix_0_7, 6),
-        "tail_home_8plus": round(p_home_only_8plus, 6),
-        "tail_away_8plus": round(p_away_only_8plus, 6),
-        "tail_joint_8plus": round(p_joint_8plus, 6),
-        "tail_other_overflow": round(p_home_only_8plus + p_away_only_8plus + p_joint_8plus, 6),
+        "tail_matrix_0_7": round(p_matrix_0_7, 8),
+        "tail_home_8plus": round(p_home_only_8plus, 8),
+        "tail_away_8plus": round(p_away_only_8plus, 8),
+        "tail_joint_8plus": round(p_joint_8plus, 8),
+        "tail_other_overflow": round(p_home_only_8plus + p_away_only_8plus + p_joint_8plus, 8),
+        "tail_home_win": round(p_tail_home_win, 8),
+        "tail_draw": round(p_tail_draw, 8),
+        "tail_away_win": round(p_tail_away_win, 8),
+        "tail_joint_home_win": round(p_tail_joint_home_win, 8),
+        "tail_joint_draw": round(p_tail_joint_draw, 8),
+        "tail_joint_away_win": round(p_tail_joint_away_win, 8),
+        "home_zero_goals_draw_component": round(p_home_zero_draw, 8),
+        "home_zero_goals_away_win_component": round(p_home_zero_away_win, 8),
+        "away_zero_goals_home_win_component": round(p_away_zero_home_win, 8),
+        "away_zero_goals_draw_component": round(p_away_zero_draw, 8),
         "most_likely_score": f"{top_exact[2]}-{top_exact[3]}" if top_exact else None,
         "most_likely_score_probability": round(top_exact[4], 8) if top_exact else None,
         "prob_home_zero_goals": round(p_home_zero_goals, 8),
@@ -650,7 +709,7 @@ def compute_outcome_and_matrix(
         "prematch_env_mixture_enabled": bool((not is_live) and PREMATCH_ENV_MIXTURE_ENABLED),
     }
 
-    return round(p_home, 4), round(p_draw, 4), round(p_away, 4), full_8x8, tail_summary
+    return round(p_home, 8), round(p_draw, 8), round(p_away, 8), full_8x8, tail_summary
 
 
 
@@ -934,6 +993,76 @@ def select_realistic_score(
             "这是数据综合代表比分，不是单一矩阵格子的概率排名；原始概率矩阵不变。"
         ),
     }
+
+
+
+def _apply_probability_calibration_to_joint(
+    prob_home: float, prob_draw: float, prob_away: float,
+    score_matrix: Dict[str, float], tail: Dict[str, Any],
+    calibrator: Optional[Dict[str, Any]],
+) -> Tuple[float, float, float, Dict[str, float], Dict[str, Any], Dict[str, Any]]:
+    """Apply validated 1X2 calibration coherently to finite scores and overflow tails."""
+    calibrated, diagnostics = apply_probability_calibrator(
+        calibrator, [prob_home, prob_draw, prob_away]
+    )
+    if not diagnostics.get("applied"):
+        return prob_home, prob_draw, prob_away, score_matrix, tail, diagnostics
+    original = [max(1e-10, float(prob_home)), max(1e-10, float(prob_draw)),
+                max(1e-10, float(prob_away))]
+    factors = [calibrated[i] / original[i] for i in range(3)]
+    def outcome_index(home: int, away: int) -> int:
+        return 0 if home > away else (1 if home == away else 2)
+    adjusted_matrix: Dict[str, float] = {}
+    for key, raw in (score_matrix or {}).items():
+        match = re.fullmatch(r"(\d+)-(\d+)", str(key))
+        if not match:
+            adjusted_matrix[str(key)] = float(raw)
+            continue
+        idx = outcome_index(int(match.group(1)), int(match.group(2)))
+        adjusted_matrix[str(key)] = round(float(raw) * factors[idx], 8)
+    adjusted_tail = dict(tail or {})
+    for key, idx in (("tail_home_win", 0), ("tail_draw", 1), ("tail_away_win", 2),
+                     ("tail_joint_home_win", 0), ("tail_joint_draw", 1),
+                     ("tail_joint_away_win", 2)):
+        if adjusted_tail.get(key) is not None:
+            adjusted_tail[key] = round(float(adjusted_tail[key]) * factors[idx], 8)
+    adjusted_tail["tail_home_8plus"] = round(
+        float(adjusted_tail.get("tail_home_8plus") or 0.0) * factors[0], 8)
+    adjusted_tail["tail_away_8plus"] = round(
+        float(adjusted_tail.get("tail_away_8plus") or 0.0) * factors[2], 8)
+    adjusted_tail["tail_joint_8plus"] = round(sum(
+        float(adjusted_tail.get(k) or 0.0)
+        for k in ("tail_joint_home_win", "tail_joint_draw", "tail_joint_away_win")
+    ), 8)
+    adjusted_tail["tail_other_overflow"] = round(
+        float(adjusted_tail.get("tail_home_8plus") or 0.0)
+        + float(adjusted_tail.get("tail_away_8plus") or 0.0)
+        + adjusted_tail["tail_joint_8plus"], 8)
+    adjusted_tail["tail_matrix_0_7"] = round(sum(adjusted_matrix.values()), 8)
+    # Recompute zero-goal marginals from outcome-specific components,
+    # including scorelines outside the visible 0-7 matrix.
+    adjusted_tail["home_zero_goals_draw_component"] = round(
+        float(adjusted_tail.get("home_zero_goals_draw_component") or 0.0) * factors[1], 8)
+    adjusted_tail["home_zero_goals_away_win_component"] = round(
+        float(adjusted_tail.get("home_zero_goals_away_win_component") or 0.0) * factors[2], 8)
+    adjusted_tail["away_zero_goals_home_win_component"] = round(
+        float(adjusted_tail.get("away_zero_goals_home_win_component") or 0.0) * factors[0], 8)
+    adjusted_tail["away_zero_goals_draw_component"] = round(
+        float(adjusted_tail.get("away_zero_goals_draw_component") or 0.0) * factors[1], 8)
+    adjusted_tail["prob_home_zero_goals"] = round(
+        float(adjusted_tail["home_zero_goals_draw_component"])
+        + float(adjusted_tail["home_zero_goals_away_win_component"]), 8)
+    adjusted_tail["prob_away_zero_goals"] = round(
+        float(adjusted_tail["away_zero_goals_home_win_component"])
+        + float(adjusted_tail["away_zero_goals_draw_component"]), 8)
+    top_score = str(adjusted_tail.get("most_likely_score") or "")
+    top_match = re.fullmatch(r"(\d+)-(\d+)", top_score)
+    if top_match and adjusted_tail.get("most_likely_score_probability") is not None:
+        top_idx = outcome_index(int(top_match.group(1)), int(top_match.group(2)))
+        adjusted_tail["most_likely_score_probability"] = round(
+            float(adjusted_tail["most_likely_score_probability"]) * factors[top_idx], 8)
+    adjusted_tail["probability_calibration"] = diagnostics
+    return calibrated[0], calibrated[1], calibrated[2], adjusted_matrix, adjusted_tail, diagnostics
 
 def compute_goal_market_probs(
     lam_h_rem: float,
@@ -1417,8 +1546,8 @@ def extract_all_boxscore_stats(summary_data: Dict[str, Any], home_team_id: str) 
         "corners_h": None, "corners_a": None,
         "saves_h": None, "saves_a": None,
         "fouls_h": None, "fouls_a": None,
-        "yellow_h": 0, "yellow_a": 0,
-        "red_h": 0, "red_a": 0,
+        "yellow_h": None, "yellow_a": None,
+        "red_h": None, "red_a": None,
         "offsides_h": None, "offsides_a": None,
         "pass_pct_h": None, "pass_pct_a": None,
         "lineup_confirmed": False,
@@ -1427,6 +1556,7 @@ def extract_all_boxscore_stats(summary_data: Dict[str, Any], home_team_id: str) 
         "home_bench": [],
         "away_bench": [],
         "espn_injuries": [],
+        "injury_data_available": isinstance(summary_data.get("injuries"), list),
         "player_ids": {},
     }
 
@@ -4029,7 +4159,40 @@ def _has_red_card_in_snaps(snaps: List[Dict[str, Any]]) -> bool:
         meta = get_snap_meta(s)
         if int(meta.get("red_h") or 0) > 0 or int(meta.get("red_a") or 0) > 0:
             return True
+        if any(isinstance(event, dict) and event.get("type") == "red_card"
+               for event in (meta.get("new_events") or [])):
+            return True
     return False
+
+def _observed_event_minute(clock: Any) -> Optional[float]:
+    """Parse only a minute actually supplied by the event feed."""
+    match = re.search(r"(\d+)(?:\+(\d+))?", str(clock or ""))
+    if not match:
+        return None
+    return float(clamp(int(match.group(1)) + int(match.group(2) or 0), 0, 110))
+
+
+def _red_card_events_from_snaps(snaps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Collect deduplicated, side-labelled red-card events with their observed clocks."""
+    events: Dict[str, Dict[str, Any]] = {}
+    for snap in snaps or []:
+        meta = get_snap_meta(snap)
+        for event in meta.get("new_events") or []:
+            if not isinstance(event, dict) or event.get("type") != "red_card":
+                continue
+            side = str(event.get("side_key") or "").upper()
+            if side not in ("HOME", "AWAY"):
+                continue
+            uid = str(event.get("uid") or f"{side}:{event.get('clock') or ''}")
+            events[uid] = {
+                "uid": uid, "side_key": side,
+                "clock": str(event.get("clock") or ""),
+                "minute": _observed_event_minute(event.get("clock")),
+            }
+    return sorted(events.values(), key=lambda item: (
+        item.get("minute") if item.get("minute") is not None else 999.0,
+        item["uid"],
+    ))
 
 
 def _continuous_learning_rate(n_samples: int, lr_max: float = 0.11, lr_min: float = 0.035, half_scale: float = 8.0) -> float:
@@ -4048,11 +4211,33 @@ def compute_updated_ratings_pair(
     ratings_map: Dict[str, Dict[str, Any]],
     has_red_card: bool = False,
     process_features: Optional[Dict[str, Any]] = None,
+    red_card_events: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     prof = get_comp_profile("", league_cn)
     comp_learn_weight = float(prof.get("learn_w") or 1.0)
-    red_card_weight = 0.50 if has_red_card else 1.00
-    context_scale = comp_learn_weight * red_card_weight
+    red_events = [e for e in (red_card_events or []) if isinstance(e, dict)]
+    def red_learning_reliability(side: str) -> float:
+        reliability = 1.0
+        for event in red_events:
+            event_side = str(event.get("side_key") or "").upper()
+            minute = event.get("minute")
+            if minute is None:
+                minute = _observed_event_minute(event.get("clock"))
+            # Never invent a sending-off minute. Unknown-time cards receive a
+            # conservative, explicit reliability penalty on both sides.
+            if minute is None:
+                reliability *= 0.65
+                continue
+            exposure = clamp((90.0 - float(minute)) / 90.0, 0.0, 1.0)
+            if event_side == side:
+                reliability *= 1.0 - 0.40 * exposure
+            elif event_side in ("HOME", "AWAY"):
+                reliability *= 1.0 - 0.20 * exposure
+        if has_red_card and not red_events:
+            return 0.65
+        return clamp(reliability, 0.45, 1.0)
+    red_rel_h = red_learning_reliability("HOME")
+    red_rel_a = red_learning_reliability("AWAY")
 
     h_rec = dict(ratings_map.get(home_team) or {
         "team_name": home_team,
@@ -4072,8 +4257,11 @@ def compute_updated_ratings_pair(
     h_n = int(h_rec.get("matches_learned") or 0)
     a_n = int(a_rec.get("matches_learned") or 0)
 
-    lr_h = _continuous_learning_rate(h_n) * context_scale
-    lr_a = _continuous_learning_rate(a_n) * context_scale
+    # Side/time-aware evidence discount: an early dismissal reduces the
+    # reliability of both teams' match evidence, with a larger discount for
+    # the side playing short. Later dismissals have proportionally less effect.
+    lr_h = _continuous_learning_rate(h_n) * comp_learn_weight * red_rel_h
+    lr_a = _continuous_learning_rate(a_n) * comp_learn_weight * red_rel_a
 
     safe_exp_h = max(0.35, float(exp_h))
     safe_exp_a = max(0.35, float(exp_a))
@@ -4120,32 +4308,45 @@ def compute_updated_ratings_pair(
             return 0.0
         return clamp((v - centre) / max(0.01, scale), -1.5, 1.5) * clamp(reliability, 0.0, 0.45)
 
-    def side_process(side: str) -> Dict[str, float]:
-        shots = pf.get(f"shots_{side}")
-        sot = pf.get(f"sot_{side}")
-        try:
-            sh, so = float(shots), float(sot)
-        except (TypeError, ValueError):
-            sh, so = 0.0, 0.0
-        shot_rel = clamp(sh / (sh + 20.0), 0.0, 0.45) if sh >= 5 else 0.0
-        possession = pf.get(f"possession_{side}")
-        corners = pf.get(f"corners_{side}")
-        proxy_xg = pf.get(f"proxy_xg_{side}")
+    def side_process(side: str) -> Dict[str, Optional[float]]:
+        def numeric(key: str) -> Optional[float]:
+            try:
+                value = pf.get(f"{key}_{side}")
+                value = float(value) if value is not None else None
+                return value if value is not None and math.isfinite(value) else None
+            except (TypeError, ValueError):
+                return None
+        sh, so = numeric("shots"), numeric("sot")
+        shot_rel = clamp(sh / (sh + 20.0), 0.0, 0.45) if sh is not None and sh >= 5 else 0.0
+        accuracy = so / sh if sh is not None and sh > 0 and so is not None else None
         return {
-            "shot_volume": bounded_signal(sh, 12.0, 7.0, shot_rel),
-            "shots_on_target": bounded_signal(so, 4.0, 3.0, shot_rel),
-            "shot_accuracy": bounded_signal(so / sh if sh > 0 else None, 0.30, 0.20, shot_rel),
-            "possession": bounded_signal(possession, 50.0, 20.0, 0.20),
-            "corners": bounded_signal(corners, 5.0, 4.0, 0.18),
-            "proxy_xg": bounded_signal(proxy_xg, 1.25, 0.85, 0.30),
+            "shot_volume": bounded_signal(sh, 12.0, 7.0, shot_rel) if sh is not None else None,
+            "shots_on_target": bounded_signal(so, 4.0, 3.0, shot_rel) if so is not None else None,
+            "shot_accuracy": bounded_signal(accuracy, 0.30, 0.20, shot_rel) if accuracy is not None else None,
+            "possession": bounded_signal(numeric("possession"), 50.0, 20.0, 0.20) if numeric("possession") is not None else None,
+            "corners": bounded_signal(numeric("corners"), 5.0, 4.0, 0.18) if numeric("corners") is not None else None,
+            "proxy_xg": bounded_signal(numeric("proxy_xg"), 1.25, 0.85, 0.30) if numeric("proxy_xg") is not None else None,
+            "pass_accuracy": bounded_signal(numeric("pass_pct"), 82.0, 12.0, 0.12) if numeric("pass_pct") is not None else None,
+            "offsides": bounded_signal(numeric("offsides"), 2.0, 2.0, 0.10) if numeric("offsides") is not None else None,
+            "saves": bounded_signal(numeric("saves"), 3.0, 2.5, 0.10) if numeric("saves") is not None else None,
+            "fouls": bounded_signal(numeric("fouls"), 12.0, 6.0, 0.08) if numeric("fouls") is not None else None,
+            "yellow_cards": bounded_signal(numeric("yellow"), 1.5, 1.5, 0.06) if numeric("yellow") is not None else None,
         }
 
     hp, ap = side_process("h"), side_process("a")
-    def weighted_process(parts: Dict[str, float]) -> float:
-        weights = {"shot_volume": 0.12, "shots_on_target": 0.18,
-                   "shot_accuracy": 0.12, "possession": 0.08,
-                   "corners": 0.08, "proxy_xg": 0.42}
-        return sum(parts[k] * w for k, w in weights.items())
+    def weighted_process(parts: Dict[str, Optional[float]]) -> float:
+        weights = {
+            "shot_volume": 0.08, "shots_on_target": 0.13,
+            "shot_accuracy": 0.10, "possession": 0.06,
+            "corners": 0.06, "proxy_xg": 0.35,
+            "pass_accuracy": 0.05, "offsides": 0.03,
+            "saves": 0.04, "fouls": 0.02, "yellow_cards": 0.01,
+        }
+        available_weight = sum(weights[key] for key, value in parts.items() if value is not None)
+        if available_weight <= 0.0:
+            return 0.0
+        return sum(float(value) * weights[key] for key, value in parts.items()
+                   if value is not None) / available_weight
 
     process_h, process_a = weighted_process(hp), weighted_process(ap)
     # Goals remain the dominant evidence. Process stats refine attack and the
@@ -4179,10 +4380,18 @@ def compute_updated_ratings_pair(
         previous = record.get("process_profile") if isinstance(record.get("process_profile"), dict) else {}
         count = max(0, int(previous.get("matches") or 0))
         alpha = 1.0 / min(count + 1, 12)
-        updated = {}
+        updated = {
+            key: value for key, value in previous.items()
+            if key not in ("availability", "matches", "last_updated")
+        }
+        availability = dict(previous.get("availability") or {})
         for key, value in side_values.items():
+            if value is None:
+                continue
             old_value = previous.get(key)
             updated[key] = round(float(value) if old_value is None else float(old_value) + alpha * (float(value) - float(old_value)), 4)
+            availability[key] = int(availability.get(key) or 0) + 1
+        updated["availability"] = availability
         updated["matches"] = count + 1
         updated["last_updated"] = now_iso
         return updated
@@ -4190,12 +4399,53 @@ def compute_updated_ratings_pair(
     h_process_profile = update_process_profile(h_rec, hp)
     a_process_profile = update_process_profile(a_rec, ap)
 
+    def update_discipline_profile(record: Dict[str, Any], side: str) -> Dict[str, Any]:
+        previous = record.get("discipline_profile") if isinstance(record.get("discipline_profile"), dict) else {}
+        count = max(0, int(previous.get("matches") or 0))
+        alpha = 1.0 / min(count + 1, 20)
+        result = {key: value for key, value in previous.items()
+                  if key not in ("matches", "last_updated")}
+        side_key = "HOME" if side == "h" else "AWAY"
+        event_red_count = sum(
+            1 for event in red_events
+            if str(event.get("side_key") or "").upper() == side_key
+        )
+        observed = {
+            "yellow_per_match": pf.get(f"yellow_{side}"),
+            "red_per_match": (
+                pf.get(f"red_{side}") if pf.get(f"red_{side}") is not None
+                else (event_red_count if red_events else None)
+            ),
+            "fouls_per_match": pf.get(f"fouls_{side}"),
+        }
+        for key, raw in observed.items():
+            try:
+                value = float(raw) if raw is not None else None
+            except (TypeError, ValueError):
+                value = None
+            if value is None or not math.isfinite(value):
+                continue
+            old_value = previous.get(key)
+            result[key] = round(value if old_value is None else float(old_value) + alpha * (value - float(old_value)), 4)
+        result["matches"] = count + 1
+        result["last_updated"] = now_iso
+        return result
+
+    h_discipline_profile = update_discipline_profile(h_rec, "h")
+    a_discipline_profile = update_discipline_profile(a_rec, "a")
+
     h_rec.update({
         "league": league_cn if prof["kind"] == "LEAGUE" else (h_rec.get("league") or league_cn),
         "attack_strength": round(new_h_atk, 4),
         "defense_weakness": round(new_h_def, 4),
         "matches_learned": h_n + 1,
         "process_profile": h_process_profile,
+        "discipline_profile": h_discipline_profile,
+        "last_match_learning_context": {
+            "red_card_events": red_events,
+            "red_card_learning_reliability": round(red_rel_h, 4),
+            "opponent_red_card_learning_reliability": round(red_rel_a, 4),
+        },
         "updated_at": now_iso,
     })
     a_rec.update({
@@ -4204,6 +4454,12 @@ def compute_updated_ratings_pair(
         "defense_weakness": round(new_a_def, 4),
         "matches_learned": a_n + 1,
         "process_profile": a_process_profile,
+        "discipline_profile": a_discipline_profile,
+        "last_match_learning_context": {
+            "red_card_events": red_events,
+            "red_card_learning_reliability": round(red_rel_a, 4),
+            "opponent_red_card_learning_reliability": round(red_rel_h, 4),
+        },
         "updated_at": now_iso,
     })
 
@@ -4292,6 +4548,15 @@ async def persist_match_feature_archive(
         "prematch_most_likely_score_probability": prematch_meta.get("most_likely_score_probability"),
         "prematch_openness_score": prematch_meta.get("openness_score"),
         "prematch_uncertainty_score": prematch_meta.get("uncertainty_score"),
+        "prematch_probability_calibration": prematch_meta.get("probability_calibration"),
+        "prematch_tail_home_win": prematch_meta.get("tail_home_win"),
+        "prematch_tail_draw": prematch_meta.get("tail_draw"),
+        "prematch_tail_away_win": prematch_meta.get("tail_away_win"),
+        "prematch_tail_joint_home_win": prematch_meta.get("tail_joint_home_win"),
+        "prematch_tail_joint_draw": prematch_meta.get("tail_joint_draw"),
+        "prematch_tail_joint_away_win": prematch_meta.get("tail_joint_away_win"),
+        "prematch_lineup_confirmed": bool(prematch_meta.get("lineup_confirmed")),
+        "prematch_injury_context": (matchup_context.get("pre_match_context") or {}).get("injury_context"),
         "actual_outcome": (
             "H" if int(match_row.get("home_score") or 0) > int(match_row.get("away_score") or 0)
             else ("A" if int(match_row.get("home_score") or 0) < int(match_row.get("away_score") or 0) else "D")
@@ -4302,6 +4567,11 @@ async def persist_match_feature_archive(
         "shot_accuracy_a": round(sot_a / shots_a, 4) if sot_a is not None and shots_a and shots_a > 0 else None,
         "possession_h": number("poss_h"), "possession_a": number("poss_a"),
         "corners_h": number("corners_h"), "corners_a": number("corners_a"),
+        "saves_h": number("saves_h"), "saves_a": number("saves_a"),
+        "fouls_h": number("fouls_h"), "fouls_a": number("fouls_a"),
+        "offsides_h": number("offsides_h"), "offsides_a": number("offsides_a"),
+        "pass_pct_h": number("pass_pct_h"), "pass_pct_a": number("pass_pct_a"),
+        "yellow_h": number("yellow_h"), "yellow_a": number("yellow_a"),
         "goals_h": int(match_row.get("home_score") or 0),
         "goals_a": int(match_row.get("away_score") or 0),
         "home_scoreless_actual": int(match_row.get("home_score") or 0) == 0,
@@ -4314,6 +4584,7 @@ async def persist_match_feature_archive(
             for s in snaps if get_snap_meta(s).get("comeback_momentum")
         ],
         "red_h": number("red_h"), "red_a": number("red_a"),
+        "red_card_events": _red_card_events_from_snaps(snaps),
         "feature_source": "final_provider_snapshot",
         "learning_pipeline_version": "DFIS-postmatch-v3-multidimensional",
         "learning_eligible": bool(prematch_expected is not None),
@@ -4384,6 +4655,7 @@ async def persist_learned_match(
     act_h = int(match_row.get("home_score") or 0)
     act_a = int(match_row.get("away_score") or 0)
     has_red = _has_red_card_in_snaps(snaps)
+    red_card_events = _red_card_events_from_snaps(snaps)
 
     # ratings_map also contains reserved cache entries such as
     # _match_feature_archive (a list), not only per-team rating dictionaries.
@@ -4402,6 +4674,7 @@ async def persist_learned_match(
         actual_a=act_a,
         ratings_map=working_ratings,
         has_red_card=has_red,
+        red_card_events=red_card_events,
         process_features=(
             {
                 "shots_h": get_snap_meta(snaps[-1]).get("shots_h"),
@@ -4412,6 +4685,18 @@ async def persist_learned_match(
                 "possession_a": get_snap_meta(snaps[-1]).get("poss_a"),
                 "corners_h": get_snap_meta(snaps[-1]).get("corners_h"),
                 "corners_a": get_snap_meta(snaps[-1]).get("corners_a"),
+                "saves_h": get_snap_meta(snaps[-1]).get("saves_h"),
+                "saves_a": get_snap_meta(snaps[-1]).get("saves_a"),
+                "fouls_h": get_snap_meta(snaps[-1]).get("fouls_h"),
+                "fouls_a": get_snap_meta(snaps[-1]).get("fouls_a"),
+                "yellow_h": get_snap_meta(snaps[-1]).get("yellow_h"),
+                "yellow_a": get_snap_meta(snaps[-1]).get("yellow_a"),
+                "red_h": get_snap_meta(snaps[-1]).get("red_h"),
+                "red_a": get_snap_meta(snaps[-1]).get("red_a"),
+                "offsides_h": get_snap_meta(snaps[-1]).get("offsides_h"),
+                "offsides_a": get_snap_meta(snaps[-1]).get("offsides_a"),
+                "pass_pct_h": get_snap_meta(snaps[-1]).get("pass_pct_h"),
+                "pass_pct_a": get_snap_meta(snaps[-1]).get("pass_pct_a"),
                 "proxy_xg_h": get_snap_meta(snaps[-1]).get("proxy_xg_h"),
                 "proxy_xg_a": get_snap_meta(snaps[-1]).get("proxy_xg_a"),
                 "momentum_signal_h": max((float((get_snap_meta(s).get("comeback_momentum") or {}).get("momentum_multiplier_h") or 1.0) - 1.0 for s in snaps), default=0.0),
@@ -4481,6 +4766,7 @@ async def persist_learned_match(
         "match": f"{home_team} {act_h}-{act_a} {away_team}",
         "expected": f"{exp_h:.2f}-{exp_a:.2f}",
         "red_card_discounted": has_red,
+        "red_card_events_used": red_card_events,
         "home_rating": f"攻{h_rec['attack_strength']}/守{h_rec['defense_weakness']} (n={h_rec['matches_learned']})",
         "away_rating": f"攻{a_rec['attack_strength']}/守{a_rec['defense_weakness']} (n={a_rec['matches_learned']})",
     }
@@ -4526,6 +4812,10 @@ def estimate_base_lambdas(
         home_lineup=(match_context or {}).get("home_lineup"),
         away_lineup=(match_context or {}).get("away_lineup"),
     )
+    context_result["injury_context"] = (match_context or {}).get(
+        "injury_context", {"available": False, "home": {}, "away": {}}
+    )
+    context_result["lineup_confirmed"] = bool((match_context or {}).get("lineup_confirmed"))
     lam_h = float(context_result["lambda_home"])
     lam_a = float(context_result["lambda_away"])
     form_h_atk = float(form_result["home_attack_effective_factor"])
@@ -4668,6 +4958,10 @@ def estimate_base_lambdas(
         "away_recent_defence_factor": round(form_a_def, 4),
         "away_recent_attack_factor": round(form_a_atk, 4),
         "home_recent_defence_factor": round(form_h_def, 4),
+        "home_discipline_profile": hr.get("discipline_profile") or {},
+        "away_discipline_profile": ar.get("discipline_profile") or {},
+        "home_process_profile": hr.get("process_profile") or {},
+        "away_process_profile": ar.get("process_profile") or {},
         "home_matches_learned": h_n,
         "away_matches_learned": a_n,
         "matchup_lambda_home_before_ml": round(lam_h, 4),
@@ -4830,7 +5124,9 @@ async def fetch_existing_data(
         try:
             ml_res = await client.get(archive_url, headers=supa_headers())
             ml_res.raise_for_status()
-            ratings_map["_ml_model"] = train_residual_model(ml_res.json())
+            archived_training_rows = ml_res.json()
+            ratings_map["_ml_model"] = train_residual_model(archived_training_rows)
+            ratings_map["_probability_calibrator"] = train_probability_calibrator(archived_training_rows)
         except Exception as exc:
             ratings_map["_ml_model"] = {
                 "enabled": False, "reason": f"training_data_unavailable:{type(exc).__name__}"
@@ -5243,6 +5539,20 @@ async def execute_single_match_update(
         match_context={
             "home_schedule": team_schedule_context(home_team, match_id, match_date, existing_matches),
             "away_schedule": team_schedule_context(away_team, match_id, match_date, existing_matches),
+            "lineup_confirmed": bool(box_stats.get("lineup_confirmed")),
+            "injury_context": {
+                "available": bool(box_stats.get("injury_data_available")),
+                "home": {"count": (
+                    sum(1 for item in (box_stats.get("espn_injuries") or [])
+                        if str(item).casefold().startswith(f"{home_team}:".casefold()))
+                    if box_stats.get("injury_data_available") else None
+                )},
+                "away": {"count": (
+                    sum(1 for item in (box_stats.get("espn_injuries") or [])
+                        if str(item).casefold().startswith(f"{away_team}:".casefold()))
+                    if box_stats.get("injury_data_available") else None
+                )},
+            },
             "home_lineup": asdict(calculate_live_lineup_strength(
                 starters=box_stats["home_starters"], bench=box_stats["home_bench"],
                 all_events=[], side_key="HOME", minute=0, rotated_count=home_rot["rotated_count"],
@@ -5581,6 +5891,11 @@ async def execute_single_match_update(
                 calibrated_phi_h=phi_h, calibrated_phi_a=phi_a,
                 calibrated_weight=calibration_weight,
             )
+            ph, pd, pa, mat, tail, probability_calibration = _apply_probability_calibration_to_joint(
+                ph, pd, pa, mat, tail,
+                (ratings_map or {}).get("_probability_calibrator"),
+            )
+            tail["probability_calibration"] = probability_calibration
             return adj_h, adj_a, adj_h, adj_a, ph, pd, pa, mat, tail
         elif norm_status == "FINISHED":
             ph = 1.0 if home_score > away_score else 0.0
