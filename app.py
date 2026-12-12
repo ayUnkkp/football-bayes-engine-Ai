@@ -1441,52 +1441,46 @@ def build_player_profile(
     frequent_starters: List[str],
     team_rating: Optional[Dict[str, Any]] = None,
 ) -> PlayerProfile:
+    """
+    Build a conservative role/availability proxy, not an individual player rating.
+
+    The repository has no reliable player-level performance dataset. Team ratings
+    already enter pre-match lambdas, so copying them onto every player would count
+    the same team-strength signal twice. Historical starter frequency is used only
+    as a small continuity/core-player proxy.
+    """
     key = _clean_player_key(raw_tag)
     pos = _extract_pos_from_tag(raw_tag)
-    atk_r = clamp(float((team_rating or {}).get("attack_strength") or 1.0), 0.75, 1.35)
-    def_weak = clamp(float((team_rating or {}).get("defense_weakness") or 1.0), 0.75, 1.35)
-    def_r = clamp(2.0 - def_weak, 0.75, 1.35)
-
     is_freq = key in set(frequent_starters or [])
-    core_tier = 1.08 if is_freq else 0.96
+    core_tier = 1.04 if is_freq else 0.98
 
     if pos in ("FW", "ST", "CF", "LW", "RW"):
         return PlayerProfile(
             name=raw_tag, pos=pos,
-            attack=clamp(0.76 * atk_r, 0.45, 1.05),
-            defense=clamp(0.55 * def_r, 0.35, 0.85),
-            creation=clamp(0.68 * atk_r, 0.40, 0.98),
-            finishing=clamp(0.78 * atk_r, 0.45, 1.08),
-            progression=clamp(0.70 * atk_r, 0.40, 1.00),
+            attack=0.82, defense=0.48, creation=0.74,
+            finishing=0.82, progression=0.72,
             core_tier=core_tier,
         )
-    if pos in ("GK",):
+    if pos == "GK":
         return PlayerProfile(
             name=raw_tag, pos=pos,
-            attack=0.45, defense=clamp(0.78 * def_r, 0.45, 1.05),
-            creation=0.52, finishing=0.40, progression=0.55,
+            attack=0.40, defense=0.88, creation=0.54,
+            finishing=0.35, progression=0.50,
             core_tier=core_tier,
         )
     if pos in ("CB", "DF", "LB", "RB", "LWB", "RWB"):
         return PlayerProfile(
             name=raw_tag, pos=pos,
-            attack=clamp(0.58 * atk_r, 0.38, 0.90),
-            defense=clamp(0.76 * def_r, 0.45, 1.05),
-            creation=clamp(0.62, 0.40, 0.90),
-            finishing=0.50,
-            progression=clamp(0.68 * atk_r, 0.42, 0.96),
+            attack=0.58, defense=0.84, creation=0.62,
+            finishing=0.48, progression=0.70,
             core_tier=core_tier,
         )
     return PlayerProfile(
         name=raw_tag, pos=pos,
-        attack=clamp(0.70 * atk_r, 0.42, 1.00),
-        defense=clamp(0.68 * def_r, 0.42, 0.98),
-        creation=clamp(0.76 * atk_r, 0.45, 1.05),
-        finishing=clamp(0.68 * atk_r, 0.40, 0.98),
-        progression=clamp(0.75 * atk_r, 0.45, 1.05),
+        attack=0.70, defense=0.70, creation=0.80,
+        finishing=0.65, progression=0.80,
         core_tier=core_tier,
     )
-
 
 def _event_clock_to_minute(clock_value: Any, default_minute: int) -> float:
     """Convert ESPN clocks such as 67', 45+2' or 90+4' to elapsed minutes."""
@@ -1639,9 +1633,9 @@ def calculate_live_lineup_strength(
     prg_idx = round(clamp(_xi_score(active_xi, "progression", True) / max(0.35, _xi_score(full_xi, "progression", False)), 0.75, 1.15), 3)
     avg_fit = round(sum(p.fitness for p in active_xi) / max(1, len(active_xi)), 3)
 
-    if len(starters) >= 10 and historical_tags:
-        conf = DataConfidence.OBSERVED.value
-    elif len(starters) >= 10:
+    # Official names/positions are observed, but individual ability is not.
+    # This lineup index is therefore an estimate even with a confirmed XI.
+    if len(starters) >= 10:
         conf = DataConfidence.ESTIMATED.value
     else:
         conf = DataConfidence.LOW_CONFIDENCE.value
@@ -1669,89 +1663,107 @@ def estimate_leading_team_control_quality(
     proxy_xg_h: float,
     proxy_xg_a: float,
 ) -> ControlQualityReport:
-    shots_h = stats.get("shots_h")
-    shots_a = stats.get("shots_a")
-    sot_h = stats.get("sot_h")
-    sot_a = stats.get("sot_a")
-    cor_h = stats.get("corners_h")
-    cor_a = stats.get("corners_a")
-    saves_h = stats.get("saves_h")
-    saves_a = stats.get("saves_a")
-    poss_h = stats.get("poss_h")
-    poss_a = stats.get("poss_a")
+    # Preserve missingness. A missing statistic is not an observed zero.
+    raw_keys = ("shots_h", "shots_a", "sot_h", "sot_a", "corners_h", "corners_a",
+                "saves_h", "saves_a", "poss_h", "poss_a")
+    has_any_stat = any(stats.get(k) is not None for k in raw_keys)
+    goal_diff = float(hs - as_) if is_home_perspective else float(as_ - hs)
+    if is_home_perspective:
+        my_sh, opp_sh = stats.get("shots_h"), stats.get("shots_a")
+        my_sot, opp_sot = stats.get("sot_h"), stats.get("sot_a")
+        my_cor, opp_cor = stats.get("corners_h"), stats.get("corners_a")
+        my_sv, opp_sv = stats.get("saves_h"), stats.get("saves_a")
+        my_pxg, opp_pxg = float(proxy_xg_h), float(proxy_xg_a)
+    else:
+        my_sh, opp_sh = stats.get("shots_a"), stats.get("shots_h")
+        my_sot, opp_sot = stats.get("sot_a"), stats.get("sot_h")
+        my_cor, opp_cor = stats.get("corners_a"), stats.get("corners_h")
+        my_sv, opp_sv = stats.get("saves_a"), stats.get("saves_h")
+        my_pxg, opp_pxg = float(proxy_xg_a), float(proxy_xg_h)
 
-    has_any_stat = any(v is not None for v in (shots_h, shots_a, sot_h, sot_a, cor_h, cor_a, poss_h, poss_a))
     if not has_any_stat:
-        score_diff = (hs - as_) if is_home_perspective else (as_ - hs)
-        spd_missing = round(clamp(score_diff * 0.25, -1.0, 1.0), 3)
         return ControlQualityReport(
             defense_pressure_d=0.0,
             counter_threat_c=0.15,
             opp_chance_quality_q=0.15,
-            spd=spd_missing,
+            spd=round(clamp(goal_diff * 0.25, -1.0, 1.0), 3),
             is_fragile_lead=False,
             confidence=DataConfidence.MISSING.value,
         )
 
-    if is_home_perspective:
-        my_sh, opp_sh = float(shots_h or 0), float(shots_a or 0)
-        my_sot, opp_sot = float(sot_h or 0), float(sot_a or 0)
-        my_cor, opp_cor = float(cor_h or 0), float(cor_a or 0)
-        my_sv, opp_sv = float(saves_h or 0), float(saves_a or 0)
-        my_pxg, opp_pxg = float(proxy_xg_h), float(proxy_xg_a)
-        goal_diff = float(hs - as_)
-    else:
-        my_sh, opp_sh = float(shots_a or 0), float(shots_h or 0)
-        my_sot, opp_sot = float(sot_a or 0), float(sot_h or 0)
-        my_cor, opp_cor = float(cor_a or 0), float(cor_h or 0)
-        my_sv, opp_sv = float(saves_a or 0), float(saves_h or 0)
-        my_pxg, opp_pxg = float(proxy_xg_a), float(proxy_xg_h)
-        goal_diff = float(as_ - hs)
+    def num(value: Any) -> Optional[float]:
+        try:
+            return float(value) if value is not None else None
+        except (TypeError, ValueError):
+            return None
 
-    opp_sot_ratio = (opp_sot / max(1.0, opp_sh)) if opp_sh > 0 else 0.0
-    q_quality = clamp(
-        0.38 * clamp(opp_pxg / 1.8, 0.0, 1.0)
-        + 0.34 * clamp(opp_sot / 6.0, 0.0, 1.0)
-        + 0.28 * opp_sot_ratio,
-        0.0,
-        1.0,
+    my_sh, opp_sh, my_sot, opp_sot = map(num, (my_sh, opp_sh, my_sot, opp_sot))
+    my_cor, opp_cor, my_sv, opp_sv = map(num, (my_cor, opp_cor, my_sv, opp_sv))
+
+    # Chance quality only uses available evidence families, with weights
+    # renormalized over the fields actually supplied by the provider.
+    q_parts: List[Tuple[float, float]] = []
+    if opp_sh is not None or opp_sot is not None:
+        q_parts.append((0.38, clamp(opp_pxg / 1.8, 0.0, 1.0)))
+    if opp_sot is not None:
+        q_parts.append((0.34, clamp(opp_sot / 6.0, 0.0, 1.0)))
+    if opp_sh is not None and opp_sot is not None and opp_sh > 0:
+        q_parts.append((0.28, clamp(opp_sot / opp_sh, 0.0, 1.0)))
+    q_quality = (
+        sum(w * v for w, v in q_parts) / sum(w for w, _ in q_parts)
+        if q_parts else 0.15
     )
+    q_quality = clamp(q_quality, 0.0, 1.0)
 
+    pressure_parts: List[Tuple[float, float]] = [(0.42, q_quality)]
+    if my_cor is not None and opp_cor is not None:
+        pressure_parts.append((0.25, clamp((opp_cor - my_cor) / 6.0, -0.5, 0.8)))
+    if my_sv is not None and opp_sv is not None:
+        pressure_parts.append((0.18, clamp((my_sv - opp_sv) / 4.0, -0.4, 0.8)))
+    if my_sh is not None and opp_sh is not None:
+        pressure_parts.append((0.25, -clamp((my_sh - opp_sh) / 10.0, -0.5, 0.8)))
     d_pressure = clamp(
-        0.42 * q_quality
-        + 0.25 * clamp((opp_cor - my_cor) / 6.0, -0.5, 0.8)
-        + 0.18 * clamp((my_sv - opp_sv) / 4.0, -0.4, 0.8)
-        - 0.25 * clamp((my_sh - opp_sh) / 10.0, -0.5, 0.8),
-        -1.0,
-        1.0,
+        sum(w * v for w, v in pressure_parts) / sum(w for w, _ in pressure_parts),
+        -1.0, 1.0,
     )
 
-    my_sot_ratio = (my_sot / max(1.0, my_sh)) if my_sh > 0 else 0.0
-    c_counter = clamp(
-        0.45 * clamp(my_pxg / 1.5, 0.0, 1.0)
-        + 0.35 * clamp(my_sot / 5.0, 0.0, 1.0)
-        + 0.20 * my_sot_ratio,
-        0.0,
-        1.0,
+    counter_parts: List[Tuple[float, float]] = []
+    if my_sh is not None or my_sot is not None:
+        counter_parts.append((0.45, clamp(my_pxg / 1.5, 0.0, 1.0)))
+    if my_sot is not None:
+        counter_parts.append((0.35, clamp(my_sot / 5.0, 0.0, 1.0)))
+    if my_sh is not None and my_sot is not None and my_sh > 0:
+        counter_parts.append((0.20, clamp(my_sot / my_sh, 0.0, 1.0)))
+    c_counter = (
+        sum(w * v for w, v in counter_parts) / sum(w for w, _ in counter_parts)
+        if counter_parts else 0.15
     )
+    c_counter = clamp(c_counter, 0.0, 1.0)
 
+    # Score-performance divergence is computed only from available process data.
     norm_score_adv = clamp(goal_diff / 2.0, -1.5, 1.5)
-    xg_diff = my_pxg - opp_pxg
-    shot_diff_norm = clamp((my_sh - opp_sh) / 10.0, -1.0, 1.0)
-    norm_opp_adv = clamp(0.65 * clamp(xg_diff / 1.2, -1.5, 1.5) + 0.35 * shot_diff_norm, -1.5, 1.5)
+    process_parts: List[Tuple[float, float]] = []
+    if (my_sh is not None or my_sot is not None) and (opp_sh is not None or opp_sot is not None):
+        process_parts.append((0.65, clamp((my_pxg - opp_pxg) / 1.2, -1.5, 1.5)))
+    if my_sh is not None and opp_sh is not None:
+        process_parts.append((0.35, clamp((my_sh - opp_sh) / 10.0, -1.0, 1.0)))
+    norm_opp_adv = (
+        sum(w * v for w, v in process_parts) / sum(w for w, _ in process_parts)
+        if process_parts else 0.0
+    )
     spd = round(clamp(norm_score_adv - norm_opp_adv, -2.0, 2.0), 3)
-
     is_fragile_lead = bool(goal_diff >= 1 and spd > 0.55 and q_quality > 0.35)
 
+    complete_core = all(stats.get(k) is not None for k in ("shots_h", "shots_a", "sot_h", "sot_a"))
+    confidence = DataConfidence.OBSERVED.value if complete_core else DataConfidence.LOW_CONFIDENCE.value
     return ControlQualityReport(
         defense_pressure_d=round(d_pressure, 3),
         counter_threat_c=round(c_counter, 3),
         opp_chance_quality_q=round(q_quality, 3),
         spd=spd,
         is_fragile_lead=is_fragile_lead,
-        confidence=DataConfidence.OBSERVED.value,
+        confidence=confidence,
     )
-
 
 def classify_match_state(
     is_home_perspective: bool,
@@ -1766,20 +1778,14 @@ def classify_match_state(
 ) -> MatchStateVector:
     if is_home_perspective:
         diff = hs - as_
-        red_self = int(stats.get("red_h") or 0)
-        red_opp = int(stats.get("red_a") or 0)
-        poss_self = stats.get("poss_h")
-        poss_opp = stats.get("poss_a")
-        shots_self = float(stats.get("shots_h") or 0)
-        shots_opp = float(stats.get("shots_a") or 0)
+        red_self, red_opp = int(stats.get("red_h") or 0), int(stats.get("red_a") or 0)
+        poss_self, poss_opp = stats.get("poss_h"), stats.get("poss_a")
+        shots_self, shots_opp = stats.get("shots_h"), stats.get("shots_a")
     else:
         diff = as_ - hs
-        red_self = int(stats.get("red_a") or 0)
-        red_opp = int(stats.get("red_h") or 0)
-        poss_self = stats.get("poss_a")
-        poss_opp = stats.get("poss_h")
-        shots_self = float(stats.get("shots_a") or 0)
-        shots_opp = float(stats.get("shots_h") or 0)
+        red_self, red_opp = int(stats.get("red_a") or 0), int(stats.get("red_h") or 0)
+        poss_self, poss_opp = stats.get("poss_a"), stats.get("poss_h")
+        shots_self, shots_opp = stats.get("shots_a"), stats.get("shots_h")
 
     if diff >= 2:
         score_state = "LEADING_2PLUS"
@@ -1801,8 +1807,15 @@ def classify_match_state(
     else:
         red_card_state = "NONE"
 
-    poss_diff = ((float(poss_self) - float(poss_opp)) / 100.0) if (poss_self is not None and poss_opp is not None) else 0.0
-    dom_score = 0.45 * poss_diff + 0.35 * clamp((shots_self - shots_opp) / 10.0, -0.8, 0.8) + 0.20 * clamp((base_lam_self - base_lam_opp) / 1.2, -0.5, 0.5)
+    # Renormalize dominance weights when provider fields are missing.
+    dom_parts: List[Tuple[float, float]] = [
+        (0.20, clamp((float(base_lam_self) - float(base_lam_opp)) / 1.2, -0.5, 0.5))
+    ]
+    if poss_self is not None and poss_opp is not None:
+        dom_parts.append((0.45, clamp((float(poss_self) - float(poss_opp)) / 100.0, -1.0, 1.0)))
+    if shots_self is not None and shots_opp is not None:
+        dom_parts.append((0.35, clamp((float(shots_self) - float(shots_opp)) / 10.0, -0.8, 0.8)))
+    dom_score = sum(w * v for w, v in dom_parts) / sum(w for w, _ in dom_parts)
     if dom_score > 0.14:
         dominance = "DOMINANT_SELF"
     elif dom_score < -0.14:
@@ -1817,12 +1830,15 @@ def classify_match_state(
     else:
         lineup_strength = "STEADY"
 
-    tot_shots = shots_self + shots_opp
-    pace_factor = tot_shots / max(15.0, float(minute) * 0.28)
-    if pace_factor > 1.22:
-        tempo = "HIGH"
-    elif pace_factor < 0.72:
-        tempo = "SLOWED"
+    if shots_self is not None and shots_opp is not None:
+        tot_shots = float(shots_self) + float(shots_opp)
+        pace_factor = tot_shots / max(15.0, float(minute) * 0.28)
+        if pace_factor > 1.22:
+            tempo = "HIGH"
+        elif pace_factor < 0.72:
+            tempo = "SLOWED"
+        else:
+            tempo = "NORMAL"
     else:
         tempo = "NORMAL"
 
@@ -1844,7 +1860,7 @@ def classify_match_state(
         fatigue = "FRESH"
 
     tags: List[str] = []
-    if dominance == "DOMINANT_SELF" and shots_self >= shots_opp + 4:
+    if dominance == "DOMINANT_SELF" and shots_self is not None and shots_opp is not None and float(shots_self) >= float(shots_opp) + 4:
         tags.append("强队压制")
     if diff >= 1 and control_report.spd > 0.55:
         tags.append("偷袭领先")
@@ -1883,7 +1899,6 @@ def classify_match_state(
         q_quality=control_report.opp_chance_quality_q,
         spd=control_report.spd,
     )
-
 
 def _lineup_confidence_scale(report: Optional[LineupStrengthReport]) -> float:
     if report is None:
@@ -3468,13 +3483,15 @@ def compute_updated_ratings_pair(
 
     proc_h = process_signal("h")
     proc_a = process_signal("a")
-    z_h = clamp(0.85 * z_h + 0.15 * proc_h, -2.5, 2.5)
-    z_a = clamp(0.85 * z_a + 0.15 * proc_a, -2.5, 2.5)
+    # Shot accuracy is a weak attacking-process proxy, not evidence about the
+    # opponent's defensive ability. Keep it out of the conceded-goal update.
+    z_h_attack = clamp(0.92 * z_h + 0.08 * proc_h, -2.5, 2.5)
+    z_a_attack = clamp(0.92 * z_a + 0.08 * proc_a, -2.5, 2.5)
 
-    new_h_atk = clamp(float(h_rec["attack_strength"]) * (1.0 + 0.55 * lr_h * z_h), 0.55, 1.85)
+    new_h_atk = clamp(float(h_rec["attack_strength"]) * (1.0 + 0.55 * lr_h * z_h_attack), 0.55, 1.85)
     new_a_def = clamp(float(a_rec["defense_weakness"]) * (1.0 + 0.45 * lr_a * z_h), 0.55, 1.85)
 
-    new_a_atk = clamp(float(a_rec["attack_strength"]) * (1.0 + 0.55 * lr_a * z_a), 0.55, 1.85)
+    new_a_atk = clamp(float(a_rec["attack_strength"]) * (1.0 + 0.55 * lr_a * z_a_attack), 0.55, 1.85)
     new_h_def = clamp(float(h_rec["defense_weakness"]) * (1.0 + 0.45 * lr_h * z_a), 0.55, 1.85)
 
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -3720,35 +3737,33 @@ def estimate_base_lambdas(
     profiles = (ratings_map or {}).get("_feature_profiles", {}) if ratings_map else {}
     hp = profiles.get(home_team, {})
     ap = profiles.get(away_team, {})
-    # Long-run scoring profile: blend team goal production and goals conceded
-    # toward competition priors. Keep its influence modest until the archive grows.
+    # Team goal averages overlap heavily with the outcomes already learned by
+    # team_ratings. Do not feed the same historical goals back as a second,
+    # full-strength rating. Retain only a small, strongly shrunk archive residual.
     h_n = int(hp.get("matches") or 0)
     a_n = int(ap.get("matches") or 0)
     h_gf, h_ga = hp.get("avg_goals"), hp.get("avg_conceded")
     a_gf, a_ga = ap.get("avg_goals"), ap.get("avg_conceded")
-    if h_n >= 3 and a_n >= 3 and None not in (h_gf, a_ga, a_gf, h_ga):
+    if h_n >= 5 and a_n >= 5 and None not in (h_gf, a_ga, a_gf, h_ga):
         long_h = math.sqrt(
-            clamp(float(h_gf) / max(0.5, avg_h), 0.70, 1.35)
-            * clamp(float(a_ga) / max(0.5, avg_a), 0.70, 1.35)
+            clamp(float(h_gf) / max(0.5, avg_h), 0.75, 1.30)
+            * clamp(float(a_ga) / max(0.5, avg_a), 0.75, 1.30)
         )
         long_a = math.sqrt(
-            clamp(float(a_gf) / max(0.5, avg_a), 0.70, 1.35)
-            * clamp(float(h_ga) / max(0.5, avg_h), 0.70, 1.35)
+            clamp(float(a_gf) / max(0.5, avg_a), 0.75, 1.30)
+            * clamp(float(h_ga) / max(0.5, avg_h), 0.75, 1.30)
         )
-        long_weight = 0.20 * min(h_n / (h_n + 10.0), a_n / (a_n + 10.0))
+        archive_reliability = min(
+            h_n / (h_n + 15.0),
+            a_n / (a_n + 15.0),
+        )
+        long_weight = 0.08 * archive_reliability
         lam_h *= (1.0 - long_weight) + long_weight * long_h
         lam_a *= (1.0 - long_weight) + long_weight * long_a
 
-    def accuracy_adjustment(profile: Dict[str, Any]) -> float:
-        n = int(profile.get("accuracy_n") or 0)
-        observed = profile.get("avg_shot_accuracy")
-        if observed is None or n < 3:
-            return 1.0
-        reliability = n / (n + 12.0)
-        shrunk = 0.30 * (1.0 - reliability) + float(observed) * reliability
-        return clamp(1.0 + (shrunk - 0.30) * 0.22, 0.94, 1.06)
-    lam_h *= accuracy_adjustment(hp)
-    lam_a *= accuracy_adjustment(ap)
+    # Shot accuracy (SOT/shots) is not finishing conversion or xG. It remains
+    # archived for diagnostics but is intentionally not used as a direct lambda
+    # multiplier until it has opponent- and shot-quality-adjusted validation.
 
     # Wider but still bounded scoring range: avoid suppressing genuinely elite
     # attacks or persistently weak defences while protecting against noisy samples.
