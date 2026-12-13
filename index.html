@@ -2483,8 +2483,11 @@
         } else {
           panStart = {
             x: event.clientX,
+            startX: event.clientX,
+            startY: event.clientY,
             min: viewMin,
             max: viewMax,
+            moved: false,
           };
         }
       });
@@ -2497,6 +2500,8 @@
           const pair = Array.from(activePointers.values()).slice(0, 2);
           if (!pinchStart) return;
           const distance = Math.max(1, distanceBetween(pair[0], pair[1]));
+          // Ignore tiny finger jitter: a pinch must have an intentional distance change.
+          if (Math.abs(distance - pinchStart.distance) < Math.max(8, pinchStart.distance * 0.04)) return;
           const midpoint = midpointBetween(pair[0], pair[1]);
           const areaWidth = Math.max(1, probChartInstance.chartArea?.width || chartCanvas.clientWidth);
           const fullRange = Math.max(2, snaps.length - 1);
@@ -2511,6 +2516,14 @@
         }
 
         if (!panStart || viewMax - viewMin >= snaps.length - 1) return;
+        const deltaX = event.clientX - panStart.startX;
+        const deltaY = event.clientY - panStart.startY;
+        // A tap or vertical page gesture must never alter the chart's horizontal view.
+        if (!panStart.moved) {
+          if (Math.abs(deltaX) < 8) return;
+          if (Math.abs(deltaY) > Math.abs(deltaX)) return;
+          panStart.moved = true;
+        }
         const areaWidth = Math.max(1, probChartInstance.chartArea?.width || chartCanvas.clientWidth);
         const shift = (panStart.x - event.clientX) / areaWidth * (panStart.max - panStart.min);
         const range = panStart.max - panStart.min;
@@ -2520,6 +2533,8 @@
       });
 
       const finishPointer = (event) => {
+        // pointerup is commonly followed by lostpointercapture; process each pointer once.
+        if (!activePointers.has(event.pointerId)) return;
         activePointers.delete(event.pointerId);
         if (activePointers.size >= 2) {
           const pair = Array.from(activePointers.values()).slice(0, 2);
