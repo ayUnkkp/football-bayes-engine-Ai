@@ -6303,7 +6303,7 @@ async def execute_single_match_update(
 
     if is_manual_force:
         clean_mode = (override_mode or "AUTO").strip().upper()
-        if clean_mode in ("PREMATCH_INITIAL", "PREMATCH_6H", "PREMATCH_INTEL", "LINEUP", "HALFTIME", "FULLTIME", "LIVE_TICK"):
+        if clean_mode in ("PREMATCH_INITIAL", "PREMATCH_6H", "PREMATCH_CYCLE", "PREMATCH_INTEL", "LINEUP", "HALFTIME", "FULLTIME", "LIVE_TICK"):
             narrative_mode = clean_mode
         else:
             if norm_status == "FINISHED":
@@ -6325,6 +6325,7 @@ async def execute_single_match_update(
         mode_titles = {
             "PREMATCH_INITIAL": "强制刷新·赛前初盘完整前瞻",
             "PREMATCH_6H": "强制刷新·赛前6小时增量情报",
+            "PREMATCH_CYCLE": "强制刷新·赛前每6小时周期情报更新",
             "PREMATCH_INTEL": "强制刷新·赛前情报与伤停校准",
             "LINEUP": "强制刷新·官方首发与替补拆解",
             "HALFTIME": "强制刷新·中场复盘与下半场预测",
