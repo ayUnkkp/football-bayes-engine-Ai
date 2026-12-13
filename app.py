@@ -6841,17 +6841,10 @@ async def execute_single_match_update(
     if narrative_mode in ("PREMATCH_INITIAL", "PREMATCH_6H", "PREMATCH_CYCLE", "PREMATCH_INTEL", "LINEUP", "HALFTIME", "FULLTIME") or not prev_match.get("ai_summary") or is_manual_force:
         patch_body["ai_summary"] = ai_analysis_text
 
-    snapshot_response, match_response = await asyncio.gather(
-        client.post(
-            f"{SUPABASE_URL}/rest/v1/prediction_snapshots",
-            headers=supa_headers(),
-            json=snap_row,
-        ),
-        client.patch(
-            f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_id}",
-            headers=supa_headers(),
-            json=patch_body,
-        ),
+    snapshot_response = await client.post(
+        f"{SUPABASE_URL}/rest/v1/prediction_snapshots",
+        headers=supa_headers(),
+        json=snap_row,
     )
     if (
         snapshot_response.status_code == 409
@@ -6859,11 +6852,16 @@ async def execute_single_match_update(
     ):
         print(f"[PREMATCH_DEDUPE] duplicate automatic snapshot suppressed for {match_id}", flush=True)
         return None
-    ensure_successful_writes(
-        (("prediction_snapshots insert", snapshot_response),
-         ("matches_history patch", match_response)),
-        match_id,
+    ensure_successful_writes((("prediction_snapshots insert", snapshot_response),), match_id)
+
+    # Update the match summary only after this worker has actually won the
+    # snapshot insert. A dedupe loser must not overwrite the winner's summary.
+    match_response = await client.patch(
+        f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_id}",
+        headers=supa_headers(),
+        json=patch_body,
     )
+    ensure_successful_writes((("matches_history patch", match_response),), match_id)
 
     learned_summary = None
     if norm_status == "FINISHED" and ratings_map is not None:
