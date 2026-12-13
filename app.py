@@ -5049,11 +5049,36 @@ async def backfill_recent_player_performances(
         }
         league_slug = LEAGUE_CN_TO_SLUG.get(league_name) or league_aliases.get(league_name)
         event_id = match_id.replace("espn_", "").strip()
-        if snaps and league_slug and event_id.isdigit():
+        if league_slug and event_id.isdigit():
             candidates.append({
                 "match": match_row, "match_id": match_id, "snaps": snaps,
                 "league_slug": league_slug, "event_id": event_id,
             })
+
+    # Recent finished matches are intentionally excluded from the critical live
+    # snapshot window. Load only the few still requiring player backfill, here.
+    missing_snapshot_ids = [
+        item["match_id"] for item in candidates if not item.get("snaps")
+    ]
+    if missing_snapshot_ids:
+        try:
+            extra_snaps = await fetch_snapshot_metadata_for_match_ids(
+                client,
+                missing_snapshot_ids,
+                batch_size=3,
+                concurrency=2,
+                log_prefix="DFIS_PLAYER_BACKFILL_SNAPSHOT_BATCH",
+            )
+            for item in candidates:
+                if not item.get("snaps"):
+                    item["snaps"] = extra_snaps.get(item["match_id"]) or []
+        except Exception as exc:
+            print(
+                "DFIS_PLAYER_BACKFILL_SNAPSHOT_LOAD_DEFERRED",
+                {"type": type(exc).__name__, "error": str(exc)[:240]},
+                flush=True,
+            )
+    candidates = [item for item in candidates if item.get("snaps")]
 
     # Player-stat backfill is secondary to live-score updates. Keep its DB pressure low.
     semaphore = asyncio.Semaphore(2)
@@ -5538,18 +5563,106 @@ def estimate_base_lambdas(
     return round(clamp(lam_h, 0.25, 5.20), 3), round(clamp(lam_a, 0.20, 4.80), 3)
 
 
+async def fetch_snapshot_metadata_for_match_ids(
+    client: httpx.AsyncClient,
+    match_ids: List[str],
+    *,
+    batch_size: int = 5,
+    concurrency: int = 2,
+    log_prefix: str = "DFIS_SNAPSHOT_BATCH",
+) -> Dict[str, List[dict]]:
+    """Load complete per-match snapshot history through the composite match/time index.
+
+    This avoids the expensive global created_at scan and still keeps all _dfis_meta
+    evidence needed for event dedupe, Bayesian updates, archives and post-match learning.
+    """
+    ids = list(dict.fromkeys(str(mid) for mid in match_ids if mid))
+    grouped: Dict[str, List[dict]] = {}
+    if not ids:
+        return grouped
+
+    semaphore = asyncio.Semaphore(max(1, int(concurrency)))
+
+    async def fetch_one_batch(batch: List[str]) -> List[dict]:
+        async with semaphore:
+            clean_ids = [mid.replace('"', '') for mid in batch]
+            in_value = ",".join(f'"{mid}"' for mid in clean_ids)
+            offset = 0
+            page_size = 1000
+            rows_out: List[dict] = []
+            while True:
+                url = (
+                    f"{SUPABASE_URL}/rest/v1/prediction_snapshots"
+                    f"?select=id,match_id,stage_label,minute,prob_home,prob_draw,prob_away,"
+                    f"created_at,meta:top_scores->_dfis_meta"
+                    f"&match_id=in.({in_value})"
+                    f"&order=match_id.asc,created_at.asc"
+                    f"&limit={page_size}&offset={offset}"
+                )
+                response = await client.get(url, timeout=30.0, headers=supa_headers())
+                if response.status_code != 200:
+                    raise RuntimeError(
+                        f"{log_prefix}_READ_FAILED ids={clean_ids}: "
+                        f"HTTP {response.status_code}: {str(response.text or '')[:240]}"
+                    )
+                page = response.json()
+                if not isinstance(page, list):
+                    raise RuntimeError(f"{log_prefix}_INVALID_RESPONSE ids={clean_ids}")
+                rows_out.extend(page)
+                if len(page) < page_size:
+                    break
+                offset += len(page)
+            return rows_out
+
+    async def fetch_with_split(batch: List[str]) -> List[dict]:
+        try:
+            return await fetch_one_batch(batch)
+        except Exception as exc:
+            if len(batch) <= 1:
+                raise
+            midpoint = max(1, len(batch) // 2)
+            print(
+                f"{log_prefix}_SPLIT_RETRY",
+                {"match_count": len(batch), "type": type(exc).__name__, "error": str(exc)[:240]},
+                flush=True,
+            )
+            left, right = await asyncio.gather(
+                fetch_with_split(batch[:midpoint]),
+                fetch_with_split(batch[midpoint:]),
+            )
+            return left + right
+
+    batches = [ids[i:i + max(1, int(batch_size))] for i in range(0, len(ids), max(1, int(batch_size)))]
+    batch_results = await asyncio.gather(*(fetch_with_split(batch) for batch in batches))
+    all_rows = [row for rows in batch_results for row in rows]
+    all_rows.sort(key=lambda row: (str(row.get("match_id") or ""), str(row.get("created_at") or "")))
+
+    for row in all_rows:
+        meta = row.pop("meta", None)
+        if meta is None:
+            raise RuntimeError(
+                f"{log_prefix}_METADATA_MISSING snapshot={row.get('id')} match={row.get('match_id')}"
+            )
+        row["top_scores"] = {"_dfis_meta": meta or {}}
+        row["_top_scores_meta_only"] = True
+        grouped.setdefault(str(row["match_id"]), []).append(row)
+
+    print(
+        f"{log_prefix}_LOADED",
+        {"matches_requested": len(ids), "matches_returned": len(grouped), "snapshots": len(all_rows)},
+        flush=True,
+    )
+    return grouped
+
+
 async def fetch_existing_data(
     client: httpx.AsyncClient,
 ) -> Tuple[Dict[str, dict], Dict[str, List[dict]], Dict[str, dict]]:
-    m_res, s_res, r_res, f_res, c_res, epoch_res, ledger_res, archive_res = await asyncio.gather(
+    # Load compact control tables in parallel. Snapshot history is loaded only
+    # for fixtures that can still affect live prediction or unfinished learning.
+    m_res, r_res, f_res, c_res, epoch_res, ledger_res, archive_res = await asyncio.gather(
         client.get(
             f"{SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=300",
-            headers=supa_headers(),
-        ),
-        client.get(
-            f"{SUPABASE_URL}/rest/v1/prediction_snapshots"
-            f"?select=id,match_id,stage_label,minute,prob_home,prob_draw,prob_away,created_at,meta:top_scores->_dfis_meta"
-            f"&order=created_at.desc&limit=1000",
             headers=supa_headers(),
         ),
         client.get(
@@ -5581,47 +5694,26 @@ async def fetch_existing_data(
     if m_res.status_code == 200:
         for row in m_res.json():
             matches_map[row["match_id"]] = row
+    else:
+        raise RuntimeError(
+            f"matches_history read failed: HTTP {m_res.status_code}: {str(m_res.text or '')[:300]}"
+        )
 
-    snaps_map: Dict[str, List[dict]] = {}
-    if s_res.status_code != 200:
-        # A failed snapshot read must not silently turn every historical event into
-        # a "new" event on the next tick. Retry with a smaller response, then fail
-        # closed so we never run live Bayesian updates without their prior state.
-        print(
-            "DFIS_SNAPSHOT_LOAD_RETRY",
-            {"status": s_res.status_code, "body": str(s_res.text or "")[:300]},
-            flush=True,
-        )
-        s_res = await client.get(
-            f"{SUPABASE_URL}/rest/v1/prediction_snapshots"
-            f"?select=id,match_id,stage_label,minute,prob_home,prob_draw,prob_away,created_at,meta:top_scores->_dfis_meta"
-            f"&order=created_at.desc&limit=250",
-            headers=supa_headers(),
-        )
-    if s_res.status_code != 200:
-        raise RuntimeError(
-            f"prediction_snapshots read failed: HTTP {s_res.status_code}: "
-            f"{str(s_res.text or '')[:300]}"
-        )
-    # Fetch the newest global window, then restore chronological order per match.
-    # Downstream consumers intentionally use reversed(snaps) to find the newest.
-    snapshot_rows = s_res.json()
-    if not snapshot_rows and matches_map:
-        raise RuntimeError(
-            "prediction_snapshots returned an empty window while matches_history is non-empty"
-        )
-    for row in reversed(snapshot_rows):
-        # The hot tick path only needs the metadata. The potentially large
-        # scoreline matrix is fetched by snapshot id only when a final archive
-        # or metadata patch must preserve the complete top_scores JSON object.
-        meta = row.pop("meta", None)
-        if meta is None:
-            raise RuntimeError(
-                f"prediction snapshot metadata projection missing for row {row.get('id')}"
-            )
-        row["top_scores"] = {"_dfis_meta": meta or {}}
-        row["_top_scores_meta_only"] = True
-        snaps_map.setdefault(row["match_id"], []).append(row)
+    # Finished+learned fixtures need no per-tick snapshot replay. All live,
+    # paused, scheduled and unlearned finished fixtures keep their full history.
+    snapshot_match_ids = [
+        str(match_id)
+        for match_id, row in matches_map.items()
+        if str(row.get("status") or "").upper() != "FINISHED"
+        or not bool(row.get("is_learned"))
+    ]
+    snaps_map = await fetch_snapshot_metadata_for_match_ids(
+        client,
+        snapshot_match_ids,
+        batch_size=5,
+        concurrency=2,
+        log_prefix="DFIS_TICK_SNAPSHOT_BATCH",
+    )
 
     ratings_map: Dict[str, dict] = {}
     if r_res.status_code == 200:
