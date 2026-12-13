@@ -2144,7 +2144,8 @@ async def fetch_espn_player_profiles(
                 f"&season=eq.{season}&granularity=eq.season"
                 f"&profile_version=eq.{profile_version}&limit=1"
             )
-            db_resp = await client.get(db_url, timeout=5.0, headers=supa_headers())
+            async with semaphore:
+                db_resp = await client.get(db_url, timeout=5.0, headers=supa_headers())
             if db_resp.status_code == 200 and db_resp.json():
                 saved = db_resp.json()[0]
                 collected_at = _parse_iso_utc(str(saved.get("collected_at") or ""), fallback=now)
@@ -2226,12 +2227,13 @@ async def fetch_espn_player_profiles(
                 }
                 archive_headers = dict(supa_headers())
                 archive_headers["Prefer"] = "resolution=merge-duplicates,return=minimal"
-                await client.post(
-                    f"{SUPABASE_URL}/rest/v1/player_profile_archive?on_conflict=league_slug,athlete_id,season,granularity,profile_version",
-                    headers=archive_headers,
-                    json=[archive_row],
-                    timeout=6.0,
-                )
+                async with semaphore:
+                    await client.post(
+                        f"{SUPABASE_URL}/rest/v1/player_profile_archive?on_conflict=league_slug,athlete_id,season,granularity,profile_version",
+                        headers=archive_headers,
+                        json=[archive_row],
+                        timeout=6.0,
+                    )
             except Exception:
                 pass
 
