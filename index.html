@@ -2452,7 +2452,7 @@
 
       // 禁用浏览器默认双指页面缩放，让双指手势交给走势图处理
       if (chartCanvas) {
-        chartCanvas.style.touchAction = "none";
+        chartCanvas.style.touchAction = "pan-y";
         chartCanvas.style.userSelect = "none";
         chartCanvas.style.webkitUserSelect = "none";
       }
