@@ -614,7 +614,7 @@
         if (!payload || payload.version !== 1) {
           // 仅首次初始化做一次历史回填，结果持久化到 Supabase。
           const allRows = await fetchAllSnapshotRows();
-          applyLoadedSnapshots(allRows, false);
+          applyLoadedSnapshots(allRows);
           const checked = [];
           const evaluations = [];
           const finished = (allMatches || []).filter(m => m.status === "FINISHED");
