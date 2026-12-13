@@ -5851,15 +5851,19 @@ async def execute_single_match_update(
         "clock_seconds": clock_seconds,
         "clock_observed_at": now_utc.isoformat(),
     }
-    try:
-        clock_resp = await client.patch(
-            f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_id}",
-            headers=supa_headers(),
-            json=clock_patch,
-        )
-        clock_resp.raise_for_status()
-    except Exception as exc:
-        print(f"[CLOCK] anchor update failed for {match_id}: {type(exc).__name__}: {exc}")
+    # Lightweight ticks still persist the clock immediately. Full prediction
+    # ticks merge this clock payload into the model-state PATCH below, avoiding
+    # two separate writes to the same matches_history row on every live update.
+    if not need_summary:
+        try:
+            clock_resp = await client.patch(
+                f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_id}",
+                headers=supa_headers(),
+                json=clock_patch,
+            )
+            clock_resp.raise_for_status()
+        except Exception as exc:
+            print(f"[CLOCK] anchor update failed for {match_id}: {type(exc).__name__}: {exc}")
 
     if not need_summary:
         # Refresh only the visible live box score on every /tick pass.
@@ -6830,10 +6834,10 @@ async def execute_single_match_update(
         "created_at": now_utc.isoformat(),
     }
 
+    # Keep every persisted field unchanged, but combine the clock anchor and
+    # prediction state into one PATCH for full updates to reduce disk I/O.
     patch_body: Dict[str, Any] = {
-        "status": norm_status,
-        "home_score": home_score,
-        "away_score": away_score,
+        **clock_patch,
         "ai_home_mod": h_mod,
         "ai_away_mod": a_mod,
         "total_goals_mod": tot_mod,
