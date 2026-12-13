@@ -4396,6 +4396,44 @@ def get_snap_meta(snap: Optional[dict]) -> Dict[str, Any]:
     return (snap.get("top_scores") or {}).get("_dfis_meta") or {}
 
 
+async def fetch_full_snapshot_top_scores(
+    client: httpx.AsyncClient,
+    snap: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Fetch one complete score matrix only when a write/archive needs to preserve it."""
+    current = snap.get("top_scores") or {}
+    if not snap.get("_top_scores_meta_only"):
+        return dict(current) if isinstance(current, dict) else {}
+
+    snapshot_id = snap.get("id")
+    if snapshot_id is None:
+        raise RuntimeError(
+            f"cannot fetch full top_scores without snapshot id: {snap.get('match_id')}"
+        )
+    url = (
+        f"{SUPABASE_URL}/rest/v1/prediction_snapshots"
+        f"?select=top_scores&id=eq.{urllib.parse.quote(str(snapshot_id), safe='')}&limit=1"
+    )
+    response = await client.get(url, timeout=8.0, headers=supa_headers())
+    if response.status_code != 200:
+        raise RuntimeError(
+            f"full snapshot read failed for {snapshot_id}: HTTP {response.status_code}: "
+            f"{str(response.text or '')[:240]}"
+        )
+    rows = response.json()
+    if not rows or not isinstance(rows[0].get("top_scores"), dict):
+        raise RuntimeError(f"full top_scores missing for snapshot {snapshot_id}")
+
+    complete = dict(rows[0]["top_scores"])
+    # Preserve the latest in-memory metadata if it has already been updated.
+    current_meta = get_snap_meta(snap)
+    if current_meta:
+        complete["_dfis_meta"] = current_meta
+    snap["top_scores"] = complete
+    snap["_top_scores_meta_only"] = False
+    return complete
+
+
 def get_auto_snapshots(snaps: List[dict]) -> List[dict]:
     return [s for s in snaps if not get_snap_meta(s).get("is_manual_force")]
 
@@ -4765,6 +4803,18 @@ async def persist_match_feature_archive(
     sot_h, sot_a = number("sot_h"), number("sot_a")
     # Keep prematch lambdas and 1X2 probabilities paired to one identical snapshot.
     prematch_snap = _get_prematch_snapshot(snaps)
+    # Archived training keeps the full prematch score matrix. It is not loaded
+    # on every live tick; recover this one row by primary key only at archive time.
+    if prematch_snap and prematch_snap.get("_top_scores_meta_only"):
+        try:
+            await fetch_full_snapshot_top_scores(client, prematch_snap)
+        except Exception as exc:
+            print(
+                "[ARCHIVE_PREMATCH_MATRIX] full snapshot fetch failed",
+                {"match_id": match_row.get("match_id"), "error": f"{type(exc).__name__}: {exc}"},
+                flush=True,
+            )
+            return None
     prematch_expected = _get_prematch_expected_goals(match_row, snaps)
     ml_base_cache = (ratings_map or {}).get("_ml_base_lambda_by_match") or {}
     ml_base = ml_base_cache.get(str(match_row.get("match_id") or ""))
@@ -5012,7 +5062,8 @@ async def backfill_recent_player_performances(
             match_id = item["match_id"]
             snaps = item["snaps"]
             final_snap = snaps[-1]
-            top_scores = dict(final_snap.get("top_scores") or {})
+            top_scores = await fetch_full_snapshot_top_scores(client, final_snap)
+            top_scores = dict(top_scores)
             meta = dict(top_scores.get("_dfis_meta") or {})
             error = None
             try:
@@ -5479,7 +5530,9 @@ async def fetch_existing_data(
             headers=supa_headers(),
         ),
         client.get(
-            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.desc&limit=1000",
+            f"{SUPABASE_URL}/rest/v1/prediction_snapshots"
+            f"?select=id,match_id,stage_label,minute,prob_home,prob_draw,prob_away,created_at,meta:top_scores->_dfis_meta"
+            f"&order=created_at.desc&limit=1000",
             headers=supa_headers(),
         ),
         client.get(
@@ -5523,7 +5576,9 @@ async def fetch_existing_data(
             flush=True,
         )
         s_res = await client.get(
-            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.desc&limit=250",
+            f"{SUPABASE_URL}/rest/v1/prediction_snapshots"
+            f"?select=id,match_id,stage_label,minute,prob_home,prob_draw,prob_away,created_at,meta:top_scores->_dfis_meta"
+            f"&order=created_at.desc&limit=250",
             headers=supa_headers(),
         )
     if s_res.status_code != 200:
@@ -5539,6 +5594,16 @@ async def fetch_existing_data(
             "prediction_snapshots returned an empty window while matches_history is non-empty"
         )
     for row in reversed(snapshot_rows):
+        # The hot tick path only needs the metadata. The potentially large
+        # scoreline matrix is fetched by snapshot id only when a final archive
+        # or metadata patch must preserve the complete top_scores JSON object.
+        meta = row.pop("meta", None)
+        if meta is None:
+            raise RuntimeError(
+                f"prediction snapshot metadata projection missing for row {row.get('id')}"
+            )
+        row["top_scores"] = {"_dfis_meta": meta or {}}
+        row["_top_scores_meta_only"] = True
         snaps_map.setdefault(row["match_id"], []).append(row)
 
     ratings_map: Dict[str, dict] = {}
@@ -5941,7 +6006,9 @@ async def execute_single_match_update(
                                 except (TypeError, ValueError):
                                     live_stats[f"shots_{side}"] = live_stats[f"sot_{side}"]
 
-                        latest_top_scores = dict(last_snap.get("top_scores") or {})
+                        latest_top_scores = dict(
+                            await fetch_full_snapshot_top_scores(client, last_snap)
+                        )
                         latest_meta = dict(latest_top_scores.get("_dfis_meta") or {})
                         live_stat_keys = (
                             "poss_h", "poss_a", "shots_h", "shots_a",
@@ -6000,7 +6067,9 @@ async def execute_single_match_update(
                             final_summary, home_team_id
                         )
                         final_snap = match_snaps[-1]
-                        final_top_scores = dict(final_snap.get("top_scores") or {})
+                        final_top_scores = dict(
+                            await fetch_full_snapshot_top_scores(client, final_snap)
+                        )
                         final_meta = dict(final_top_scores.get("_dfis_meta") or {})
                         final_meta["player_match_performances"] = final_player_performances
                         final_meta["player_performance_status"] = (
