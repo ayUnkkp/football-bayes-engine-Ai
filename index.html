@@ -563,9 +563,10 @@
       return payload;
     }
 
-    async function fetchLiveDashboardDelta() {
+    async function fetchLiveDashboardDelta(trackedMatchIds = []) {
       const response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/get_live_dashboard_delta`, {
-        method: "POST", headers: headersSupa(), body: JSON.stringify({}), cache: "no-store"
+        method: "POST", headers: headersSupa(),
+        body: JSON.stringify({ p_tracked_match_ids: trackedMatchIds }), cache: "no-store"
       });
       if (!response.ok) throw new Error(`实时比赛增量 HTTP ${response.status}`);
       const payload = await response.json();
@@ -828,12 +829,13 @@
 
     let dashboardBootstrapped = false;
     let liveDeltaInFlight = null;
+    let activeMatchIds = new Set();
 
     async function pollLiveDashboardDelta() {
       if (!dashboardBootstrapped || liveDeltaInFlight) return liveDeltaInFlight;
       liveDeltaInFlight = (async () => {
         try {
-          const delta = await fetchLiveDashboardDelta();
+          const delta = await fetchLiveDashboardDelta([...activeMatchIds]);
           const byId = new Map((allMatches || []).map((m, i) => [m.match_id, i]));
           for (const match of delta.matches) {
             const index = byId.get(match.match_id);
@@ -843,6 +845,8 @@
             } else {
               allMatches[index] = { ...allMatches[index], ...match };
             }
+            if (match.status === "FINISHED") activeMatchIds.delete(match.match_id);
+            else activeMatchIds.add(match.match_id);
           }
           allMatches = sortMatchesByTimeAndLeague(allMatches);
           applyLatestSnapshotIndex(delta.latest_snapshots);
@@ -874,6 +878,7 @@
           allMatches = sortMatchesByTimeAndLeague(bootstrap.matches);
           applyLatestSnapshotIndex(bootstrap.latest_snapshots);
           historyStatsCache = bootstrap.history_stats?.payload || null;
+          activeMatchIds = new Set(allMatches.filter(m => m.status !== "FINISHED").map(m => m.match_id));
           dashboardBootstrapped = true;
 
           if (!uiStateRestored) {
