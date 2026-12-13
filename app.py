@@ -4396,44 +4396,6 @@ def get_snap_meta(snap: Optional[dict]) -> Dict[str, Any]:
     return (snap.get("top_scores") or {}).get("_dfis_meta") or {}
 
 
-async def fetch_full_snapshot_top_scores(
-    client: httpx.AsyncClient,
-    snap: Dict[str, Any],
-) -> Dict[str, Any]:
-    """Fetch one complete score matrix only when a write/archive needs to preserve it."""
-    current = snap.get("top_scores") or {}
-    if not snap.get("_top_scores_meta_only"):
-        return dict(current) if isinstance(current, dict) else {}
-
-    snapshot_id = snap.get("id")
-    if snapshot_id is None:
-        raise RuntimeError(
-            f"cannot fetch full top_scores without snapshot id: {snap.get('match_id')}"
-        )
-    url = (
-        f"{SUPABASE_URL}/rest/v1/prediction_snapshots"
-        f"?select=top_scores&id=eq.{urllib.parse.quote(str(snapshot_id), safe='')}&limit=1"
-    )
-    response = await client.get(url, timeout=8.0, headers=supa_headers())
-    if response.status_code != 200:
-        raise RuntimeError(
-            f"full snapshot read failed for {snapshot_id}: HTTP {response.status_code}: "
-            f"{str(response.text or '')[:240]}"
-        )
-    rows = response.json()
-    if not rows or not isinstance(rows[0].get("top_scores"), dict):
-        raise RuntimeError(f"full top_scores missing for snapshot {snapshot_id}")
-
-    complete = dict(rows[0]["top_scores"])
-    # Preserve the latest in-memory metadata if it has already been updated.
-    current_meta = get_snap_meta(snap)
-    if current_meta:
-        complete["_dfis_meta"] = current_meta
-    snap["top_scores"] = complete
-    snap["_top_scores_meta_only"] = False
-    return complete
-
-
 def get_auto_snapshots(snaps: List[dict]) -> List[dict]:
     return [s for s in snaps if not get_snap_meta(s).get("is_manual_force")]
 
@@ -4803,18 +4765,6 @@ async def persist_match_feature_archive(
     sot_h, sot_a = number("sot_h"), number("sot_a")
     # Keep prematch lambdas and 1X2 probabilities paired to one identical snapshot.
     prematch_snap = _get_prematch_snapshot(snaps)
-    # Archived training keeps the full prematch score matrix. It is not loaded
-    # on every live tick; recover this one row by primary key only at archive time.
-    if prematch_snap and prematch_snap.get("_top_scores_meta_only"):
-        try:
-            await fetch_full_snapshot_top_scores(client, prematch_snap)
-        except Exception as exc:
-            print(
-                "[ARCHIVE_PREMATCH_MATRIX] full snapshot fetch failed",
-                {"match_id": match_row.get("match_id"), "error": f"{type(exc).__name__}: {exc}"},
-                flush=True,
-            )
-            return None
     prematch_expected = _get_prematch_expected_goals(match_row, snaps)
     ml_base_cache = (ratings_map or {}).get("_ml_base_lambda_by_match") or {}
     ml_base = ml_base_cache.get(str(match_row.get("match_id") or ""))
@@ -5049,47 +4999,20 @@ async def backfill_recent_player_performances(
         }
         league_slug = LEAGUE_CN_TO_SLUG.get(league_name) or league_aliases.get(league_name)
         event_id = match_id.replace("espn_", "").strip()
-        if league_slug and event_id.isdigit():
+        if snaps and league_slug and event_id.isdigit():
             candidates.append({
                 "match": match_row, "match_id": match_id, "snaps": snaps,
                 "league_slug": league_slug, "event_id": event_id,
             })
 
-    # Recent finished matches are intentionally excluded from the critical live
-    # snapshot window. Load only the few still requiring player backfill, here.
-    missing_snapshot_ids = [
-        item["match_id"] for item in candidates if not item.get("snaps")
-    ]
-    if missing_snapshot_ids:
-        try:
-            extra_snaps = await fetch_snapshot_metadata_for_match_ids(
-                client,
-                missing_snapshot_ids,
-                batch_size=3,
-                concurrency=2,
-                log_prefix="DFIS_PLAYER_BACKFILL_SNAPSHOT_BATCH",
-            )
-            for item in candidates:
-                if not item.get("snaps"):
-                    item["snaps"] = extra_snaps.get(item["match_id"]) or []
-        except Exception as exc:
-            print(
-                "DFIS_PLAYER_BACKFILL_SNAPSHOT_LOAD_DEFERRED",
-                {"type": type(exc).__name__, "error": str(exc)[:240]},
-                flush=True,
-            )
-    candidates = [item for item in candidates if item.get("snaps")]
-
-    # Player-stat backfill is secondary to live-score updates. Keep its DB pressure low.
-    semaphore = asyncio.Semaphore(2)
+    semaphore = asyncio.Semaphore(3)
 
     async def backfill_one(item: Dict[str, Any]) -> Dict[str, Any]:
         async with semaphore:
             match_id = item["match_id"]
             snaps = item["snaps"]
             final_snap = snaps[-1]
-            top_scores = await fetch_full_snapshot_top_scores(client, final_snap)
-            top_scores = dict(top_scores)
+            top_scores = dict(final_snap.get("top_scores") or {})
             meta = dict(top_scores.get("_dfis_meta") or {})
             error = None
             try:
@@ -5162,29 +5085,13 @@ async def backfill_recent_player_performances(
                     "error": f"{type(exc).__name__}: {exc}"[:240],
                 }
 
-    raw_results = await asyncio.gather(
-        *(backfill_one(item) for item in candidates),
-        return_exceptions=True,
-    )
-    results: List[Dict[str, Any]] = []
-    for item, result in zip(candidates, raw_results):
-        if isinstance(result, BaseException):
-            results.append({
-                "match_id": item["match_id"],
-                "status": "backfill_exception",
-                "player_count": 0,
-                "error": f"{type(result).__name__}: {result}"[:240],
-            })
-        else:
-            results.append(result)
+    results = await asyncio.gather(*(backfill_one(item) for item in candidates))
     return {
         "attempted": len(results),
         "collected_matches": sum(1 for row in results if row.get("status") == "collected"),
         "player_rows": sum(int(row.get("player_count") or 0) for row in results),
         "no_player_rows": sum(1 for row in results if row.get("status") == "no_player_rows"),
-        "failed": sum(1 for row in results if row.get("status") in (
-            "fetch_failed", "persist_failed", "backfill_exception"
-        )),
+        "failed": sum(1 for row in results if row.get("status") in ("fetch_failed", "persist_failed")),
         "details": results,
     }
 
@@ -5563,129 +5470,16 @@ def estimate_base_lambdas(
     return round(clamp(lam_h, 0.25, 5.20), 3), round(clamp(lam_a, 0.20, 4.80), 3)
 
 
-async def fetch_snapshot_metadata_for_match_ids(
-    client: httpx.AsyncClient,
-    match_ids: List[str],
-    *,
-    batch_size: int = 5,
-    concurrency: int = 2,
-    log_prefix: str = "DFIS_SNAPSHOT_BATCH",
-) -> Dict[str, List[dict]]:
-    """Load complete per-match snapshot history through the composite match/time index.
-
-    This avoids the expensive global created_at scan and still keeps all _dfis_meta
-    evidence needed for event dedupe, Bayesian updates, archives and post-match learning.
-    """
-    ids = list(dict.fromkeys(str(mid) for mid in match_ids if mid))
-    grouped: Dict[str, List[dict]] = {}
-    if not ids:
-        return grouped
-
-    semaphore = asyncio.Semaphore(max(1, int(concurrency)))
-
-    async def fetch_one_batch(batch: List[str]) -> List[dict]:
-        async with semaphore:
-            clean_ids = [mid.replace('"', '') for mid in batch]
-            in_value = ",".join(f'"{mid}"' for mid in clean_ids)
-            offset = 0
-            page_size = 1000
-            rows_out: List[dict] = []
-            while True:
-                url = (
-                    f"{SUPABASE_URL}/rest/v1/prediction_snapshots"
-                    f"?select=id,match_id,stage_label,minute,prob_home,prob_draw,prob_away,"
-                    f"created_at,meta:top_scores->_dfis_meta"
-                    f"&match_id=in.({in_value})"
-                    f"&order=match_id.asc,created_at.asc"
-                    f"&limit={page_size}&offset={offset}"
-                )
-                response = await client.get(url, timeout=30.0, headers=supa_headers())
-                if response.status_code != 200:
-                    raise RuntimeError(
-                        f"{log_prefix}_READ_FAILED ids={clean_ids}: "
-                        f"HTTP {response.status_code}: {str(response.text or '')[:240]}"
-                    )
-                page = response.json()
-                if not isinstance(page, list):
-                    raise RuntimeError(f"{log_prefix}_INVALID_RESPONSE ids={clean_ids}")
-                rows_out.extend(page)
-                if len(page) < page_size:
-                    break
-                offset += len(page)
-            return rows_out
-
-    async def fetch_with_split(batch: List[str]) -> List[dict]:
-        try:
-            return await fetch_one_batch(batch)
-        except Exception as exc:
-            if len(batch) <= 1:
-                raise
-            midpoint = max(1, len(batch) // 2)
-            print(
-                f"{log_prefix}_SPLIT_RETRY",
-                {"match_count": len(batch), "type": type(exc).__name__, "error": str(exc)[:240]},
-                flush=True,
-            )
-            children = await asyncio.gather(
-                fetch_with_split(batch[:midpoint]),
-                fetch_with_split(batch[midpoint:]),
-                return_exceptions=True,
-            )
-            child_errors = [item for item in children if isinstance(item, BaseException)]
-            if child_errors:
-                raise RuntimeError(
-                    f"{log_prefix}_SPLIT_FAILED ids={batch}: "
-                    + " | ".join(
-                        f"{type(item).__name__}: {item}" for item in child_errors
-                    )[:480]
-                ) from child_errors[0]
-            return list(children[0]) + list(children[1])
-
-    batches = [ids[i:i + max(1, int(batch_size))] for i in range(0, len(ids), max(1, int(batch_size)))]
-    batch_results_raw = await asyncio.gather(
-        *(fetch_with_split(batch) for batch in batches),
-        return_exceptions=True,
-    )
-    batch_errors = [
-        item for item in batch_results_raw if isinstance(item, BaseException)
-    ]
-    if batch_errors:
-        raise RuntimeError(
-            f"{log_prefix}_BATCH_LOAD_FAILED: "
-            + " | ".join(
-                f"{type(item).__name__}: {item}" for item in batch_errors
-            )[:600]
-        ) from batch_errors[0]
-    batch_results = [rows for rows in batch_results_raw if isinstance(rows, list)]
-    all_rows = [row for rows in batch_results for row in rows]
-    all_rows.sort(key=lambda row: (str(row.get("match_id") or ""), str(row.get("created_at") or "")))
-
-    for row in all_rows:
-        meta = row.pop("meta", None)
-        if meta is None:
-            raise RuntimeError(
-                f"{log_prefix}_METADATA_MISSING snapshot={row.get('id')} match={row.get('match_id')}"
-            )
-        row["top_scores"] = {"_dfis_meta": meta or {}}
-        row["_top_scores_meta_only"] = True
-        grouped.setdefault(str(row["match_id"]), []).append(row)
-
-    print(
-        f"{log_prefix}_LOADED",
-        {"matches_requested": len(ids), "matches_returned": len(grouped), "snapshots": len(all_rows)},
-        flush=True,
-    )
-    return grouped
-
-
 async def fetch_existing_data(
     client: httpx.AsyncClient,
 ) -> Tuple[Dict[str, dict], Dict[str, List[dict]], Dict[str, dict]]:
-    # Load compact control tables in parallel. Snapshot history is loaded only
-    # for fixtures that can still affect live prediction or unfinished learning.
-    m_res, r_res, f_res, c_res, epoch_res, ledger_res, archive_res = await asyncio.gather(
+    m_res, s_res, r_res, f_res, c_res, epoch_res, ledger_res, archive_res = await asyncio.gather(
         client.get(
             f"{SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=300",
+            headers=supa_headers(),
+        ),
+        client.get(
+            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.desc&limit=3000",
             headers=supa_headers(),
         ),
         client.get(
@@ -5717,26 +5511,13 @@ async def fetch_existing_data(
     if m_res.status_code == 200:
         for row in m_res.json():
             matches_map[row["match_id"]] = row
-    else:
-        raise RuntimeError(
-            f"matches_history read failed: HTTP {m_res.status_code}: {str(m_res.text or '')[:300]}"
-        )
 
-    # Finished+learned fixtures need no per-tick snapshot replay. All live,
-    # paused, scheduled and unlearned finished fixtures keep their full history.
-    snapshot_match_ids = [
-        str(match_id)
-        for match_id, row in matches_map.items()
-        if str(row.get("status") or "").upper() != "FINISHED"
-        or not bool(row.get("is_learned"))
-    ]
-    snaps_map = await fetch_snapshot_metadata_for_match_ids(
-        client,
-        snapshot_match_ids,
-        batch_size=20,
-        concurrency=1,
-        log_prefix="DFIS_TICK_SNAPSHOT_BATCH",
-    )
+    snaps_map: Dict[str, List[dict]] = {}
+    if s_res.status_code == 200:
+        # Fetch the newest global window, then restore chronological order per match.
+        # Downstream consumers intentionally use reversed(snaps) to find the newest.
+        for row in reversed(s_res.json()):
+            snaps_map.setdefault(row["match_id"], []).append(row)
 
     ratings_map: Dict[str, dict] = {}
     if r_res.status_code == 200:
@@ -5966,7 +5747,6 @@ async def execute_single_match_update(
     need_summary = False
     trigger_reason = ""
     narrative_mode = "LIVE_TICK"
-    due_periodic_node = None
 
     completed_auto_modes = {
         str(get_snap_meta(s).get("narrative_mode") or "")
@@ -5975,28 +5755,20 @@ async def execute_single_match_update(
 
     # 固定周期节点单独记账，不能用“最后一条自动快照”的分钟代替。
     # 进球/红牌/换人等事件快照不应吞掉尚未完成的15分钟节点。
-    # 固定比赛分钟节点：15/30/45/60/75。逐个记账，绝不使用15分钟分桶。
-    # 若 /tick 漏跑，下一次轮询按顺序补齐尚未完成的节点。
-    periodic_nodes = (15, 30, 45, 60, 75)
-    completed_periodic_nodes = set()
+    completed_periodic_buckets = set()
     for snap in auto_snaps:
         snap_meta = get_snap_meta(snap)
-        saved_nodes = snap_meta.get("completed_periodic_nodes") or []
-        if isinstance(saved_nodes, list):
-            for node in saved_nodes:
+        saved_buckets = snap_meta.get("completed_periodic_buckets") or []
+        if isinstance(saved_buckets, list):
+            for bucket in saved_buckets:
                 try:
-                    node = int(node)
-                    if node in periodic_nodes:
-                        completed_periodic_nodes.add(node)
+                    completed_periodic_buckets.add(int(bucket))
                 except (TypeError, ValueError):
                     continue
-        # 兼容旧版周期快照：根据快照实际比赛分钟还原对应固定节点。
+        # 兼容升级前已生成的周期快照。
         if "15分钟周期战况更新" in str(snap.get("stage_label") or ""):
             try:
-                snap_minute = int(snap.get("minute") or 0)
-                legacy_node = (snap_minute // 15) * 15
-                if legacy_node in periodic_nodes:
-                    completed_periodic_nodes.add(legacy_node)
+                completed_periodic_buckets.add(max(0, int(snap.get("minute") or 0) // 15))
             except (TypeError, ValueError):
                 pass
 
@@ -6138,9 +5910,7 @@ async def execute_single_match_update(
                                 except (TypeError, ValueError):
                                     live_stats[f"shots_{side}"] = live_stats[f"sot_{side}"]
 
-                        latest_top_scores = dict(
-                            await fetch_full_snapshot_top_scores(client, last_snap)
-                        )
+                        latest_top_scores = dict(last_snap.get("top_scores") or {})
                         latest_meta = dict(latest_top_scores.get("_dfis_meta") or {})
                         live_stat_keys = (
                             "poss_h", "poss_a", "shots_h", "shots_a",
@@ -6199,9 +5969,7 @@ async def execute_single_match_update(
                             final_summary, home_team_id
                         )
                         final_snap = match_snaps[-1]
-                        final_top_scores = dict(
-                            await fetch_full_snapshot_top_scores(client, final_snap)
-                        )
+                        final_top_scores = dict(final_snap.get("top_scores") or {})
                         final_meta = dict(final_top_scores.get("_dfis_meta") or {})
                         final_meta["player_match_performances"] = final_player_performances
                         final_meta["player_performance_status"] = (
@@ -6452,41 +6220,6 @@ async def execute_single_match_update(
 
     prev_seen_uids = set(prev_meta.get("seen_event_uids") or [])
     new_events = [e for e in all_events if e["uid"] not in prev_seen_uids]
-
-    # ESPN may publish a confirmed goal event before its competition scoreboard
-    # catches up. Reconcile the live score from newly observed, credited goals
-    # before trigger selection and persistence, so the next poll cannot mistake
-    # the delayed scoreboard update for a second scoring event.
-    score_reconciled_from_events = False
-    if norm_status in ("IN_PLAY", "PAUSED") and new_events:
-        try:
-            baseline_home = int(prev_match.get("home_score") or 0)
-            baseline_away = int(prev_match.get("away_score") or 0)
-            event_home = baseline_home
-            event_away = baseline_away
-            for goal_event in new_events:
-                if goal_event.get("type") != "goal" or goal_event.get("is_own_goal"):
-                    continue
-                if goal_event.get("side_key") == "HOME":
-                    event_home += 1
-                elif goal_event.get("side_key") == "AWAY":
-                    event_away += 1
-            # Never reduce a provider score. Only bridge a lagging scoreboard
-            # when a newly observed, explicit non-own goal proves the increment.
-            reconciled_home = max(int(home_score), event_home)
-            reconciled_away = max(int(away_score), event_away)
-            if (reconciled_home, reconciled_away) != (int(home_score), int(away_score)):
-                home_score, away_score = reconciled_home, reconciled_away
-                score_reconciled_from_events = True
-                print(
-                    f"[SCORE_RECONCILE] {match_id}: scoreboard lag bridged by confirmed goal events "
-                    f"to {home_score}-{away_score}",
-                    flush=True,
-                )
-        except (TypeError, ValueError):
-            # Invalid/missing score data must not block event processing.
-            pass
-
     # Keep an append-only per-match event ledger: some providers return only a
     # rolling event window, so replacing this list could replay old goal events.
     current_seen_uids = sorted(prev_seen_uids | {e["uid"] for e in all_events})
@@ -6503,15 +6236,12 @@ async def execute_single_match_update(
         score_changed = (home_score, away_score) != prev_score_pair
         status_changed = prev_match.get("status") != norm_status
         last_min = int(last_auto_snap.get("minute") or 0) if last_auto_snap else 0
-        pending_periodic_nodes = [
-            node for node in periodic_nodes
-            if minute_val >= node and node not in completed_periodic_nodes
-        ]
+        current_period_bucket = max(0, minute_val // 15)
         periodic_live_tick = (
-            norm_status in ("IN_PLAY", "PAUSED")
-            and bool(pending_periodic_nodes)
+            norm_status == "IN_PLAY"
+            and minute_val >= 15
+            and current_period_bucket not in completed_periodic_buckets
         )
-        due_periodic_node = pending_periodic_nodes[0] if pending_periodic_nodes else None
         late_game_tick = norm_status == "IN_PLAY" and minute_val >= 75 and minute_val != last_min
         halftime_tick = norm_status == "PAUSED" and (
             status_changed or "HALFTIME" not in completed_auto_modes
@@ -6623,23 +6353,20 @@ async def execute_single_match_update(
             last_min = int(last_auto_snap.get("minute") or 0) if last_auto_snap else 0
             # 固定节点按比赛时间分桶，并独立记录完成情况。
             # 事件快照即使发生在15'节点附近，也不会替代周期节点快照。
-            pending_periodic_nodes = [
-                node for node in periodic_nodes
-                if minute_val >= node and node not in completed_periodic_nodes
-            ]
+            current_period_bucket = max(0, minute_val // 15)
             periodic_live_tick = (
-                norm_status in ("IN_PLAY", "PAUSED")
-                and bool(pending_periodic_nodes)
-            )
-            due_periodic_node = pending_periodic_nodes[0] if pending_periodic_nodes else None
-            late_game_tick = (
                 norm_status == "IN_PLAY"
-                and minute_val > 75
-                and minute_val != last_min
-                and not periodic_live_tick
+                and minute_val >= 15
+                and current_period_bucket not in completed_periodic_buckets
             )
+            late_game_tick = (minute_val >= 75 and minute_val != last_min)
 
-            if new_events:
+            if norm_status == "PAUSED" and (
+                status_changed or "HALFTIME" not in completed_auto_modes
+            ):
+                trigger_reason = "中场复盘与下半场预测"
+                narrative_mode = "HALFTIME"
+            elif new_events:
                 types_present = {e["type"] for e in new_events}
                 has_injury = any(e.get("is_injury") for e in new_events)
                 if "goal" in types_present:
@@ -6680,17 +6407,11 @@ async def execute_single_match_update(
                 # 首次在第1-45分钟识别到 IN_PLAY，不能误报为下半场开球。
                 trigger_reason = "下半场开球节点"
                 narrative_mode = "LIVE_TICK"
-            elif periodic_live_tick:
-                # 重大事件、比分变化和下半场开球优先；固定节点随后补齐，不会被事件吞掉。
-                trigger_reason = f"{due_periodic_node}分钟固定节点战况更新 ({clock_label})"
-                narrative_mode = "LIVE_TICK"
-            elif norm_status == "PAUSED" and (
-                status_changed or "HALFTIME" not in completed_auto_modes
-            ):
-                trigger_reason = "中场复盘与下半场预测"
-                narrative_mode = "HALFTIME"
             elif late_game_tick:
                 trigger_reason = f"尾声阶段战况 ({clock_label})"
+                narrative_mode = "LIVE_TICK"
+            elif periodic_live_tick:
+                trigger_reason = f"15分钟周期战况更新 ({clock_label})"
                 narrative_mode = "LIVE_TICK"
             else:
                 return None
@@ -7005,14 +6726,10 @@ async def execute_single_match_update(
 
     # 仅在本次确实由固定15分钟节点触发时，才将该节点标记为完成。
     # 其他滚球事件快照只继承完成记录，不会提前占用周期节点。
-    if (
-        narrative_mode == "LIVE_TICK"
-        and due_periodic_node is not None
-        and trigger_reason.startswith(f"{due_periodic_node}分钟固定节点战况更新")
-    ):
-        completed_periodic_nodes.add(due_periodic_node)
+    if narrative_mode == "LIVE_TICK" and trigger_reason.startswith("15分钟周期战况更新"):
+        completed_periodic_buckets.add(max(0, minute_val // 15))
     meta_payload: Dict[str, Any] = {
-        "completed_periodic_nodes": sorted(completed_periodic_nodes),
+        "completed_periodic_buckets": sorted(completed_periodic_buckets),
         "is_manual_force": bool(is_manual_force),
         "ai_status": ai_status,
         "clock_label": clock_label,
@@ -7029,7 +6746,6 @@ async def execute_single_match_update(
         "comeback_momentum": live_extra.get("comeback_momentum"),
         "home_score": home_score,
         "away_score": away_score,
-        "score_reconciled_from_events": score_reconciled_from_events,
         "ai_home_mod": h_mod,
         "ai_away_mod": a_mod,
         "total_goals_mod": tot_mod,
@@ -7940,6 +7656,16 @@ async def _run_tick_impl():
                 )
                 errors.append(f"postmatch learning retry {match_id} err: {type(exc).__name__}: {exc}")
 
+        player_backfill_result = await backfill_recent_player_performances(
+            client=client,
+            now_utc=now_utc,
+            existing_matches=existing_matches,
+            existing_snaps=existing_snaps,
+            ratings_map=ratings_map,
+        )
+        if player_backfill_result.get("attempted"):
+            print("DFIS_PLAYER_PERFORMANCE_BACKFILL", player_backfill_result, flush=True)
+
         sem = asyncio.Semaphore(4)
 
         async def fetch_league_events(league_slug: str, league_cn: str):
@@ -7990,150 +7716,34 @@ async def _run_tick_impl():
         )
 
         processed_scoreboard_match_ids = set()
-        scoreboard_queue: List[Tuple[int, str, str, Dict[str, Any], bool]] = []
-
-        def _scoreboard_priority(
-            league_slug: str,
-            league_cn: str,
-            ev: Dict[str, Any],
-        ) -> Tuple[int, str, str, Dict[str, Any], bool]:
-            comps = ev.get("competitions") or []
-            comp = comps[0] if comps else {}
-            competitors = comp.get("competitors") or []
-            home = next((c for c in competitors if c.get("homeAway") == "home"), competitors[0] if competitors else {})
-            away = next((c for c in competitors if c.get("homeAway") == "away"), competitors[1] if len(competitors) > 1 else {})
-            match_id = f"espn_{str(ev.get('id') or '')}"
-            previous = existing_matches.get(match_id) or {}
-            try:
-                current_score = (
-                    int(home.get("score") or 0),
-                    int(away.get("score") or 0),
-                )
-                previous_score = (
-                    int(previous.get("home_score") or 0),
-                    int(previous.get("away_score") or 0),
-                )
-                score_changed = current_score != previous_score
-            except (TypeError, ValueError):
-                score_changed = False
-
-            statuses = [ev.get("status") or {}, comp.get("status") or {}]
-            states = [
-                (
-                    str(((status.get("type") or {}).get("state")) or "").lower(),
-                    str(((status.get("type") or {}).get("name")) or "").upper(),
-                )
-                for status in statuses if status
-            ]
-            is_finished = any(state == "post" or "FINAL" in name for state, name in states)
-            is_live = any(state == "in" for state, _ in states)
-            is_paused = any("HALFTIME" in name for _, name in states)
-
-            # A changed score in a live match is the highest-priority work.
-            # Then process other live/halftime matches before finished and
-            # scheduled fixtures, regardless of league order.
-            if is_live and score_changed:
-                priority = 0
-            elif is_live:
-                priority = 1
-            elif is_paused:
-                priority = 2
-            elif is_finished and score_changed:
-                priority = 3
-            elif is_finished:
-                priority = 4
-            else:
-                priority = 5
-            return priority, league_slug, league_cn, ev, score_changed
-
         for league_slug, league_cn, league_ok, events_by_id, last_err in league_results:
             if not league_ok:
                 errors.append(last_err or f"{league_slug} scoreboard failed")
                 continue
+
             for ev in events_by_id.values():
                 event_id = str(ev.get("id") or "")
                 if event_id:
                     processed_scoreboard_match_ids.update({event_id, f"espn_{event_id}"})
-                scoreboard_queue.append(
-                    _scoreboard_priority(league_slug, league_cn, ev)
-                )
+                scanned_count += 1
+                try:
+                    triggered = await execute_single_match_update(
+                        client=client,
+                        now_utc=now_utc,
+                        league_slug=league_slug,
+                        league_cn=league_cn,
+                        ev=ev,
+                        existing_matches=existing_matches,
+                        existing_snaps=existing_snaps,
+                        is_manual_force=False,
+                        override_mode=None,
+                        ratings_map=ratings_map,
+                    )
+                    if triggered:
+                        triggered_events.append(triggered)
+                except Exception as exc:
+                    errors.append(f"event {ev.get('id')} err: {exc}")
 
-        scoreboard_queue.sort(key=lambda item: item[0])
-        print(
-            "DFIS_TICK_QUEUE",
-            {
-                "events": len(scoreboard_queue),
-                "live_score_changes": sum(1 for item in scoreboard_queue if item[0] == 0),
-                "live_matches": sum(1 for item in scoreboard_queue if item[0] in (0, 1, 2)),
-                "first_matches": [
-                    {
-                        "match_id": f"espn_{str(item[3].get('id') or '')}",
-                        "priority": item[0],
-                        "score_changed": item[4],
-                    }
-                    for item in scoreboard_queue[:8]
-                ],
-            },
-            flush=True,
-        )
-
-        for priority, league_slug, league_cn, ev, score_changed in scoreboard_queue:
-            scanned_count += 1
-            event_id = str(ev.get("id") or "")
-            if priority == 0:
-                comps = ev.get("competitions") or []
-                comp = comps[0] if comps else {}
-                competitors = comp.get("competitors") or []
-                home = next((c for c in competitors if c.get("homeAway") == "home"), competitors[0] if competitors else {})
-                away = next((c for c in competitors if c.get("homeAway") == "away"), competitors[1] if len(competitors) > 1 else {})
-                print(
-                    "DFIS_LIVE_SCORE_CHANGE_QUEUED",
-                    {
-                        "match_id": f"espn_{event_id}",
-                        "home_team": (home.get("team") or {}).get("displayName"),
-                        "away_team": (away.get("team") or {}).get("displayName"),
-                        "score": [home.get("score"), away.get("score")],
-                        "league": league_slug,
-                    },
-                    flush=True,
-                )
-            try:
-                triggered = await execute_single_match_update(
-                    client=client,
-                    now_utc=now_utc,
-                    league_slug=league_slug,
-                    league_cn=league_cn,
-                    ev=ev,
-                    existing_matches=existing_matches,
-                    existing_snaps=existing_snaps,
-                    is_manual_force=False,
-                    override_mode=None,
-                    ratings_map=ratings_map,
-                )
-                if triggered:
-                    triggered_events.append(triggered)
-            except Exception as exc:
-                errors.append(f"event {ev.get('id')} err: {exc}")
-
-
-    # Player statistics are enrichment work, not a prerequisite for live scoring.
-    # Run them only after all fixture updates, and isolate any failure from the tick.
-    try:
-        player_backfill_result = await backfill_recent_player_performances(
-            client=client,
-            now_utc=now_utc,
-            existing_matches=existing_matches,
-            existing_snaps=existing_snaps,
-            ratings_map=ratings_map,
-        )
-        if player_backfill_result.get("attempted"):
-            print("DFIS_PLAYER_PERFORMANCE_BACKFILL", player_backfill_result, flush=True)
-    except Exception as exc:
-        print(
-            "DFIS_PLAYER_PERFORMANCE_BACKFILL_DEFERRED",
-            {"type": type(exc).__name__, "error": str(exc)[:240]},
-            flush=True,
-        )
 
     # Keep /tick's HTTP response deliberately small for cron-job.org.
     # All match updates, Poisson/Bayesian calculations, player backfills and

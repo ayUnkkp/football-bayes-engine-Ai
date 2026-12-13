@@ -534,30 +534,12 @@
       syncResponsiveContainers();
     });
 
-    async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
-      const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
-      try {
-        return await fetch(url, { ...options, signal: controller.signal });
-      } catch (error) {
-        if (error?.name === "AbortError") {
-          const path = (() => {
-            try { return new URL(url).pathname; } catch (_) { return "Supabase"; }
-          })();
-          throw new Error(`请求超时（${Math.round(timeoutMs / 1000)}秒）：${path}`);
-        }
-        throw error;
-      } finally {
-        window.clearTimeout(timeoutId);
-      }
-    }
-
     async function fetchAllSupabaseRows(table, select, order, pageSize = 1000) {
       const rows = [];
       let offset = 0;
       while (true) {
         const url = `${SUPABASE_URL}/rest/v1/${table}?select=${encodeURIComponent(select)}&order=${encodeURIComponent(order)}&limit=${pageSize}&offset=${offset}`;
-        const response = await fetchWithTimeout(url, { headers: headersSupa() });
+        const response = await fetch(url, { headers: headersSupa() });
         if (!response.ok) throw new Error(`${table} HTTP ${response.status}`);
         const page = await response.json();
         if (!Array.isArray(page) || page.length === 0) break;
@@ -568,37 +550,15 @@
       return rows;
     }
 
-    async function fetchLatestSnapshotRows(matchIds) {
-      // 概率是首屏核心数据：按当前比赛 ID 定向读取，避免扫描/聚合整张快照表。
-      // 只取胜平负概率和时间字段；完整比分矩阵与元数据仍由单场详情按需加载。
-      const ids = [...new Set((matchIds || []).filter(Boolean).map(String))];
-      if (!ids.length) return [];
-      const chunks = [];
-      for (let i = 0; i < ids.length; i += 20) chunks.push(ids.slice(i, i + 20));
-      const groupedRows = [];
-      const concurrency = 4;
-      for (let i = 0; i < chunks.length; i += concurrency) {
-        const batch = chunks.slice(i, i + concurrency);
-        const results = await Promise.all(batch.map(async chunk => {
-          const inValue = chunk.map(id => `"${id.replace(/"/g, "")}"`).join(",");
-          const fields = "match_id,created_at,prob_home,prob_draw,prob_away,minute,stage_label";
-          const url = `${SUPABASE_URL}/rest/v1/prediction_snapshots?select=${encodeURIComponent(fields)}&match_id=in.(${encodeURIComponent(inValue)})&order=created_at.desc&limit=1000`;
-          const response = await fetchWithTimeout(url, { headers: headersSupa(), cache: "no-store" });
-          if (!response.ok) throw new Error(`比赛概率索引 HTTP ${response.status}`);
-          const rows = await response.json();
-          return Array.isArray(rows) ? rows : [];
-        }));
-        for (const rows of results) groupedRows.push(...rows);
-      }
-      const latestByMatch = new Map();
-      for (const row of groupedRows) {
-        if (!row?.match_id) continue;
-        const previous = latestByMatch.get(row.match_id);
-        if (!previous || new Date(row.created_at).getTime() > new Date(previous.created_at).getTime()) {
-          latestByMatch.set(row.match_id, row);
-        }
-      }
-      return [...latestByMatch.values()];
+    async function fetchLatestSnapshotRows(limit = 1000) {
+      // 首屏只取最近快照索引，不分页读取整张历史表。
+      // 这样概率卡片不必等待整季时间轴和历史统计下载完成。
+      const fields = "match_id,created_at,prob_home,prob_draw,prob_away,minute,stage_label,top_scores";
+      const url = `${SUPABASE_URL}/rest/v1/prediction_snapshots?select=${encodeURIComponent(fields)}&order=created_at.desc&limit=${limit}`;
+      const response = await fetch(url, { headers: headersSupa(), cache: "no-store" });
+      if (!response.ok) throw new Error(`最新预测索引 HTTP ${response.status}`);
+      const rows = await response.json();
+      return Array.isArray(rows) ? rows : [];
     }
 
     async function fetchAllSnapshotRows() {
@@ -849,9 +809,6 @@
     async function loadAllData(manual = false) {
       if (loadAllDataInFlight) return loadAllDataInFlight;
       loadAllDataInFlight = (async () => {
-        document.getElementById("lastSyncText").textContent = manual
-          ? "正在手动刷新赛事数据…"
-          : "正在连接赛事数据库…";
         if (!SUPABASE_URL.startsWith("http") || SUPABASE_URL.includes("YOUR_PROJECT")) {
           document.getElementById("matchList").innerHTML =
             `<div class="text-xs text-amber-300 p-4 rounded-xl bg-amber-950/40 border border-amber-700/50">请先在 index.html 顶部填入正确的 SUPABASE_URL 与 SUPABASE_ANON_KEY。</div>`;
@@ -860,40 +817,13 @@
         }
 
         try {
-          // Load fixture IDs first, then immediately fetch the latest probabilities
-          // for those exact matches. A broad table-wide snapshot scan is intentionally avoided.
-          const matchesResult = await Promise.allSettled([
-            fetchAllSupabaseRows("matches_history", "*", "match_date.desc")
-          ]).then(results => results[0]);
-          const matchesError = matchesResult.status === "rejected" ? matchesResult.reason : null;
-          if (matchesResult.status === "fulfilled") {
-            allMatches = Array.isArray(matchesResult.value)
-              ? sortMatchesByTimeAndLeague(matchesResult.value)
-              : [];
-            // Render fixtures immediately; probability history is a secondary request.
-            renderMatchList();
-            document.getElementById("lastSyncText").textContent =
-              "赛事列表已载入 · 正在读取胜平负概率…";
-          } else {
-            console.warn("比赛列表刷新失败，使用上次成功的比赛 ID 刷新概率：", matchesError);
-          }
-          if (matchesError && (!allMatches || allMatches.length === 0)) {
-            throw new Error(`赛事列表暂时无法读取：${matchesError.message || matchesError}`);
-          }
-          const targetMatchIds = (allMatches || []).map(m => m.match_id).filter(Boolean);
-          const snapshotsResult = await Promise.allSettled([
-            fetchLatestSnapshotRows(targetMatchIds)
-          ]).then(results => results[0]);
-          const snapshotsError = snapshotsResult.status === "rejected" ? snapshotsResult.reason : null;
-          if (matchesError && snapshotsError) {
-            throw new Error(`比赛列表与概率索引均刷新失败：${matchesError.message || matchesError}；${snapshotsError.message || snapshotsError}`);
-          }
-          if (snapshotsResult.status === "fulfilled") {
-            applyLatestSnapshotIndex(snapshotsResult.value);
-          } else {
-            console.warn("最新概率索引刷新失败，保留上次成功数据：", snapshotsError);
-          }
-          const partialSync = !!(matchesError || snapshotsError);
+          // 首屏优先取得比赛列表和轻量的最新概率索引；不等待完整历史快照分页。
+          const [matchesData, latestSnapshots] = await Promise.all([
+            fetchAllSupabaseRows("matches_history", "*", "match_date.desc"),
+            fetchLatestSnapshotRows()
+          ]);
+          allMatches = Array.isArray(matchesData) ? sortMatchesByTimeAndLeague(matchesData) : [];
+          applyLatestSnapshotIndex(latestSnapshots);
 
           if (!uiStateRestored) {
             const saved = readSavedUiState();
@@ -941,9 +871,8 @@
             lastFinishedDetailRenderKey = null;
             renderDetailPanel();
           }
-          document.getElementById("lastSyncText").textContent = partialSync
-            ? `部分同步：${matchesError ? "比赛列表暂不可用，保留上次数据" : "比赛列表已更新"}；${snapshotsError ? "概率索引暂不可用，保留上次数据" : "概率索引已更新"} · ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`
-            : `${manual ? "比赛列表已同步" : "比赛列表自动同步"} · 历史统计后台更新中 · ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
+          document.getElementById("lastSyncText").textContent =
+            `${manual ? "比赛列表已同步" : "比赛列表自动同步"} · 历史统计后台更新中 · ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
           if (!uiStateRestored) restoreUiStateAfterRender();
           else saveUiState();
 
@@ -953,21 +882,7 @@
             console.error("当前比赛完整快照加载失败:", err));
         } catch (err) {
           console.error("loadAllData 失败:", err);
-          const message = String(err?.message || err || "未知错误");
-          document.getElementById("lastSyncText").textContent =
-            /超时|timed? ?out|network|failed to fetch/i.test(message)
-              ? "数据连接超时 · 可点击“刷新数据”重试"
-              : "数据同步失败 · 可点击“刷新数据”重试";
-          if (allMatches && allMatches.length > 0) {
-            // Keep the last known fixtures visible instead of replacing them with a spinner.
-            renderMatchList();
-          } else {
-            document.getElementById("matchList").innerHTML =
-              `<div class="text-sm text-amber-300 p-4 rounded-xl bg-amber-950/30 border border-amber-700/40">
-                赛事列表暂时无法加载。连接数据库超时或请求失败，请点击顶部“刷新数据”重试。
-                <div class="text-xs text-slate-400 mt-2">${message.replace(/[<>&]/g, "")}</div>
-              </div>`;
-          }
+          document.getElementById("lastSyncText").textContent = "同步失败";
           document.documentElement.classList.remove("dfis-restoring-detail");
         }
       })().finally(() => {
@@ -2145,14 +2060,13 @@
     }
 
     function buildFinishedTopAndComparisonHTML(m, snaps, ev) {
-      // The final score is a fact and must remain visible regardless of whether
-      // a valid post-lineup prediction snapshot is available.
-      const actualResultHTML = `
-        <div class="p-4 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-300">
-          终场赛果：<strong class="text-white">${ev.actualLabel}（${ev.hs} - ${ev.as}）</strong>。
-        </div>
-      `;
-      if (!ev.hasSnaps) return actualResultHTML;
+      if (!ev.hasSnaps) {
+        return `
+          <div class="p-4 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-300">
+            终场赛果：<strong class="text-white">${ev.actualLabel}（${ev.hs} - ${ev.as}）</strong>。
+          </div>
+        `;
+      }
 
       const fin = ev.finalSnap;
       const pHf = Number(fin.prob_home || 0);
@@ -2170,7 +2084,6 @@
         : `${ev.exactKey}`;
 
       return `
-        ${actualResultHTML}
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
           <div class="p-3 sm:p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-1">
             <div class="flex items-center justify-between text-[11px] text-slate-400">
@@ -2294,14 +2207,11 @@
     function getLiveClockSeconds(match, now = Date.now()) {
       const key = match.match_id;
       const target = getClockTargetSeconds(match, now);
-      const observedAt = new Date(match.clock_observed_at || 0).getTime();
       let state = matchClockStates[key];
-      // A newer provider observation is authoritative: discard any locally
-      // extrapolated state left over from an older, stale observation.
-      if (!state || (Number.isFinite(observedAt) && observedAt > 0 && observedAt > (Number(state.observedAt) || 0))) {
+      if (!state) {
         const fallbackMinute = Number(match.clock_minute || 0);
         const initial = target ?? fallbackMinute * 60;
-        state = matchClockStates[key] = { seconds: initial, lastAt: now, target: initial, observedAt };
+        state = matchClockStates[key] = { seconds: initial, lastAt: now, target: initial };
       }
       const elapsed = Math.max(0, (now - state.lastAt) / 1000);
       state.lastAt = now;
@@ -2342,16 +2252,6 @@
       if (status === "PAUSED") return "中场休息";
 
       if (status === "IN_PLAY") {
-        const observedAt = new Date(match.clock_observed_at || 0).getTime();
-        const observationAge = now - observedAt;
-        // Never let a stale provider timestamp turn into a fictional 100+ minute clock.
-        if (!Number.isFinite(observedAt) || observedAt <= 0 || observationAge > 90_000) {
-          const suppliedLabel = String(match.clock_label || "").trim();
-          const suppliedMinute = Number.isFinite(Number(match.clock_seconds))
-            ? Math.floor(Number(match.clock_seconds) / 60)
-            : Math.max(0, Number(match.clock_minute || 0));
-          return `${suppliedLabel && suppliedLabel !== "赛前" ? suppliedLabel : `${suppliedMinute}'`} · 数据延迟`;
-        }
         const totalSeconds = getLiveClockSeconds(match, now);
         const minute = Math.floor(totalSeconds / 60);
         const second = totalSeconds % 60;
@@ -2384,21 +2284,6 @@
       if (detailLabel && detailMatch) detailLabel.textContent = getPreMatchDateLabel(detailMatch);
       const detailCountdown = document.querySelector("[data-detail-match-countdown]");
       if (detailCountdown && detailMatch) detailCountdown.textContent = getPreMatchCountdown(detailMatch);
-
-      // The selected match detail has its own clock node; it was not included in
-      // the list-card refresh below, so its display froze at the value rendered on entry.
-      const detailClock = document.querySelector("[data-detail-match-clock]");
-      if (detailClock && detailMatch) {
-        const detailStatus = String(detailMatch.status || "").toUpperCase();
-        if (detailStatus === "IN_PLAY") {
-          detailClock.textContent = getMatchClockText(detailMatch);
-        } else if (detailStatus === "PAUSED") {
-          detailClock.textContent = "中场休息";
-        } else if (detailStatus === "FINISHED") {
-          detailClock.textContent = "全场结束";
-        }
-      }
-
       document.querySelectorAll("[data-match-clock]").forEach(node => {
         const card = node.closest("[data-match-id]");
         const matchId = card?.getAttribute("data-match-id");
@@ -2744,7 +2629,7 @@
             <div id="probabilityChartWrap" class="probability-chart-wrap w-full bg-slate-950/50 rounded-xl p-2 sm:p-3 border border-slate-800/80">
               <div class="flex items-center justify-between gap-2 mb-2">
                 <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
-                  <span class="text-slate-400">走势图 · 单指横向拖动 / 按钮缩放</span>
+                  <span class="text-slate-400">走势图 · 可缩放 / 拖动</span>
                   <span class="text-slate-400">普通自动更新不单独标记</span>
                   <span class="inline-flex items-center gap-1 text-purple-300"><span class="font-bold">⚡</span> 手动强制更新</span>
                 </div>
@@ -3228,15 +3113,13 @@
         probChartInstance.update("none");
       };
       const zoomBy = (factor) => {
-        const total = Math.max(1, probChartDataContext.snaps.length - 1);
-        const minRange = Math.min(2, total);
-        const currentRange = Math.max(minRange, Math.min(total, viewMax - viewMin));
-        const nextRange = Math.max(minRange, Math.min(total, currentRange * factor));
+        const currentRange = Math.max(2, viewMax - viewMin);
+        const nextRange = Math.max(2, Math.min(probChartDataContext.snaps.length - 1, currentRange * factor));
         const center = (viewMin + viewMax) / 2;
         viewMin = Math.max(0, center - nextRange / 2);
-        viewMax = Math.min(total, center + nextRange / 2);
-        if (viewMin === 0) viewMax = Math.min(total, nextRange);
-        if (viewMax === total) viewMin = Math.max(0, viewMax - nextRange);
+        viewMax = Math.min(probChartDataContext.snaps.length - 1, center + nextRange / 2);
+        if (viewMin === 0) viewMax = Math.min(probChartDataContext.snaps.length - 1, nextRange);
+        if (viewMax === probChartDataContext.snaps.length - 1) viewMin = Math.max(0, viewMax - nextRange);
         applyView();
       };
 
@@ -3257,112 +3140,12 @@
       });
 
       const chartCanvas = document.getElementById("probTrendChart");
+      // 移动端禁用画布区域的手势缩放/拖动，避免误触把时间轴跳到任意区间。
+      // 保留页面纵向滚动；缩放只通过图表上方的 + / − / 重置按钮完成。
       if (chartCanvas) {
-        // Mobile policy: one-finger horizontal drags may pan; they never zoom.
-        // Multi-touch is deliberately ignored to prevent an accidental pinch
-        // (including near-overlapping contacts) from collapsing the chart to
-        // its minimum range. Zoom remains available through the explicit +/- buttons.
         chartCanvas.style.touchAction = "pan-y";
         chartCanvas.style.userSelect = "none";
         chartCanvas.style.webkitUserSelect = "none";
-
-        let touchStart = null;
-        let multiTouchBlocked = false;
-        let gestureMode = null;
-
-        const clampPanView = () => {
-          const total = Math.max(1, probChartDataContext.snaps.length - 1);
-          const minRange = Math.min(2, total);
-          const range = Math.max(minRange, Math.min(total, viewMax - viewMin));
-          let min = viewMin;
-          let max = min + range;
-          if (min < 0) {
-            max -= min;
-            min = 0;
-          }
-          if (max > total) {
-            min -= max - total;
-            max = total;
-          }
-          viewMin = Math.max(0, min);
-          viewMax = Math.min(total, max);
-        };
-
-        const applyPanView = () => {
-          clampPanView();
-          applyView();
-        };
-
-        chartCanvas.ontouchstart = (event) => {
-          if (event.touches.length >= 2) {
-            // Once a second contact appears, ignore the whole gesture until
-            // every finger is lifted. Never reinterpret it as a zoom gesture.
-            multiTouchBlocked = true;
-            touchStart = null;
-            gestureMode = "blocked";
-            return;
-          }
-          if (multiTouchBlocked || event.touches.length !== 1) return;
-          const t = event.touches[0];
-          touchStart = {
-            x: t.clientX,
-            y: t.clientY,
-            min: viewMin,
-            max: viewMax,
-          };
-          gestureMode = null;
-        };
-
-        chartCanvas.ontouchmove = (event) => {
-          if (multiTouchBlocked || event.touches.length !== 1 || !touchStart) return;
-          const t = event.touches[0];
-          const dx = t.clientX - touchStart.x;
-          const dy = t.clientY - touchStart.y;
-
-          // Require a clearly horizontal drag; ordinary vertical page scrolling
-          // and small finger jitter leave the chart viewport untouched.
-          if (!gestureMode && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.25) {
-            gestureMode = "pan";
-          }
-          if (gestureMode !== "pan") return;
-
-          event.preventDefault();
-          const chartArea = probChartInstance?.chartArea;
-          const plotWidth = Math.max(
-            1,
-            chartArea?.width || chartCanvas.getBoundingClientRect().width
-          );
-          const shift = -(dx / plotWidth) * (touchStart.max - touchStart.min);
-          viewMin = touchStart.min + shift;
-          viewMax = touchStart.max + shift;
-          applyPanView();
-        };
-
-        chartCanvas.ontouchend = (event) => {
-          if (event.touches.length === 0) {
-            touchStart = null;
-            gestureMode = null;
-            multiTouchBlocked = false;
-            return;
-          }
-          if (multiTouchBlocked) return;
-          if (event.touches.length === 1) {
-            const t = event.touches[0];
-            touchStart = {
-              x: t.clientX,
-              y: t.clientY,
-              min: viewMin,
-              max: viewMax,
-            };
-            gestureMode = null;
-          }
-        };
-
-        chartCanvas.ontouchcancel = () => {
-          touchStart = null;
-          multiTouchBlocked = false;
-          gestureMode = null;
-        };
       }
     }
 
