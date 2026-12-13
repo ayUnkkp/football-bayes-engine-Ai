@@ -904,7 +904,7 @@
             '<div class="text-xs text-slate-400 p-3 rounded-xl bg-slate-900/70 border border-slate-800">正在读取已保存的历史统计…</div>';
           renderMatchList();
 
-remove second probability request          const selectedMatch = (allMatches || []).find(item => item.match_id === selectedMatchId);
+          const selectedMatch = (allMatches || []).find(item => item.match_id === selectedMatchId);
           if (selectedMatch?.status === "FINISHED") {
             const selectedSnaps = snapshotsByMatch[selectedMatchId] || [];
             const latestFinishedSnap = selectedSnaps[selectedSnaps.length - 1] || {};
@@ -923,7 +923,7 @@ remove second probability request          const selectedMatch = (allMatches || 
             renderDetailPanel();
           }
           document.getElementById("lastSyncText").textContent =
-            `${manual ? "比赛列表已同步" : "比赛列表自动同步"} · 历史统计后台更新中 · ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
+            `${manual ? "完整数据已同步" : "完整数据已加载"} · ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
           if (!uiStateRestored) restoreUiStateAfterRender();
           else saveUiState();
 
