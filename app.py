@@ -2070,10 +2070,7 @@ async def fetch_espn_player_profiles(
 
     now = datetime.now(timezone.utc)
     result: Dict[str, Dict[str, Any]] = {}
-    # Keep player-profile enrichment deliberately low-concurrency. It performs
-    # several ESPN reads plus a durable Supabase cache read/write per athlete;
-    # high fan-out here can starve the dashboard REST queries.
-    semaphore = asyncio.Semaphore(2)
+    semaphore = asyncio.Semaphore(6)
 
     async def fetch_team_roster(team_id: str) -> None:
         cache_key = f"{league_slug}:{team_id}"
@@ -2144,8 +2141,7 @@ async def fetch_espn_player_profiles(
                 f"&season=eq.{season}&granularity=eq.season"
                 f"&profile_version=eq.{profile_version}&limit=1"
             )
-            async with semaphore:
-                db_resp = await client.get(db_url, timeout=5.0, headers=supa_headers())
+            db_resp = await client.get(db_url, timeout=5.0, headers=supa_headers())
             if db_resp.status_code == 200 and db_resp.json():
                 saved = db_resp.json()[0]
                 collected_at = _parse_iso_utc(str(saved.get("collected_at") or ""), fallback=now)
@@ -2227,13 +2223,12 @@ async def fetch_espn_player_profiles(
                 }
                 archive_headers = dict(supa_headers())
                 archive_headers["Prefer"] = "resolution=merge-duplicates,return=minimal"
-                async with semaphore:
-                    await client.post(
-                        f"{SUPABASE_URL}/rest/v1/player_profile_archive?on_conflict=league_slug,athlete_id,season,granularity,profile_version",
-                        headers=archive_headers,
-                        json=[archive_row],
-                        timeout=6.0,
-                    )
+                await client.post(
+                    f"{SUPABASE_URL}/rest/v1/player_profile_archive?on_conflict=league_slug,athlete_id,season,granularity,profile_version",
+                    headers=archive_headers,
+                    json=[archive_row],
+                    timeout=6.0,
+                )
             except Exception:
                 pass
 
@@ -5010,15 +5005,7 @@ async def backfill_recent_player_performances(
                 "league_slug": league_slug, "event_id": event_id,
             })
 
-    # Drain the eligible match queue gradually: one finished match per tick.
-    # This preserves eventual coverage while preventing a first-run burst of
-    # dozens of concurrent snapshot/archive writes against Supabase.
-    candidates.sort(
-        key=lambda item: str(item.get("match", {}).get("match_date") or ""),
-        reverse=True,
-    )
-    candidates = candidates[:1]
-    semaphore = asyncio.Semaphore(1)
+    semaphore = asyncio.Semaphore(3)
 
     async def backfill_one(item: Dict[str, Any]) -> Dict[str, Any]:
         async with semaphore:
@@ -5485,40 +5472,39 @@ def estimate_base_lambdas(
 
 async def fetch_existing_data(
     client: httpx.AsyncClient,
-    include_all_snapshots: bool = True,
 ) -> Tuple[Dict[str, dict], Dict[str, List[dict]], Dict[str, dict]]:
-    # Keep background refreshes from exhausting PostgREST's shared connection pool.
-    # All datasets and row limits remain unchanged; only the request burst is bounded.
-    db_read_semaphore = asyncio.Semaphore(3)
-
-    async def bounded_db_read(url: str):
-        async with db_read_semaphore:
-            return await client.get(url, headers=supa_headers())
-
-    # The scheduler does not need immutable historical timelines for every finished
-    # match on every minute tick. Keep the full-history mode for manual/admin flows,
-    # but load only operationally relevant snapshots in the recurring scheduler.
-    m_res, r_res, f_res, c_res, epoch_res, ledger_res, archive_res = await asyncio.gather(
-        bounded_db_read(
-            f"{SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=300"
+    m_res, s_res, r_res, f_res, c_res, epoch_res, ledger_res, archive_res = await asyncio.gather(
+        client.get(
+            f"{SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=300",
+            headers=supa_headers(),
         ),
-        bounded_db_read(
-            f"{SUPABASE_URL}/rest/v1/team_ratings?select=*&limit=1000"
+        client.get(
+            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.desc&limit=3000",
+            headers=supa_headers(),
         ),
-        bounded_db_read(
-            f"{SUPABASE_URL}/rest/v1/team_feature_profiles?select=*&limit=1000"
+        client.get(
+            f"{SUPABASE_URL}/rest/v1/team_ratings?select=*&limit=1000",
+            headers=supa_headers(),
         ),
-        bounded_db_read(
-            f"{SUPABASE_URL}/rest/v1/scoreline_calibration_profiles?select=*&limit=100"
+        client.get(
+            f"{SUPABASE_URL}/rest/v1/team_feature_profiles?select=*&limit=1000",
+            headers=supa_headers(),
         ),
-        bounded_db_read(
-            f"{SUPABASE_URL}/rest/v1/dfis_learning_control?select=*&singleton=eq.true&limit=1"
+        client.get(
+            f"{SUPABASE_URL}/rest/v1/scoreline_calibration_profiles?select=*&limit=100",
+            headers=supa_headers(),
         ),
-        bounded_db_read(
-            f"{SUPABASE_URL}/rest/v1/match_learning_ledger?select=home_team,away_team,home_rating_after,away_rating_after,learned_at&order=learned_at.desc&limit=5000"
+        client.get(
+            f"{SUPABASE_URL}/rest/v1/dfis_learning_control?select=*&singleton=eq.true&limit=1",
+            headers=supa_headers(),
         ),
-        bounded_db_read(
-            f"{SUPABASE_URL}/rest/v1/match_feature_archive?select=match_id,match_date,league,home_team,away_team,feature_data&order=match_date.desc&limit=5000"
+        client.get(
+            f"{SUPABASE_URL}/rest/v1/match_learning_ledger?select=home_team,away_team,home_rating_after,away_rating_after,learned_at&order=learned_at.desc&limit=5000",
+            headers=supa_headers(),
+        ),
+        client.get(
+            f"{SUPABASE_URL}/rest/v1/match_feature_archive?select=match_id,match_date,league,home_team,away_team,feature_data&order=match_date.desc&limit=5000",
+            headers=supa_headers(),
         ),
     )
     matches_map: Dict[str, dict] = {}
@@ -5527,48 +5513,11 @@ async def fetch_existing_data(
             matches_map[row["match_id"]] = row
 
     snaps_map: Dict[str, List[dict]] = {}
-    if include_all_snapshots:
-        s_res = await bounded_db_read(
-            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.desc&limit=3000"
-        )
-        if s_res.status_code == 200:
-            for row in reversed(s_res.json()):
-                snaps_map.setdefault(row["match_id"], []).append(row)
-    else:
-        now_utc = datetime.now(timezone.utc)
-        recent_cutoff = now_utc - timedelta(hours=36)
-        needed_ids: List[str] = []
-        for match_id, row in matches_map.items():
-            status = str(row.get("status") or "").upper()
-            is_unlearned = status == "FINISHED" and not bool(row.get("is_learned"))
-            is_recent_finished = False
-            if status == "FINISHED":
-                try:
-                    match_dt = _parse_iso_utc(str(row.get("match_date") or ""))
-                    is_recent_finished = bool(match_dt and match_dt >= recent_cutoff)
-                except Exception:
-                    is_recent_finished = False
-            if status != "FINISHED" or is_unlearned or is_recent_finished:
-                needed_ids.append(str(match_id))
-
-        # Chunk match IDs to keep PostgREST requests bounded. Each retained match
-        # still receives its complete saved timeline; no snapshots or learning rows
-        # are deleted or sampled.
-        for offset in range(0, len(needed_ids), 20):
-            chunk = needed_ids[offset:offset + 20]
-            in_ids = ",".join(
-                f'"{urllib.parse.quote(match_id, safe="")}"'
-                for match_id in chunk
-            )
-            snap_url = (
-                f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*"
-                f"&match_id=in.({in_ids})"
-                f"&order=match_id.asc,created_at.asc&limit=3000"
-            )
-            snap_resp = await bounded_db_read(snap_url)
-            if snap_resp.status_code == 200:
-                for row in snap_resp.json():
-                    snaps_map.setdefault(row["match_id"], []).append(row)
+    if s_res.status_code == 200:
+        # Fetch the newest global window, then restore chronological order per match.
+        # Downstream consumers intentionally use reversed(snaps) to find the newest.
+        for row in reversed(s_res.json()):
+            snaps_map.setdefault(row["match_id"], []).append(row)
 
     ratings_map: Dict[str, dict] = {}
     if r_res.status_code == 200:
@@ -7665,9 +7614,7 @@ async def _run_tick_impl():
     errors: List[str] = []
 
     async with httpx.AsyncClient(timeout=90.0) as client:
-        existing_matches, existing_snaps, ratings_map = await fetch_existing_data(
-            client, include_all_snapshots=False
-        )
+        existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client)
         print(
             "DFIS_TICK_LOADED",
             {
@@ -7734,8 +7681,16 @@ async def _run_tick_impl():
                 )
                 errors.append(f"postmatch learning retry {match_id} err: {type(exc).__name__}: {exc}")
 
-        # Player enrichment is intentionally deferred until after live fixtures have
-        # been synchronized. It must never delay scoreboard polling or live λ/Bayesian updates.
+        player_backfill_result = await backfill_recent_player_performances(
+            client=client,
+            now_utc=now_utc,
+            existing_matches=existing_matches,
+            existing_snaps=existing_snaps,
+            ratings_map=ratings_map,
+        )
+        if player_backfill_result.get("attempted"):
+            print("DFIS_PLAYER_PERFORMANCE_BACKFILL", player_backfill_result, flush=True)
+
         sem = asyncio.Semaphore(4)
 
         async def fetch_league_events(league_slug: str, league_cn: str):
@@ -7814,21 +7769,6 @@ async def _run_tick_impl():
                 except Exception as exc:
                     errors.append(f"event {ev.get('id')} err: {exc}")
 
-        # Run player-profile enrichment only after match status, score, and probability
-        # updates have been persisted. Failures here must not roll back live match sync.
-        try:
-            player_backfill_result = await backfill_recent_player_performances(
-                client=client,
-                now_utc=now_utc,
-                existing_matches=existing_matches,
-                existing_snaps=existing_snaps,
-                ratings_map=ratings_map,
-            )
-            if player_backfill_result.get("attempted"):
-                print("DFIS_PLAYER_PERFORMANCE_BACKFILL", player_backfill_result, flush=True)
-        except Exception as exc:
-            print("DFIS_PLAYER_PERFORMANCE_BACKFILL_ERROR", type(exc).__name__, str(exc), flush=True)
-            errors.append(f"player performance backfill err: {type(exc).__name__}: {exc}")
 
     # Keep /tick's HTTP response deliberately small for cron-job.org.
     # All match updates, Poisson/Bayesian calculations, player backfills and
