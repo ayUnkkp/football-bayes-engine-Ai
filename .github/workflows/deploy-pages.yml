@@ -1,4 +1,5 @@
 name: Deploy both websites
+# Rebuild the combined Pages site after root index.html changes on main.
 
 on:
   push:
