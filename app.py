@@ -5543,8 +5543,11 @@ async def fetch_existing_data(
             is_unlearned = status == "FINISHED" and not bool(row.get("is_learned"))
             is_recent_finished = False
             if status == "FINISHED":
-                match_dt = _parse_iso_utc(str(row.get("match_date") or ""))
-                is_recent_finished = bool(match_dt and match_dt >= recent_cutoff)
+                try:
+                    match_dt = _parse_iso_utc(str(row.get("match_date") or ""))
+                    is_recent_finished = bool(match_dt and match_dt >= recent_cutoff)
+                except Exception:
+                    is_recent_finished = False
             if status != "FINISHED" or is_unlearned or is_recent_finished:
                 needed_ids.append(str(match_id))
 
