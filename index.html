@@ -626,25 +626,43 @@
       } else if (!existing.length) {
         snapshotsByMatch[matchId] = [];
       }
+      // Mark complete only after a successful REST response; failed requests remain retryable.
       fullSnapshotsLoaded.add(matchId);
       if (selectedMatchId === matchId) renderDetailPanel();
     }
 
     async function readHistoryStatsCache() {
       const url = `${SUPABASE_URL}/rest/v1/dashboard_stats_cache?select=payload,updated_at&cache_key=eq.history_summary&limit=1`;
-      const response = await fetch(url, { headers: headersSupa(), cache: "no-store" });
-      if (!response.ok) throw new Error(`历史统计缓存读取 HTTP ${response.status}`);
-      const rows = await response.json();
-      return Array.isArray(rows) && rows[0]?.payload ? rows[0].payload : null;
+      try {
+        const response = await fetch(url, { headers: headersSupa(), cache: "no-store" });
+        if (!response.ok) throw new Error(`历史统计缓存读取 HTTP ${response.status}`);
+        const rows = await response.json();
+        const payload = Array.isArray(rows) && rows[0]?.payload ? rows[0].payload : null;
+        if (payload) {
+          try { localStorage.setItem("dfis_history_stats_cache_v2", JSON.stringify(payload)); } catch (_) {}
+          return payload;
+        }
+      } catch (err) {
+        console.warn("远程历史统计缓存暂不可用，尝试本地已保存副本：", err);
+      }
+      try {
+        const saved = localStorage.getItem("dfis_history_stats_cache_v2");
+        return saved ? JSON.parse(saved) : null;
+      } catch (_) { return null; }
     }
 
     async function writeHistoryStatsCache(payload) {
-      const response = await fetch(`${SUPABASE_URL}/rest/v1/dashboard_stats_cache?on_conflict=cache_key`, {
-        method: "POST",
-        headers: { ...headersSupa(), Prefer: "resolution=merge-duplicates,return=minimal" },
-        body: JSON.stringify([{ cache_key: "history_summary", payload, updated_at: new Date().toISOString() }])
-      });
-      if (!response.ok) throw new Error(`历史统计缓存写入 HTTP ${response.status}`);
+      try { localStorage.setItem("dfis_history_stats_cache_v2", JSON.stringify(payload)); } catch (_) {}
+      try {
+        const response = await fetch(`${SUPABASE_URL}/rest/v1/dashboard_stats_cache?on_conflict=cache_key`, {
+          method: "POST",
+          headers: { ...headersSupa(), Prefer: "resolution=merge-duplicates,return=minimal" },
+          body: JSON.stringify([{ cache_key: "history_summary", payload, updated_at: new Date().toISOString() }])
+        });
+        if (!response.ok) throw new Error(`历史统计缓存写入 HTTP ${response.status}`);
+      } catch (err) {
+        console.warn("远程历史统计缓存写入失败；本地副本已保留：", err);
+      }
     }
 
     async function loadOrUpdateHistoryStatsCache() {
