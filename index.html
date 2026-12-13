@@ -550,18 +550,29 @@
       return rows;
     }
 
-    async function fetchLatestSnapshotRows() {
-      // 使用数据库端 DISTINCT ON + (match_id, created_at DESC) 索引，
-      // 每场只返回最新快照，避免全局 created_at 排序触发 statement timeout。
-      const url = `${SUPABASE_URL}/rest/v1/rpc/get_latest_prediction_snapshots`;
-      const response = await fetch(url, {
-        method: "POST",
-        headers: headersSupa(),
-        body: JSON.stringify({})
+    async function fetchDashboardBootstrap() {
+      // 单次 RPC 返回全部比赛、每场最新概率和持久化历史统计。
+      const response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/get_dashboard_bootstrap`, {
+        method: "POST", headers: headersSupa(), body: JSON.stringify({}), cache: "no-store"
       });
-      if (!response.ok) throw new Error(`最新预测索引 RPC HTTP ${response.status}`);
-      const rows = await response.json();
-      return Array.isArray(rows) ? rows : [];
+      if (!response.ok) throw new Error(`完整仪表盘数据 HTTP ${response.status}`);
+      const payload = await response.json();
+      if (!payload || !Array.isArray(payload.matches) || !Array.isArray(payload.latest_snapshots)) {
+        throw new Error("完整仪表盘数据格式无效");
+      }
+      return payload;
+    }
+
+    async function fetchLiveDashboardDelta() {
+      const response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/get_live_dashboard_delta`, {
+        method: "POST", headers: headersSupa(), body: JSON.stringify({}), cache: "no-store"
+      });
+      if (!response.ok) throw new Error(`实时比赛增量 HTTP ${response.status}`);
+      const payload = await response.json();
+      if (!payload || !Array.isArray(payload.matches) || !Array.isArray(payload.latest_snapshots)) {
+        throw new Error("实时比赛增量格式无效");
+      }
+      return payload;
     }
 
     async function fetchAllSnapshotRows() {
@@ -627,10 +638,10 @@
       if (!response.ok) throw new Error(`历史统计缓存写入 HTTP ${response.status}`);
     }
 
-    async function loadOrUpdateHistoryStatsCache() {
+    async function loadOrUpdateHistoryStatsCache(initialPayload = undefined) {
       if (historyStatsCacheInFlight) return historyStatsCacheInFlight;
       historyStatsCacheInFlight = (async () => {
-        let payload = await readHistoryStatsCache();
+        let payload = initialPayload !== undefined ? initialPayload : await readHistoryStatsCache();
         // v2 支持断点续算；兼容 v1 已完成的缓存，避免丢弃历史统计。
         if (!payload || ![1, 2].includes(Number(payload.version))) {
           payload = { version: 2, checkedMatchIds: [], evaluations: [], backfill: { status: "running", processed: 0 } };
@@ -654,6 +665,12 @@
           const cached = cachedById.get(m.match_id);
           return !!cached && (cached.match.home_score !== m.home_score || cached.match.away_score !== m.away_score);
         });
+
+        if (pending.length === 0 && payload.backfill?.status === "complete") {
+          historyStatsCache = payload;
+          renderHistoryStatsPanel();
+          return payload;
+        }
 
         const batchSize = 10;
         let processedThisRun = 0;
@@ -809,6 +826,38 @@
       if (selectedMatchId) renderDetailPanel();
     }
 
+    let dashboardBootstrapped = false;
+    let liveDeltaInFlight = null;
+
+    async function pollLiveDashboardDelta() {
+      if (!dashboardBootstrapped || liveDeltaInFlight) return liveDeltaInFlight;
+      liveDeltaInFlight = (async () => {
+        try {
+          const delta = await fetchLiveDashboardDelta();
+          const byId = new Map((allMatches || []).map((m, i) => [m.match_id, i]));
+          for (const match of delta.matches) {
+            const index = byId.get(match.match_id);
+            if (index === undefined) {
+              allMatches.push(match);
+              byId.set(match.match_id, allMatches.length - 1);
+            } else {
+              allMatches[index] = { ...allMatches[index], ...match };
+            }
+          }
+          allMatches = sortMatchesByTimeAndLeague(allMatches);
+          applyLatestSnapshotIndex(delta.latest_snapshots);
+          renderMatchList();
+          const selected = (allMatches || []).find(m => m.match_id === selectedMatchId);
+          if (selected && selected.status !== "FINISHED") renderDetailPanel();
+          document.getElementById("lastSyncText").textContent =
+            `实时比赛同步 · ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
+        } catch (error) {
+          console.warn("实时比赛增量同步失败，保留上次完整数据：", error);
+        }
+      })().finally(() => { liveDeltaInFlight = null; });
+      return liveDeltaInFlight;
+    }
+
     async function loadAllData(manual = false) {
       if (loadAllDataInFlight) return loadAllDataInFlight;
       loadAllDataInFlight = (async () => {
@@ -821,8 +870,11 @@
 
         try {
           // 比赛列表优先加载；概率索引独立请求，单独失败不能阻塞整页。
-          const matchesData = await fetchAllSupabaseRows("matches_history", "*", "match_date.desc");
-          allMatches = Array.isArray(matchesData) ? sortMatchesByTimeAndLeague(matchesData) : [];
+          const bootstrap = await fetchDashboardBootstrap();
+          allMatches = sortMatchesByTimeAndLeague(bootstrap.matches);
+          applyLatestSnapshotIndex(bootstrap.latest_snapshots);
+          historyStatsCache = bootstrap.history_stats?.payload || null;
+          dashboardBootstrapped = true;
 
           if (!uiStateRestored) {
             const saved = readSavedUiState();
@@ -852,16 +904,7 @@
             '<div class="text-xs text-slate-400 p-3 rounded-xl bg-slate-900/70 border border-slate-800">正在读取已保存的历史统计…</div>';
           renderMatchList();
 
-          // 首屏赛事卡片已经显示后，再独立补充每场最新概率。
-          fetchLatestSnapshotRows().then(latestSnapshots => {
-            applyLatestSnapshotIndex(latestSnapshots);
-            renderMatchList();
-            if (selectedMatchId) renderDetailPanel();
-          }).catch(error => {
-            console.warn("最新概率索引暂不可用，保留赛事列表并稍后重试：", error);
-          });
-
-          const selectedMatch = (allMatches || []).find(item => item.match_id === selectedMatchId);
+remove second probability request          const selectedMatch = (allMatches || []).find(item => item.match_id === selectedMatchId);
           if (selectedMatch?.status === "FINISHED") {
             const selectedSnaps = snapshotsByMatch[selectedMatchId] || [];
             const latestFinishedSnap = selectedSnaps[selectedSnaps.length - 1] || {};
@@ -885,7 +928,7 @@
           else saveUiState();
 
           // 历史统计从 Supabase 持久缓存读取；只有新完赛比赛才补读该场快照并覆盖汇总行。
-          loadOrUpdateHistoryStatsCache().catch(() => {});
+          loadOrUpdateHistoryStatsCache(historyStatsCache).catch(() => {});
           if (selectedMatchId) ensureMatchSnapshotsLoaded(selectedMatchId).catch(err =>
             console.error("当前比赛完整快照加载失败:", err));
         } catch (err) {
@@ -3327,7 +3370,7 @@
 
     loadAllData(false);
     // Refresh match status and scores more frequently than the previous 60-second interval.
-    setInterval(() => loadAllData(false), 15000);
+    setInterval(() => pollLiveDashboardDelta(), 15000);
     setInterval(updateMatchClockDisplay, 1000);
   </script>
 </body>
