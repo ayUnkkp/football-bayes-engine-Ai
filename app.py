@@ -2070,7 +2070,10 @@ async def fetch_espn_player_profiles(
 
     now = datetime.now(timezone.utc)
     result: Dict[str, Dict[str, Any]] = {}
-    semaphore = asyncio.Semaphore(6)
+    # Keep player-profile enrichment deliberately low-concurrency. It performs
+    # several ESPN reads plus a durable Supabase cache read/write per athlete;
+    # high fan-out here can starve the dashboard REST queries.
+    semaphore = asyncio.Semaphore(2)
 
     async def fetch_team_roster(team_id: str) -> None:
         cache_key = f"{league_slug}:{team_id}"
@@ -5005,7 +5008,15 @@ async def backfill_recent_player_performances(
                 "league_slug": league_slug, "event_id": event_id,
             })
 
-    semaphore = asyncio.Semaphore(3)
+    # Drain the eligible match queue gradually: one finished match per tick.
+    # This preserves eventual coverage while preventing a first-run burst of
+    # dozens of concurrent snapshot/archive writes against Supabase.
+    candidates.sort(
+        key=lambda item: str(item.get("match", {}).get("match_date") or ""),
+        reverse=True,
+    )
+    candidates = candidates[:1]
+    semaphore = asyncio.Semaphore(1)
 
     async def backfill_one(item: Dict[str, Any]) -> Dict[str, Any]:
         async with semaphore:
