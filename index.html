@@ -1361,44 +1361,26 @@
         return;
       }
 
-      const totalEval = evaluatedList.length;
-      const hitCount = evaluatedList.filter(item => item.ev.hitInitial).length;
-      const hitRatePct = (hitCount / totalEval) * 100;
-
-      const bigUpsetCount = evaluatedList.filter(item => item.ev.surpriseType === "major_upset").length;
-      const mildUpsetCount = evaluatedList.filter(item => item.ev.surpriseType === "mild_upset").length;
-      const unexpectedDrawCount = evaluatedList.filter(item => item.ev.surpriseType === "unexpected_draw").length;
-      const normalDrawCount = evaluatedList.filter(item => item.ev.surpriseType === "normal_draw").length;
+      // 汇总指标直接读取 Supabase 持久化计数；只保留最近10场用于可视化复盘。
+      const aggregate = historyStatsCache?.stats || summarizeHistoryEvaluations(evaluatedList);
+      const totalEval = Number(aggregate.total || 0);
+      const hitCount = Number(aggregate.hitCount || 0);
+      const hitRatePct = totalEval ? (hitCount / totalEval) * 100 : 0;
+      const bigUpsetCount = Number(aggregate.bigUpsetCount || 0);
+      const mildUpsetCount = Number(aggregate.mildUpsetCount || 0);
+      const unexpectedDrawCount = Number(aggregate.unexpectedDrawCount || 0);
+      const normalDrawCount = Number(aggregate.normalDrawCount || 0);
       const totalDrawCount = unexpectedDrawCount + normalDrawCount;
-      const underdogWinCount = evaluatedList.filter(item => item.ev.isUnderdogWin).length;
-      const chalkCount = evaluatedList.filter(item => item.ev.surpriseType === "favorite_win").length;
-
-      // 前6覆盖：实际比分出现在预测概率排名前6；精确命中：实际比分就是模型排名第1的波胆。
-      const top6CoverageCount = evaluatedList.filter(item => item.ev.exactRank0 !== null && item.ev.exactRank0 <= 6).length;
-      const top6CoveragePct = (top6CoverageCount / totalEval) * 100;
-      const exactScoreHitCount = evaluatedList.filter(item => item.ev.exactRank0 === 1).length;
-
-      // 波胆连中纪录只按精确比分命中计算，不再混用胜平负方向命中。
-      let currentStreak = 0;
-      for (const item of evaluatedList) {
-        if (item.ev.exactRank0 === 1) currentStreak += 1;
-        else break;
-      }
-
-      let bestStreak = 0;
-      let runningStreak = 0;
-      for (let i = evaluatedList.length - 1; i >= 0; i--) {
-        if (evaluatedList[i].ev.exactRank0 === 1) {
-          runningStreak += 1;
-          if (runningStreak > bestStreak) bestStreak = runningStreak;
-        } else {
-          runningStreak = 0;
-        }
-      }
-
+      const underdogWinCount = Number(aggregate.underdogWinCount || 0);
+      const chalkCount = Number(aggregate.chalkCount || 0);
+      const top6CoverageCount = Number(aggregate.top6CoverageCount || 0);
+      const top6CoveragePct = totalEval ? (top6CoverageCount / totalEval) * 100 : 0;
+      const exactScoreHitCount = Number(aggregate.exactScoreHitCount || 0);
+      const currentStreak = Number(aggregate.currentStreak || 0);
+      const bestStreak = Number(aggregate.bestStreak || 0);
       const recentSlice = evaluatedList.slice(0, 10);
-      const recentHitCount = recentSlice.filter(item => item.ev.hitInitial).length;
-      const recentHitPct = (recentHitCount / recentSlice.length) * 100;
+      const recentHitCount = Number(aggregate.recentHitCount ?? recentSlice.filter(item => item.ev.hitInitial).length);
+      const recentHitPct = recentSlice.length ? (recentHitCount / recentSlice.length) * 100 : 0;
       const recentChronological = [...recentSlice].reverse();
 
       const recentPillsHTML = recentChronological.map(({ match, ev }) => {
