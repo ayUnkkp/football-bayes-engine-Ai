@@ -7745,16 +7745,22 @@ async def _run_tick_impl():
                     errors.append(f"event {ev.get('id')} err: {exc}")
 
 
-    return {
-        "status": "ok",
+    # Keep /tick's HTTP response deliberately small for cron-job.org.
+    # All match updates, Poisson/Bayesian calculations, player backfills and
+    # post-match learning above still run exactly as before; only the response
+    # payload is summarized. Detailed diagnostics remain in Render application logs.
+    error_preview = [str(err)[:240] for err in errors[:5]]
+    tick_summary = {
+        "status": "ok" if not errors else "completed_with_errors",
         "time": now_utc.isoformat(),
         "matches_scanned": scanned_count,
         "triggered_count": len(triggered_events),
         "postmatch_learning_retry_count": len(postmatch_learning_results),
-        "postmatch_learning_results": postmatch_learning_results,
-        "events": triggered_events,
-        "errors": errors,
+        "error_count": len(errors),
+        "errors_preview": error_preview,
     }
+    print("DFIS_TICK_SUMMARY", tick_summary, flush=True)
+    return tick_summary
 
 
 @app.get("/tick")
