@@ -5479,7 +5479,7 @@ async def fetch_existing_data(
             headers=supa_headers(),
         ),
         client.get(
-            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.desc&limit=3000",
+            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.desc&limit=1000",
             headers=supa_headers(),
         ),
         client.get(
@@ -5513,11 +5513,33 @@ async def fetch_existing_data(
             matches_map[row["match_id"]] = row
 
     snaps_map: Dict[str, List[dict]] = {}
-    if s_res.status_code == 200:
-        # Fetch the newest global window, then restore chronological order per match.
-        # Downstream consumers intentionally use reversed(snaps) to find the newest.
-        for row in reversed(s_res.json()):
-            snaps_map.setdefault(row["match_id"], []).append(row)
+    if s_res.status_code != 200:
+        # A failed snapshot read must not silently turn every historical event into
+        # a "new" event on the next tick. Retry with a smaller response, then fail
+        # closed so we never run live Bayesian updates without their prior state.
+        print(
+            "DFIS_SNAPSHOT_LOAD_RETRY",
+            {"status": s_res.status_code, "body": str(s_res.text or "")[:300]},
+            flush=True,
+        )
+        s_res = await client.get(
+            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.desc&limit=250",
+            headers=supa_headers(),
+        )
+    if s_res.status_code != 200:
+        raise RuntimeError(
+            f"prediction_snapshots read failed: HTTP {s_res.status_code}: "
+            f"{str(s_res.text or '')[:300]}"
+        )
+    # Fetch the newest global window, then restore chronological order per match.
+    # Downstream consumers intentionally use reversed(snaps) to find the newest.
+    snapshot_rows = s_res.json()
+    if not snapshot_rows and matches_map:
+        raise RuntimeError(
+            "prediction_snapshots returned an empty window while matches_history is non-empty"
+        )
+    for row in reversed(snapshot_rows):
+        snaps_map.setdefault(row["match_id"], []).append(row)
 
     ratings_map: Dict[str, dict] = {}
     if r_res.status_code == 200:
@@ -7777,33 +7799,130 @@ async def _run_tick_impl():
         )
 
         processed_scoreboard_match_ids = set()
+        scoreboard_queue: List[Tuple[int, str, str, Dict[str, Any], bool]] = []
+
+        def _scoreboard_priority(
+            league_slug: str,
+            league_cn: str,
+            ev: Dict[str, Any],
+        ) -> Tuple[int, str, str, Dict[str, Any], bool]:
+            comps = ev.get("competitions") or []
+            comp = comps[0] if comps else {}
+            competitors = comp.get("competitors") or []
+            home = next((c for c in competitors if c.get("homeAway") == "home"), competitors[0] if competitors else {})
+            away = next((c for c in competitors if c.get("homeAway") == "away"), competitors[1] if len(competitors) > 1 else {})
+            match_id = f"espn_{str(ev.get('id') or '')}"
+            previous = existing_matches.get(match_id) or {}
+            try:
+                current_score = (
+                    int(home.get("score") or 0),
+                    int(away.get("score") or 0),
+                )
+                previous_score = (
+                    int(previous.get("home_score") or 0),
+                    int(previous.get("away_score") or 0),
+                )
+                score_changed = current_score != previous_score
+            except (TypeError, ValueError):
+                score_changed = False
+
+            statuses = [ev.get("status") or {}, comp.get("status") or {}]
+            states = [
+                (
+                    str(((status.get("type") or {}).get("state")) or "").lower(),
+                    str(((status.get("type") or {}).get("name")) or "").upper(),
+                )
+                for status in statuses if status
+            ]
+            is_finished = any(state == "post" or "FINAL" in name for state, name in states)
+            is_live = any(state == "in" for state, _ in states)
+            is_paused = any("HALFTIME" in name for _, name in states)
+
+            # A changed score in a live match is the highest-priority work.
+            # Then process other live/halftime matches before finished and
+            # scheduled fixtures, regardless of league order.
+            if is_live and score_changed:
+                priority = 0
+            elif is_live:
+                priority = 1
+            elif is_paused:
+                priority = 2
+            elif is_finished and score_changed:
+                priority = 3
+            elif is_finished:
+                priority = 4
+            else:
+                priority = 5
+            return priority, league_slug, league_cn, ev, score_changed
+
         for league_slug, league_cn, league_ok, events_by_id, last_err in league_results:
             if not league_ok:
                 errors.append(last_err or f"{league_slug} scoreboard failed")
                 continue
-
             for ev in events_by_id.values():
                 event_id = str(ev.get("id") or "")
                 if event_id:
                     processed_scoreboard_match_ids.update({event_id, f"espn_{event_id}"})
-                scanned_count += 1
-                try:
-                    triggered = await execute_single_match_update(
-                        client=client,
-                        now_utc=now_utc,
-                        league_slug=league_slug,
-                        league_cn=league_cn,
-                        ev=ev,
-                        existing_matches=existing_matches,
-                        existing_snaps=existing_snaps,
-                        is_manual_force=False,
-                        override_mode=None,
-                        ratings_map=ratings_map,
-                    )
-                    if triggered:
-                        triggered_events.append(triggered)
-                except Exception as exc:
-                    errors.append(f"event {ev.get('id')} err: {exc}")
+                scoreboard_queue.append(
+                    _scoreboard_priority(league_slug, league_cn, ev)
+                )
+
+        scoreboard_queue.sort(key=lambda item: item[0])
+        print(
+            "DFIS_TICK_QUEUE",
+            {
+                "events": len(scoreboard_queue),
+                "live_score_changes": sum(1 for item in scoreboard_queue if item[0] == 0),
+                "live_matches": sum(1 for item in scoreboard_queue if item[0] in (0, 1, 2)),
+                "first_matches": [
+                    {
+                        "match_id": f"espn_{str(item[3].get('id') or '')}",
+                        "priority": item[0],
+                        "score_changed": item[4],
+                    }
+                    for item in scoreboard_queue[:8]
+                ],
+            },
+            flush=True,
+        )
+
+        for priority, league_slug, league_cn, ev, score_changed in scoreboard_queue:
+            scanned_count += 1
+            event_id = str(ev.get("id") or "")
+            if priority == 0:
+                comps = ev.get("competitions") or []
+                comp = comps[0] if comps else {}
+                competitors = comp.get("competitors") or []
+                home = next((c for c in competitors if c.get("homeAway") == "home"), competitors[0] if competitors else {})
+                away = next((c for c in competitors if c.get("homeAway") == "away"), competitors[1] if len(competitors) > 1 else {})
+                print(
+                    "DFIS_LIVE_SCORE_CHANGE_QUEUED",
+                    {
+                        "match_id": f"espn_{event_id}",
+                        "home_team": (home.get("team") or {}).get("displayName"),
+                        "away_team": (away.get("team") or {}).get("displayName"),
+                        "score": [home.get("score"), away.get("score")],
+                        "league": league_slug,
+                    },
+                    flush=True,
+                )
+            try:
+                triggered = await execute_single_match_update(
+                    client=client,
+                    now_utc=now_utc,
+                    league_slug=league_slug,
+                    league_cn=league_cn,
+                    ev=ev,
+                    existing_matches=existing_matches,
+                    existing_snaps=existing_snaps,
+                    is_manual_force=False,
+                    override_mode=None,
+                    ratings_map=ratings_map,
+                )
+                if triggered:
+                    triggered_events.append(triggered)
+            except Exception as exc:
+                errors.append(f"event {ev.get('id')} err: {exc}")
 
 
     # Keep /tick's HTTP response deliberately small for cron-job.org.
