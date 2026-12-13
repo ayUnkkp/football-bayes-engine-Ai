@@ -2252,11 +2252,14 @@
     function getLiveClockSeconds(match, now = Date.now()) {
       const key = match.match_id;
       const target = getClockTargetSeconds(match, now);
+      const observedAt = new Date(match.clock_observed_at || 0).getTime();
       let state = matchClockStates[key];
-      if (!state) {
+      // A newer provider observation is authoritative: discard any locally
+      // extrapolated state left over from an older, stale observation.
+      if (!state || (Number.isFinite(observedAt) && observedAt > 0 && observedAt > (Number(state.observedAt) || 0))) {
         const fallbackMinute = Number(match.clock_minute || 0);
         const initial = target ?? fallbackMinute * 60;
-        state = matchClockStates[key] = { seconds: initial, lastAt: now, target: initial };
+        state = matchClockStates[key] = { seconds: initial, lastAt: now, target: initial, observedAt };
       }
       const elapsed = Math.max(0, (now - state.lastAt) / 1000);
       state.lastAt = now;
@@ -2297,6 +2300,16 @@
       if (status === "PAUSED") return "中场休息";
 
       if (status === "IN_PLAY") {
+        const observedAt = new Date(match.clock_observed_at || 0).getTime();
+        const observationAge = now - observedAt;
+        // Never let a stale provider timestamp turn into a fictional 100+ minute clock.
+        if (!Number.isFinite(observedAt) || observedAt <= 0 || observationAge > 90_000) {
+          const suppliedLabel = String(match.clock_label || "").trim();
+          const suppliedMinute = Number.isFinite(Number(match.clock_seconds))
+            ? Math.floor(Number(match.clock_seconds) / 60)
+            : Math.max(0, Number(match.clock_minute || 0));
+          return `${suppliedLabel && suppliedLabel !== "赛前" ? suppliedLabel : `${suppliedMinute}'`} · 数据延迟`;
+        }
         const totalSeconds = getLiveClockSeconds(match, now);
         const minute = Math.floor(totalSeconds / 60);
         const second = totalSeconds % 60;
