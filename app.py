@@ -219,6 +219,17 @@ def supa_headers() -> Dict[str, str]:
     }
 
 
+def supa_minimal_write_headers() -> Dict[str, str]:
+    # Hot-path PATCHes do not consume returned rows. Avoid forcing PostgREST
+    # to SELECT/serialize the updated row after every write.
+    return {
+        "apikey": SUPABASE_KEY,
+        "Authorization": f"Bearer {SUPABASE_KEY}",
+        "Content-Type": "application/json",
+        "Prefer": "return=minimal",
+    }
+
+
 async def sync_finished_match_to_canonical_table(
     client: httpx.AsyncClient,
     match_row: Dict[str, Any],
@@ -5867,7 +5878,7 @@ async def execute_single_match_update(
         try:
             clock_resp = await client.patch(
                 f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_id}",
-                headers=supa_headers(),
+                headers=supa_minimal_write_headers(),
                 json=clock_patch,
             )
             clock_resp.raise_for_status()
@@ -5944,7 +5955,7 @@ async def execute_single_match_update(
                             )
                             stats_patch = await client.patch(
                                 f"{SUPABASE_URL}/rest/v1/prediction_snapshots?{snap_filter}",
-                                headers=supa_headers(),
+                                headers=supa_minimal_write_headers(),
                                 json={"top_scores": latest_top_scores},
                             )
                             ensure_successful_writes(
@@ -5998,7 +6009,7 @@ async def execute_single_match_update(
                             )
                             final_patch = await client.patch(
                                 f"{SUPABASE_URL}/rest/v1/prediction_snapshots?{final_filter}",
-                                headers=supa_headers(),
+                                headers=supa_minimal_write_headers(),
                                 json={"top_scores": final_top_scores},
                             )
                             ensure_successful_writes(
@@ -6887,7 +6898,7 @@ async def execute_single_match_update(
     # snapshot insert. A dedupe loser must not overwrite the winner's summary.
     match_response = await client.patch(
         f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_id}",
-        headers=supa_headers(),
+        headers=supa_minimal_write_headers(),
         json=patch_body,
     )
     ensure_successful_writes((("matches_history patch", match_response),), match_id)
