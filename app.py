@@ -5747,6 +5747,7 @@ async def execute_single_match_update(
     need_summary = False
     trigger_reason = ""
     narrative_mode = "LIVE_TICK"
+    due_periodic_node = None
 
     completed_auto_modes = {
         str(get_snap_meta(s).get("narrative_mode") or "")
