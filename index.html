@@ -513,10 +513,38 @@
       return rows;
     }
 
+    async function fetchLatestSnapshotRows(limit = 1000) {
+      // 首屏只取最近快照索引，不分页读取整张历史表。
+      // 这样概率卡片不必等待整季时间轴和历史统计下载完成。
+      const fields = "match_id,created_at,prob_home,prob_draw,prob_away,minute,stage_label,top_scores";
+      const url = `${SUPABASE_URL}/rest/v1/prediction_snapshots?select=${encodeURIComponent(fields)}&order=created_at.desc&limit=${limit}`;
+      const response = await fetch(url, { headers: headersSupa(), cache: "no-store" });
+      if (!response.ok) throw new Error(`最新预测索引 HTTP ${response.status}`);
+      const rows = await response.json();
+      return Array.isArray(rows) ? rows : [];
+    }
+
     async function fetchAllSnapshotRows() {
-      // 首页历史命中率必须覆盖数据库中的全部预测快照，不能只取最近 1000 条。
-      // 使用与 matches_history 相同的分页读取，避免比赛密集时历史记录被截断到最近一天。
+      // 历史命中率、完整时间轴仍读取全部快照，但只在首屏概率已经显示后后台执行。
       return await fetchAllSupabaseRows("prediction_snapshots", "*", "created_at.asc");
+    }
+
+    function applyLatestSnapshotIndex(rows) {
+      if (!Array.isArray(rows)) return;
+      const latestByMatch = {};
+      // API 按 created_at 倒序返回；每场只保留第一条，也就是最新有效时间位置的快照。
+      for (const snap of rows) {
+        if (snap && snap.match_id && !latestByMatch[snap.match_id]) {
+          latestByMatch[snap.match_id] = snap;
+        }
+      }
+      for (const [matchId, latest] of Object.entries(latestByMatch)) {
+        const existing = snapshotsByMatch[matchId] || [];
+        const merged = existing.filter(s => s.created_at !== latest.created_at);
+        merged.push(latest);
+        merged.sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+        snapshotsByMatch[matchId] = merged;
+      }
     }
 
     let loadAllDataInFlight = null;
@@ -565,14 +593,13 @@
         }
 
         try {
-          // 首屏同时读取比赛主表与完整预测快照：比赛卡片、详情概率和时间轴
-          // 在第一次渲染前就拥有同一批数据，避免先显示 0.0% 再延迟补齐。
-          const [matchesData, initialSnapshots] = await Promise.all([
+          // 首屏优先取得比赛列表和轻量的最新概率索引；不等待完整历史快照分页。
+          const [matchesData, latestSnapshots] = await Promise.all([
             fetchAllSupabaseRows("matches_history", "*", "match_date.desc"),
-            lastSnapshotFetchAt ? Promise.resolve(null) : fetchAllSnapshotRows()
+            fetchLatestSnapshotRows()
           ]);
           allMatches = Array.isArray(matchesData) ? sortMatchesByTimeAndLeague(matchesData) : [];
-          if (Array.isArray(initialSnapshots)) applyLoadedSnapshots(initialSnapshots);
+          applyLatestSnapshotIndex(latestSnapshots);
 
           if (!uiStateRestored) {
             const saved = readSavedUiState();
