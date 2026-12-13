@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 from ml_engine import (apply_residual_model, train_residual_model,
                        apply_probability_calibrator, train_probability_calibrator)
+from ml_training_cache import train_models_cached
 from matchup_backtest import evaluate_opponent_matchup_rows
 from probability_backtest import evaluate_probability_archive
 from form_adjustment import calculate_recent_form_lambdas
@@ -5498,7 +5499,7 @@ async def fetch_existing_data(
             headers=supa_headers(),
         ),
         client.get(
-            f"{SUPABASE_URL}/rest/v1/match_feature_archive?select=match_id,match_date,home_team,away_team,feature_data&order=match_date.desc&limit=5000",
+            f"{SUPABASE_URL}/rest/v1/match_feature_archive?select=match_id,match_date,league,home_team,away_team,feature_data&order=match_date.desc&limit=5000",
             headers=supa_headers(),
         ),
     )
@@ -5568,9 +5569,11 @@ async def fetch_existing_data(
             if mapped_slug:
                 calibration_profiles[mapped_slug] = profile
     ratings_map["_scoreline_calibration"] = calibration_profiles
-    ratings_map["_match_feature_archive"] = (
-        archive_res.json() if archive_res.status_code == 200 else []
-    )
+    # Keep one canonical in-memory copy of the latest archive window.
+    # The same rows also feed ML training below, avoiding a second 5,000-row
+    # JSON response and a second set of decoded feature_data objects.
+    archive_rows = archive_res.json() if archive_res.status_code == 200 else []
+    ratings_map["_match_feature_archive"] = archive_rows
 
     # Rating continuation and ML training have independent time windows.
     # Existing team ratings are always retained; a missing control row must
@@ -5592,17 +5595,21 @@ async def fetch_existing_data(
     ratings_map["_learning_epoch_configured"] = bool(rating_learning_started_at)
 
     if ml_training_started_at:
-        archive_url = (
-            f"{SUPABASE_URL}/rest/v1/match_feature_archive?select=match_id,match_date,league,feature_data"
-            f"&match_date=gte.{urllib.parse.quote(str(ml_training_started_at), safe='')}"
-            f"&order=match_date.desc&limit=5000"
-        )
         try:
-            ml_res = await client.get(archive_url, headers=supa_headers())
-            ml_res.raise_for_status()
-            archived_training_rows = ml_res.json()
-            ratings_map["_ml_model"] = train_residual_model(archived_training_rows)
-            ratings_map["_probability_calibrator"] = train_probability_calibrator(archived_training_rows)
+            training_start = _parse_iso_utc(str(ml_training_started_at))
+            archived_training_rows = []
+            if training_start is not None:
+                for row in archive_rows:
+                    row_date = _parse_iso_utc(str(row.get("match_date") or ""))
+                    if row_date is not None and row_date >= training_start:
+                        archived_training_rows.append(row)
+            ml_model, probability_calibrator, cache_hit = train_models_cached(
+                archived_training_rows,
+                training_started_at=str(ml_training_started_at),
+            )
+            ratings_map["_ml_model"] = ml_model
+            ratings_map["_probability_calibrator"] = probability_calibrator
+            ratings_map["_ml_training_cache_hit"] = cache_hit
         except Exception as exc:
             ratings_map["_ml_model"] = {
                 "enabled": False, "reason": f"training_data_unavailable:{type(exc).__name__}"
