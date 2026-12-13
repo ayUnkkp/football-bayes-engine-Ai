@@ -2060,13 +2060,14 @@
     }
 
     function buildFinishedTopAndComparisonHTML(m, snaps, ev) {
-      if (!ev.hasSnaps) {
-        return `
-          <div class="p-4 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-300">
-            终场赛果：<strong class="text-white">${ev.actualLabel}（${ev.hs} - ${ev.as}）</strong>。
-          </div>
-        `;
-      }
+      // The final score is a fact and must remain visible regardless of whether
+      // a valid post-lineup prediction snapshot is available.
+      const actualResultHTML = `
+        <div class="p-4 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-300">
+          终场赛果：<strong class="text-white">${ev.actualLabel}（${ev.hs} - ${ev.as}）</strong>。
+        </div>
+      `;
+      if (!ev.hasSnaps) return actualResultHTML;
 
       const fin = ev.finalSnap;
       const pHf = Number(fin.prob_home || 0);
@@ -2084,6 +2085,7 @@
         : `${ev.exactKey}`;
 
       return `
+        ${actualResultHTML}
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
           <div class="p-3 sm:p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-1">
             <div class="flex items-center justify-between text-[11px] text-slate-400">
@@ -2284,6 +2286,21 @@
       if (detailLabel && detailMatch) detailLabel.textContent = getPreMatchDateLabel(detailMatch);
       const detailCountdown = document.querySelector("[data-detail-match-countdown]");
       if (detailCountdown && detailMatch) detailCountdown.textContent = getPreMatchCountdown(detailMatch);
+
+      // The selected match detail has its own clock node; it was not included in
+      // the list-card refresh below, so its display froze at the value rendered on entry.
+      const detailClock = document.querySelector("[data-detail-match-clock]");
+      if (detailClock && detailMatch) {
+        const detailStatus = String(detailMatch.status || "").toUpperCase();
+        if (detailStatus === "IN_PLAY") {
+          detailClock.textContent = getMatchClockText(detailMatch);
+        } else if (detailStatus === "PAUSED") {
+          detailClock.textContent = "中场休息";
+        } else if (detailStatus === "FINISHED") {
+          detailClock.textContent = "全场结束";
+        }
+      }
+
       document.querySelectorAll("[data-match-clock]").forEach(node => {
         const card = node.closest("[data-match-id]");
         const matchId = card?.getAttribute("data-match-id");
@@ -3140,12 +3157,112 @@
       });
 
       const chartCanvas = document.getElementById("probTrendChart");
-      // 移动端禁用画布区域的手势缩放/拖动，避免误触把时间轴跳到任意区间。
-      // 保留页面纵向滚动；缩放只通过图表上方的 + / − / 重置按钮完成。
       if (chartCanvas) {
+        // Keep vertical page scrolling native. Handle deliberate horizontal drags
+        // and two-finger pinch ourselves so a light tap never changes the viewport.
         chartCanvas.style.touchAction = "pan-y";
         chartCanvas.style.userSelect = "none";
         chartCanvas.style.webkitUserSelect = "none";
+
+        let touchStart = null;
+        let pinchStart = null;
+        let gestureMode = null;
+        const pointDistance = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+        const pointCenterX = (a, b) => (a.clientX + b.clientX) / 2;
+        const clampView = () => {
+          const total = Math.max(1, probChartDataContext.snaps.length - 1);
+          const range = Math.max(2, Math.min(total, viewMax - viewMin));
+          if (viewMin < 0) { viewMax -= viewMin; viewMin = 0; }
+          if (viewMax > total) { viewMin -= viewMax - total; viewMax = total; }
+          viewMin = Math.max(0, viewMin);
+          viewMax = Math.min(total, Math.max(viewMin + Math.min(2, total), viewMax));
+          if (viewMax - viewMin > total) { viewMin = 0; viewMax = total; }
+        };
+        const applyGestureView = () => {
+          clampView();
+          applyView();
+        };
+
+        chartCanvas.ontouchstart = (event) => {
+          if (event.touches.length >= 2) {
+            const a = event.touches[0], b = event.touches[1];
+            const distance = pointDistance(a, b);
+            // Reject degenerate starts when the two contacts land almost on
+            // top of each other; they make the first tiny movement look like
+            // an enormous zoom ratio.
+            pinchStart = distance >= 36 ? {
+              distance,
+              min: viewMin,
+              max: viewMax,
+              center: pointCenterX(a, b),
+            } : null;
+            gestureMode = pinchStart ? "pinch-pending" : null;
+            touchStart = null;
+          } else if (event.touches.length === 1) {
+            const t = event.touches[0];
+            touchStart = { x: t.clientX, y: t.clientY, min: viewMin, max: viewMax, moved: false };
+            gestureMode = null;
+          }
+        };
+        chartCanvas.ontouchmove = (event) => {
+          if (event.touches.length >= 2 && pinchStart) {
+            event.preventDefault();
+            const distance = pointDistance(event.touches[0], event.touches[1]);
+            // Ignore finger jitter and never allow a single gesture to jump
+            // directly from the full chart to the minimum zoom range.
+            if (Math.abs(distance - pinchStart.distance) < Math.max(12, pinchStart.distance * 0.06)) return;
+            const ratio = distance / pinchStart.distance;
+            const total = Math.max(1, probChartDataContext.snaps.length - 1);
+            const startRange = Math.max(2, pinchStart.max - pinchStart.min);
+            const nextRange = Math.max(2, Math.min(total, startRange / ratio));
+            const chartArea = probChartInstance?.chartArea;
+            const rect = chartCanvas.getBoundingClientRect();
+            const plotLeft = rect.left + (chartArea?.left || 0);
+            const plotWidth = Math.max(1, chartArea?.width || rect.width);
+            const anchorRatio = Math.max(0, Math.min(1,
+              (pinchStart.center - plotLeft) / plotWidth
+            ));
+            const anchor = pinchStart.min + startRange * anchorRatio;
+            viewMin = anchor - nextRange * anchorRatio;
+            viewMax = viewMin + nextRange;
+            applyGestureView();
+            gestureMode = "pinch";
+            return;
+          }
+          if (event.touches.length === 1 && touchStart) {
+            const t = event.touches[0];
+            const dx = t.clientX - touchStart.x;
+            const dy = t.clientY - touchStart.y;
+            if (!gestureMode && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+              gestureMode = "pan";
+            }
+            if (gestureMode === "pan") {
+              event.preventDefault();
+              const chartArea = probChartInstance?.chartArea;
+              const plotWidth = Math.max(1, chartArea?.width || chartCanvas.getBoundingClientRect().width);
+              const shift = -(dx / plotWidth) * (touchStart.max - touchStart.min);
+              viewMin = touchStart.min + shift;
+              viewMax = touchStart.max + shift;
+              applyGestureView();
+            }
+          }
+        };
+        chartCanvas.ontouchend = (event) => {
+          if (event.touches.length < 2) pinchStart = null;
+          if (event.touches.length === 0) {
+            touchStart = null;
+            gestureMode = null;
+          } else if (event.touches.length === 1) {
+            const t = event.touches[0];
+            touchStart = { x: t.clientX, y: t.clientY, min: viewMin, max: viewMax, moved: false };
+            gestureMode = null;
+          }
+        };
+        chartCanvas.ontouchcancel = () => {
+          touchStart = null;
+          pinchStart = null;
+          gestureMode = null;
+        };
       }
     }
 

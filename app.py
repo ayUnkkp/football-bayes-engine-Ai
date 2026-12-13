@@ -5747,6 +5747,7 @@ async def execute_single_match_update(
     need_summary = False
     trigger_reason = ""
     narrative_mode = "LIVE_TICK"
+    due_periodic_node = None
 
     completed_auto_modes = {
         str(get_snap_meta(s).get("narrative_mode") or "")
@@ -5755,20 +5756,28 @@ async def execute_single_match_update(
 
     # 固定周期节点单独记账，不能用“最后一条自动快照”的分钟代替。
     # 进球/红牌/换人等事件快照不应吞掉尚未完成的15分钟节点。
-    completed_periodic_buckets = set()
+    # 固定比赛分钟节点：15/30/45/60/75。逐个记账，绝不使用15分钟分桶。
+    # 若 /tick 漏跑，下一次轮询按顺序补齐尚未完成的节点。
+    periodic_nodes = (15, 30, 45, 60, 75)
+    completed_periodic_nodes = set()
     for snap in auto_snaps:
         snap_meta = get_snap_meta(snap)
-        saved_buckets = snap_meta.get("completed_periodic_buckets") or []
-        if isinstance(saved_buckets, list):
-            for bucket in saved_buckets:
+        saved_nodes = snap_meta.get("completed_periodic_nodes") or []
+        if isinstance(saved_nodes, list):
+            for node in saved_nodes:
                 try:
-                    completed_periodic_buckets.add(int(bucket))
+                    node = int(node)
+                    if node in periodic_nodes:
+                        completed_periodic_nodes.add(node)
                 except (TypeError, ValueError):
                     continue
-        # 兼容升级前已生成的周期快照。
+        # 兼容旧版周期快照：根据快照实际比赛分钟还原对应固定节点。
         if "15分钟周期战况更新" in str(snap.get("stage_label") or ""):
             try:
-                completed_periodic_buckets.add(max(0, int(snap.get("minute") or 0) // 15))
+                snap_minute = int(snap.get("minute") or 0)
+                legacy_node = (snap_minute // 15) * 15
+                if legacy_node in periodic_nodes:
+                    completed_periodic_nodes.add(legacy_node)
             except (TypeError, ValueError):
                 pass
 
@@ -6236,12 +6245,15 @@ async def execute_single_match_update(
         score_changed = (home_score, away_score) != prev_score_pair
         status_changed = prev_match.get("status") != norm_status
         last_min = int(last_auto_snap.get("minute") or 0) if last_auto_snap else 0
-        current_period_bucket = max(0, minute_val // 15)
+        pending_periodic_nodes = [
+            node for node in periodic_nodes
+            if minute_val >= node and node not in completed_periodic_nodes
+        ]
         periodic_live_tick = (
-            norm_status == "IN_PLAY"
-            and minute_val >= 15
-            and current_period_bucket not in completed_periodic_buckets
+            norm_status in ("IN_PLAY", "PAUSED")
+            and bool(pending_periodic_nodes)
         )
+        due_periodic_node = pending_periodic_nodes[0] if pending_periodic_nodes else None
         late_game_tick = norm_status == "IN_PLAY" and minute_val >= 75 and minute_val != last_min
         halftime_tick = norm_status == "PAUSED" and (
             status_changed or "HALFTIME" not in completed_auto_modes
@@ -6353,20 +6365,23 @@ async def execute_single_match_update(
             last_min = int(last_auto_snap.get("minute") or 0) if last_auto_snap else 0
             # 固定节点按比赛时间分桶，并独立记录完成情况。
             # 事件快照即使发生在15'节点附近，也不会替代周期节点快照。
-            current_period_bucket = max(0, minute_val // 15)
+            pending_periodic_nodes = [
+                node for node in periodic_nodes
+                if minute_val >= node and node not in completed_periodic_nodes
+            ]
             periodic_live_tick = (
-                norm_status == "IN_PLAY"
-                and minute_val >= 15
-                and current_period_bucket not in completed_periodic_buckets
+                norm_status in ("IN_PLAY", "PAUSED")
+                and bool(pending_periodic_nodes)
             )
-            late_game_tick = (minute_val >= 75 and minute_val != last_min)
+            due_periodic_node = pending_periodic_nodes[0] if pending_periodic_nodes else None
+            late_game_tick = (
+                norm_status == "IN_PLAY"
+                and minute_val > 75
+                and minute_val != last_min
+                and not periodic_live_tick
+            )
 
-            if norm_status == "PAUSED" and (
-                status_changed or "HALFTIME" not in completed_auto_modes
-            ):
-                trigger_reason = "中场复盘与下半场预测"
-                narrative_mode = "HALFTIME"
-            elif new_events:
+            if new_events:
                 types_present = {e["type"] for e in new_events}
                 has_injury = any(e.get("is_injury") for e in new_events)
                 if "goal" in types_present:
@@ -6407,11 +6422,17 @@ async def execute_single_match_update(
                 # 首次在第1-45分钟识别到 IN_PLAY，不能误报为下半场开球。
                 trigger_reason = "下半场开球节点"
                 narrative_mode = "LIVE_TICK"
+            elif periodic_live_tick:
+                # 重大事件、比分变化和下半场开球优先；固定节点随后补齐，不会被事件吞掉。
+                trigger_reason = f"{due_periodic_node}分钟固定节点战况更新 ({clock_label})"
+                narrative_mode = "LIVE_TICK"
+            elif norm_status == "PAUSED" and (
+                status_changed or "HALFTIME" not in completed_auto_modes
+            ):
+                trigger_reason = "中场复盘与下半场预测"
+                narrative_mode = "HALFTIME"
             elif late_game_tick:
                 trigger_reason = f"尾声阶段战况 ({clock_label})"
-                narrative_mode = "LIVE_TICK"
-            elif periodic_live_tick:
-                trigger_reason = f"15分钟周期战况更新 ({clock_label})"
                 narrative_mode = "LIVE_TICK"
             else:
                 return None
@@ -6726,10 +6747,14 @@ async def execute_single_match_update(
 
     # 仅在本次确实由固定15分钟节点触发时，才将该节点标记为完成。
     # 其他滚球事件快照只继承完成记录，不会提前占用周期节点。
-    if narrative_mode == "LIVE_TICK" and trigger_reason.startswith("15分钟周期战况更新"):
-        completed_periodic_buckets.add(max(0, minute_val // 15))
+    if (
+        narrative_mode == "LIVE_TICK"
+        and due_periodic_node is not None
+        and trigger_reason.startswith(f"{due_periodic_node}分钟固定节点战况更新")
+    ):
+        completed_periodic_nodes.add(due_periodic_node)
     meta_payload: Dict[str, Any] = {
-        "completed_periodic_buckets": sorted(completed_periodic_buckets),
+        "completed_periodic_nodes": sorted(completed_periodic_nodes),
         "is_manual_force": bool(is_manual_force),
         "ai_status": ai_status,
         "clock_label": clock_label,
