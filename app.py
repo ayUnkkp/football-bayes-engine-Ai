@@ -5490,7 +5490,7 @@ async def fetch_existing_data(
             headers=supa_headers(),
         ),
         client.get(
-            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.desc&limit=3000",
+            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=match_id.asc,created_at.asc&limit=3000",
             headers=supa_headers(),
         ),
         client.get(
@@ -5525,9 +5525,9 @@ async def fetch_existing_data(
 
     snaps_map: Dict[str, List[dict]] = {}
     if s_res.status_code == 200:
-        # Fetch the newest global window, then restore chronological order per match.
-        # Downstream consumers intentionally use reversed(snaps) to find the newest.
-        for row in reversed(s_res.json()):
+        # Query is ordered by (match_id, created_at) to use the composite index.
+        # Keep each match's snapshots chronological; consumers use reversed(snaps) for newest.
+        for row in s_res.json():
             snaps_map.setdefault(row["match_id"], []).append(row)
 
     ratings_map: Dict[str, dict] = {}
