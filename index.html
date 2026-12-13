@@ -556,9 +556,10 @@
       const ids = [...new Set((matchIds || []).filter(Boolean).map(String))];
       if (!ids.length) return [];
       const chunks = [];
-      for (let i = 0; i < ids.length; i += 20) chunks.push(ids.slice(i, i + 20));
+      // Wider ID batches reduce REST round-trips while keeping only latest-probability fields.
+      for (let i = 0; i < ids.length; i += 40) chunks.push(ids.slice(i, i + 40));
       const groupedRows = [];
-      const concurrency = 4;
+      const concurrency = 2;
       for (let i = 0; i < chunks.length; i += concurrency) {
         const batch = chunks.slice(i, i + concurrency);
         const results = await Promise.all(batch.map(async chunk => {
