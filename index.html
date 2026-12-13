@@ -3140,12 +3140,103 @@
       });
 
       const chartCanvas = document.getElementById("probTrendChart");
-      // 移动端禁用画布区域的手势缩放/拖动，避免误触把时间轴跳到任意区间。
-      // 保留页面纵向滚动；缩放只通过图表上方的 + / − / 重置按钮完成。
       if (chartCanvas) {
+        // Keep vertical page scrolling native. Handle deliberate horizontal drags
+        // and two-finger pinch ourselves so a light tap never changes the viewport.
         chartCanvas.style.touchAction = "pan-y";
         chartCanvas.style.userSelect = "none";
         chartCanvas.style.webkitUserSelect = "none";
+
+        let touchStart = null;
+        let pinchStart = null;
+        let gestureMode = null;
+        const pointDistance = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+        const pointCenterX = (a, b) => (a.clientX + b.clientX) / 2;
+        const clampView = () => {
+          const total = Math.max(1, probChartDataContext.snaps.length - 1);
+          const range = Math.max(2, Math.min(total, viewMax - viewMin));
+          if (viewMin < 0) { viewMax -= viewMin; viewMin = 0; }
+          if (viewMax > total) { viewMin -= viewMax - total; viewMax = total; }
+          viewMin = Math.max(0, viewMin);
+          viewMax = Math.min(total, Math.max(viewMin + Math.min(2, total), viewMax));
+          if (viewMax - viewMin > total) { viewMin = 0; viewMax = total; }
+        };
+        const applyGestureView = () => {
+          clampView();
+          applyView();
+        };
+
+        chartCanvas.ontouchstart = (event) => {
+          if (event.touches.length >= 2) {
+            const a = event.touches[0], b = event.touches[1];
+            const distance = Math.max(1, pointDistance(a, b));
+            pinchStart = {
+              distance,
+              min: viewMin,
+              max: viewMax,
+              center: pointCenterX(a, b),
+            };
+            gestureMode = "pinch";
+            touchStart = null;
+          } else if (event.touches.length === 1) {
+            const t = event.touches[0];
+            touchStart = { x: t.clientX, y: t.clientY, min: viewMin, max: viewMax, moved: false };
+            gestureMode = null;
+          }
+        };
+        chartCanvas.ontouchmove = (event) => {
+          if (event.touches.length >= 2 && pinchStart) {
+            event.preventDefault();
+            const distance = Math.max(1, pointDistance(event.touches[0], event.touches[1]));
+            const ratio = distance / pinchStart.distance;
+            const total = Math.max(1, probChartDataContext.snaps.length - 1);
+            const startRange = Math.max(2, pinchStart.max - pinchStart.min);
+            const nextRange = Math.max(2, Math.min(total, startRange / ratio));
+            const anchorRatio = Math.max(0, Math.min(1,
+              (pinchStart.center - (chartCanvas.getBoundingClientRect().left)) /
+              Math.max(1, chartCanvas.getBoundingClientRect().width)
+            ));
+            const anchor = pinchStart.min + startRange * anchorRatio;
+            viewMin = anchor - nextRange * anchorRatio;
+            viewMax = viewMin + nextRange;
+            applyGestureView();
+            gestureMode = "pinch";
+            return;
+          }
+          if (event.touches.length === 1 && touchStart) {
+            const t = event.touches[0];
+            const dx = t.clientX - touchStart.x;
+            const dy = t.clientY - touchStart.y;
+            if (!gestureMode && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+              gestureMode = "pan";
+            }
+            if (gestureMode === "pan") {
+              event.preventDefault();
+              const chartArea = probChartInstance?.chartArea;
+              const plotWidth = Math.max(1, chartArea?.width || chartCanvas.getBoundingClientRect().width);
+              const shift = -(dx / plotWidth) * (touchStart.max - touchStart.min);
+              viewMin = touchStart.min + shift;
+              viewMax = touchStart.max + shift;
+              applyGestureView();
+            }
+          }
+        };
+        chartCanvas.ontouchend = (event) => {
+          if (event.touches.length < 2) pinchStart = null;
+          if (event.touches.length === 0) {
+            touchStart = null;
+            gestureMode = null;
+          } else if (event.touches.length === 1) {
+            const t = event.touches[0];
+            touchStart = { x: t.clientX, y: t.clientY, min: viewMin, max: viewMax, moved: false };
+            gestureMode = null;
+          }
+        };
+        chartCanvas.ontouchcancel = () => {
+          touchStart = null;
+          pinchStart = null;
+          gestureMode = null;
+        };
       }
     }
 
