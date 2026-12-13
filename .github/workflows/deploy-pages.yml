@@ -1,6 +1,6 @@
 name: Deploy both websites
-# Rebuild the combined Pages site when main-site/index.html changes; this workflow
-# also runs on dfis-rebuild pushes so it can publish the current main-site snapshot.
+# Publish the verified pre-17:49 dashboard baseline from main.
+# This workflow also deploys the separate dfis-rebuild frontend.
 # Includes the latest-first probability loading path.
 # Include queued manual force-update retry handling.
 
