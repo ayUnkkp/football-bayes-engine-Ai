@@ -219,17 +219,6 @@ def supa_headers() -> Dict[str, str]:
     }
 
 
-def supa_minimal_write_headers() -> Dict[str, str]:
-    # Hot-path PATCHes do not consume returned rows. Avoid forcing PostgREST
-    # to SELECT/serialize the updated row after every write.
-    return {
-        "apikey": SUPABASE_KEY,
-        "Authorization": f"Bearer {SUPABASE_KEY}",
-        "Content-Type": "application/json",
-        "Prefer": "return=minimal",
-    }
-
-
 async def sync_finished_match_to_canonical_table(
     client: httpx.AsyncClient,
     match_row: Dict[str, Any],
@@ -5483,16 +5472,14 @@ def estimate_base_lambdas(
 
 async def fetch_existing_data(
     client: httpx.AsyncClient,
-    include_all_snapshots: bool = True,
 ) -> Tuple[Dict[str, dict], Dict[str, List[dict]], Dict[str, dict]]:
-    # Match rows and compact model state are small and needed every tick.
-    # Historical probability timelines are immutable after finalization, so the
-    # live scheduler only loads snapshots for active/upcoming matches, recent
-    # finished matches (player-stat backfill), and finished matches still
-    # waiting for post-match learning.
-    m_res, r_res, f_res, c_res, epoch_res, ledger_res, archive_res = await asyncio.gather(
+    m_res, s_res, r_res, f_res, c_res, epoch_res, ledger_res, archive_res = await asyncio.gather(
         client.get(
             f"{SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=300",
+            headers=supa_headers(),
+        ),
+        client.get(
+            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.desc&limit=3000",
             headers=supa_headers(),
         ),
         client.get(
@@ -5526,48 +5513,11 @@ async def fetch_existing_data(
             matches_map[row["match_id"]] = row
 
     snaps_map: Dict[str, List[dict]] = {}
-    if include_all_snapshots:
-        s_res = await client.get(
-            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=match_id.asc,created_at.asc&limit=3000",
-            headers=supa_headers(),
-        )
-        if s_res.status_code == 200:
-            for row in s_res.json():
-                snaps_map.setdefault(row["match_id"], []).append(row)
-    else:
-        now_utc = datetime.now(timezone.utc)
-        recent_cutoff = now_utc - timedelta(hours=36)
-        needed_ids: List[str] = []
-        for match_id, row in matches_map.items():
-            status = str(row.get("status") or "").upper()
-            is_unlearned = status == "FINISHED" and not bool(row.get("is_learned"))
-            is_recent_finished = False
-            if status == "FINISHED":
-                try:
-                    match_dt = _parse_iso_utc(str(row.get("match_date") or ""))
-                    is_recent_finished = bool(match_dt and match_dt >= recent_cutoff)
-                except Exception:
-                    is_recent_finished = False
-            if status != "FINISHED" or is_unlearned or is_recent_finished:
-                needed_ids.append(str(match_id))
-
-        # Chunk the IN filter so PostgREST URLs stay small and each relevant
-        # match keeps its full chronological snapshot timeline.
-        for offset in range(0, len(needed_ids), 20):
-            chunk = needed_ids[offset:offset + 20]
-            in_ids = ",".join(
-                f'"{urllib.parse.quote(match_id, safe="")}"'
-                for match_id in chunk
-            )
-            snap_url = (
-                f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*"
-                f"&match_id=in.({in_ids})"
-                f"&order=match_id.asc,created_at.asc&limit=3000"
-            )
-            snap_resp = await client.get(snap_url, headers=supa_headers())
-            if snap_resp.status_code == 200:
-                for row in snap_resp.json():
-                    snaps_map.setdefault(row["match_id"], []).append(row)
+    if s_res.status_code == 200:
+        # Fetch the newest global window, then restore chronological order per match.
+        # Downstream consumers intentionally use reversed(snaps) to find the newest.
+        for row in reversed(s_res.json()):
+            snaps_map.setdefault(row["match_id"], []).append(row)
 
     ratings_map: Dict[str, dict] = {}
     if r_res.status_code == 200:
@@ -5917,7 +5867,7 @@ async def execute_single_match_update(
         try:
             clock_resp = await client.patch(
                 f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_id}",
-                headers=supa_minimal_write_headers(),
+                headers=supa_headers(),
                 json=clock_patch,
             )
             clock_resp.raise_for_status()
@@ -5994,7 +5944,7 @@ async def execute_single_match_update(
                             )
                             stats_patch = await client.patch(
                                 f"{SUPABASE_URL}/rest/v1/prediction_snapshots?{snap_filter}",
-                                headers=supa_minimal_write_headers(),
+                                headers=supa_headers(),
                                 json={"top_scores": latest_top_scores},
                             )
                             ensure_successful_writes(
@@ -6048,7 +5998,7 @@ async def execute_single_match_update(
                             )
                             final_patch = await client.patch(
                                 f"{SUPABASE_URL}/rest/v1/prediction_snapshots?{final_filter}",
-                                headers=supa_minimal_write_headers(),
+                                headers=supa_headers(),
                                 json={"top_scores": final_top_scores},
                             )
                             ensure_successful_writes(
@@ -6937,7 +6887,7 @@ async def execute_single_match_update(
     # snapshot insert. A dedupe loser must not overwrite the winner's summary.
     match_response = await client.patch(
         f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_id}",
-        headers=supa_minimal_write_headers(),
+        headers=supa_headers(),
         json=patch_body,
     )
     ensure_successful_writes((("matches_history patch", match_response),), match_id)
@@ -7664,9 +7614,7 @@ async def _run_tick_impl():
     errors: List[str] = []
 
     async with httpx.AsyncClient(timeout=90.0) as client:
-        existing_matches, existing_snaps, ratings_map = await fetch_existing_data(
-            client, include_all_snapshots=False
-        )
+        existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client)
         print(
             "DFIS_TICK_LOADED",
             {
