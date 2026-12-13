@@ -7413,10 +7413,25 @@ async def _force_match_update_impl(
                         pass
                     return None
 
-            probe_results = await asyncio.gather(
-                *[probe_summary(slug, cn) for slug, cn in ordered_leagues]
-            )
-            hit = next((r for r in probe_results if r is not None), None)
+            # Return as soon as any league resolves this ESPN event. The previous
+            # gather() waited for every league probe (up to ~30 requests x 6s),
+            # even when the first, database-matched league had already succeeded.
+            probe_tasks = [
+                asyncio.create_task(probe_summary(slug, cn))
+                for slug, cn in ordered_leagues
+            ]
+            hit = None
+            try:
+                for completed_probe in asyncio.as_completed(probe_tasks):
+                    candidate = await completed_probe
+                    if candidate is not None:
+                        hit = candidate
+                        break
+            finally:
+                for task in probe_tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*probe_tasks, return_exceptions=True)
             if hit:
                 league_slug, league_cn, sum_json, header_comps = hit
                 synthetic_ev = {
