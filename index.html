@@ -540,8 +540,9 @@
       }
       for (const [matchId, latest] of Object.entries(latestByMatch)) {
         const existing = snapshotsByMatch[matchId] || [];
-        const merged = existing.filter(s => s.created_at !== latest.created_at);
-        merged.push(latest);
+        // 若完整历史中已经有同一条快照，保留完整记录，避免轻量索引覆盖其扩展字段。
+        if (existing.some(s => s.created_at === latest.created_at)) continue;
+        const merged = [...existing, latest];
         merged.sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
         snapshotsByMatch[matchId] = merged;
       }
