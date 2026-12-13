@@ -201,6 +201,9 @@
     let selectedMatchId = null;
     let lastSnapshotFetchAt = 0;
     let snapshotFetchInFlight = null;
+    let historyStatsCache = null;
+    let historyStatsCacheInFlight = null;
+    const fullSnapshotsLoaded = new Set();
     const SNAPSHOT_REFRESH_MS = 5 * 60 * 1000;
     let currentFilter = "ALL";
     let showArchivedHistory = false;
@@ -551,8 +554,136 @@
     }
 
     async function fetchAllSnapshotRows() {
-      // 历史命中率、完整时间轴仍读取全部快照，但只在首屏概率已经显示后后台执行。
+      // 仅用于首次建立历史统计缓存；后续刷新不再全量读取历史快照。
       return await fetchAllSupabaseRows("prediction_snapshots", "*", "created_at.asc");
+    }
+
+    async function fetchSnapshotsForMatchIds(matchIds) {
+      const ids = [...new Set((matchIds || []).filter(Boolean).map(String))];
+      const grouped = {};
+      for (let i = 0; i < ids.length; i += 15) {
+        const chunk = ids.slice(i, i + 15);
+        const inValue = chunk.map(id => `"${id.replace(/"/g, "")}"`).join(",");
+        const url = `${SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&match_id=in.(${encodeURIComponent(inValue)})&order=created_at.asc&limit=1000`;
+        const response = await fetch(url, { headers: headersSupa(), cache: "no-store" });
+        if (!response.ok) throw new Error(`比赛快照批量读取 HTTP ${response.status}`);
+        const rows = await response.json();
+        for (const row of (Array.isArray(rows) ? rows : [])) {
+          if (!grouped[row.match_id]) grouped[row.match_id] = [];
+          grouped[row.match_id].push(row);
+        }
+      }
+      return grouped;
+    }
+
+    async function ensureMatchSnapshotsLoaded(matchId) {
+      if (!matchId || fullSnapshotsLoaded.has(matchId)) return;
+      const existing = snapshotsByMatch[matchId] || [];
+      const rows = await fetchSnapshotsForMatchIds([matchId]);
+      const full = rows[matchId] || [];
+      if (full.length) {
+        snapshotsByMatch[matchId] = full;
+      } else if (!existing.length) {
+        snapshotsByMatch[matchId] = [];
+      }
+      fullSnapshotsLoaded.add(matchId);
+      if (selectedMatchId === matchId) renderDetailPanel();
+    }
+
+    async function readHistoryStatsCache() {
+      const url = `${SUPABASE_URL}/rest/v1/dashboard_stats_cache?select=payload,updated_at&cache_key=eq.history_summary&limit=1`;
+      const response = await fetch(url, { headers: headersSupa(), cache: "no-store" });
+      if (!response.ok) throw new Error(`历史统计缓存读取 HTTP ${response.status}`);
+      const rows = await response.json();
+      return Array.isArray(rows) && rows[0]?.payload ? rows[0].payload : null;
+    }
+
+    async function writeHistoryStatsCache(payload) {
+      const response = await fetch(`${SUPABASE_URL}/rest/v1/dashboard_stats_cache?on_conflict=cache_key`, {
+        method: "POST",
+        headers: { ...headersSupa(), Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: JSON.stringify([{ cache_key: "history_summary", payload, updated_at: new Date().toISOString() }])
+      });
+      if (!response.ok) throw new Error(`历史统计缓存写入 HTTP ${response.status}`);
+    }
+
+    async function loadOrUpdateHistoryStatsCache() {
+      if (historyStatsCacheInFlight) return historyStatsCacheInFlight;
+      historyStatsCacheInFlight = (async () => {
+        let payload = await readHistoryStatsCache();
+        if (!payload || payload.version !== 1) {
+          // 仅首次初始化做一次历史回填，结果持久化到 Supabase。
+          const allRows = await fetchAllSnapshotRows();
+          applyLoadedSnapshots(allRows, false);
+          const checked = [];
+          const evaluations = [];
+          const finished = (allMatches || []).filter(m => m.status === "FINISHED");
+          for (const match of finished) {
+            const snaps = snapshotsByMatch[match.match_id] || [];
+            if (!snaps.length) continue;
+            checked.push(match.match_id);
+            const ev = evaluateFinishedMatch(match, snaps);
+            if (ev.hasSnaps) evaluations.push(packHistoryEvaluation(match, ev));
+          }
+          payload = { version: 1, checkedMatchIds: checked, evaluations };
+          await writeHistoryStatsCache(payload);
+        } else {
+          const checked = new Set(payload.checkedMatchIds || []);
+          const cachedById = new Map((payload.evaluations || []).map(x => [x.match.match_id, x]));
+          const pending = (allMatches || []).filter(m => m.status === "FINISHED" &&
+            (!checked.has(m.match_id) || (cachedById.has(m.match_id) &&
+              (cachedById.get(m.match_id).match.home_score !== m.home_score ||
+               cachedById.get(m.match_id).match.away_score !== m.away_score))));
+          if (pending.length) {
+            const groups = await fetchSnapshotsForMatchIds(pending.map(m => m.match_id));
+            const checkedIds = new Set(payload.checkedMatchIds || []);
+            const evaluations = new Map((payload.evaluations || []).map(x => [x.match.match_id, x]));
+            for (const match of pending) {
+              const snaps = groups[match.match_id] || [];
+              if (!snaps.length) continue;
+              checkedIds.add(match.match_id);
+              const ev = evaluateFinishedMatch(match, snaps);
+              if (ev.hasSnaps) evaluations.set(match.match_id, packHistoryEvaluation(match, ev));
+              else evaluations.delete(match.match_id);
+            }
+            payload = {
+              version: 1,
+              checkedMatchIds: [...checkedIds],
+              evaluations: [...evaluations.values()]
+            };
+            await writeHistoryStatsCache(payload);
+          }
+        }
+        payload.evaluations = (payload.evaluations || []).sort((a, b) =>
+          new Date(b.match.match_date || 0).getTime() - new Date(a.match.match_date || 0).getTime());
+        historyStatsCache = payload;
+        renderHistoryStatsPanel();
+        return payload;
+      })().catch(err => {
+        console.error("历史统计缓存同步失败:", err);
+        const panel = document.getElementById("historyStatsPanel");
+        if (panel && !historyStatsCache) {
+          panel.innerHTML = '<div class="text-xs text-amber-300 p-3">历史统计缓存暂时不可用；比赛列表与预测仍可正常使用。</div>';
+        }
+        throw err;
+      }).finally(() => { historyStatsCacheInFlight = null; });
+      return historyStatsCacheInFlight;
+    }
+
+    function packHistoryEvaluation(match, ev) {
+      return {
+        match: {
+          match_id: match.match_id, match_date: match.match_date,
+          home_team: match.home_team, away_team: match.away_team,
+          home_score: match.home_score, away_score: match.away_score
+        },
+        ev: {
+          hs: ev.hs, as: ev.as, hitInitial: ev.hitInitial,
+          pred0Label: ev.pred0Label, surpriseTag: ev.surpriseTag,
+          surpriseType: ev.surpriseType, isUnderdogWin: ev.isUnderdogWin,
+          exactRank0: ev.exactRank0
+        }
+      };
     }
 
     function applyLatestSnapshotIndex(rows) {
@@ -576,37 +707,19 @@
 
     let loadAllDataInFlight = null;
 
-    function applyLoadedSnapshots(snapsData) {
+    function applyLoadedSnapshots(snapsData, replaceAll = true) {
       if (!Array.isArray(snapsData)) return;
-      const nextSnapshotsByMatch = {};
-      for (const snap of snapsData) {
-        if (!nextSnapshotsByMatch[snap.match_id]) nextSnapshotsByMatch[snap.match_id] = [];
-        nextSnapshotsByMatch[snap.match_id].push(snap);
-      }
-      snapshotsByMatch = nextSnapshotsByMatch;
-
-      // 历史统计独立渲染；即使某条旧档案导致统计组件异常，也不能让顶部区域永久停留在加载态。
-      lastSnapshotFetchAt = Date.now();
-      try {
-        renderHistoryStatsPanel();
-      } catch (renderErr) {
-        console.error("历史统计面板渲染失败:", renderErr);
-        const panel = document.getElementById("historyStatsPanel");
-        const finishedCount = (allMatches || []).filter(m => m.status === "FINISHED").length;
-        const snapshotCount = Array.isArray(snapsData) ? snapsData.length : 0;
-        if (panel) {
-          panel.innerHTML = `
-            <div class="p-3.5 rounded-2xl bg-slate-900/70 border border-amber-700/50 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div class="text-slate-200 font-medium">📊 历史战绩统计总览</div>
-              <div class="text-slate-400">历史数据已加载：${finishedCount} 场完赛 · ${snapshotCount} 条预测快照。统计面板正在恢复，比赛列表与预测数据不受影响。</div>
-            </div>`;
+      if (replaceAll) {
+        const nextSnapshotsByMatch = {};
+        for (const snap of snapsData) {
+          if (!nextSnapshotsByMatch[snap.match_id]) nextSnapshotsByMatch[snap.match_id] = [];
+          nextSnapshotsByMatch[snap.match_id].push(snap);
         }
+        snapshotsByMatch = { ...snapshotsByMatch, ...nextSnapshotsByMatch };
       }
+      lastSnapshotFetchAt = Date.now();
       lastFinishedDetailRenderKey = null;
       if (selectedMatchId) renderDetailPanel();
-      const syncEl = document.getElementById("lastSyncText");
-      if (syncEl) syncEl.textContent =
-        `比赛与历史统计均已同步 · ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
     }
 
     async function loadAllData(manual = false) {
@@ -651,39 +764,9 @@
           }
 
           syncResponsiveContainers();
-          if (!lastSnapshotFetchAt) {
-            const finishedCount = allMatches.filter(m => m.status === "FINISHED").length;
-            document.getElementById("historyStatsPanel").innerHTML = `
-              <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
-                <div class="p-3 sm:p-3.5 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-2">
-                  <div class="text-[11px] text-slate-400">首发后主方向命中率</div>
-                  <div class="text-xl font-extrabold text-slate-500 animate-pulse">计算中…</div>
-                  <div class="text-[11px] text-slate-500">正在读取完整历史预测档案</div>
-                </div>
-                <div class="p-3 sm:p-3.5 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-2">
-                  <div class="text-[11px] text-slate-400">冷门场次统计</div>
-                  <div class="text-xl font-extrabold text-slate-500 animate-pulse">统计中…</div>
-                  <div class="text-[11px] text-slate-500">${finishedCount} 场完赛记录</div>
-                </div>
-                <div class="p-3 sm:p-3.5 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-2 col-span-2 lg:col-span-1">
-                  <div class="text-[11px] text-slate-400">近期战绩表现</div>
-                  <div class="text-xl font-extrabold text-slate-500 animate-pulse">整理中…</div>
-                  <div class="text-[11px] text-slate-500">历史快照加载后自动填充</div>
-                </div>
-                <div class="p-3 sm:p-3.5 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-2 col-span-2 lg:col-span-1">
-                  <div class="text-[11px] text-slate-400">热门波胆与连中纪录</div>
-                  <div class="text-xl font-extrabold text-slate-500 animate-pulse">计算中…</div>
-                  <div class="text-[11px] text-slate-500">共 ${allMatches.length} 场比赛 · 后台同步</div>
-                </div>
-              </div>`;
-          } else {
-            try { renderHistoryStatsPanel(); }
-            catch (renderErr) {
-              console.error("历史统计面板渲染失败:", renderErr);
-              document.getElementById("historyStatsPanel").innerHTML =
-                '<div class="text-xs text-amber-300 p-3 rounded-xl bg-amber-950/30 border border-amber-800/50">历史统计组件暂时无法渲染；比赛列表与预测数据仍可使用。</div>';
-            }
-          }
+          if (historyStatsCache) renderHistoryStatsPanel();
+          else document.getElementById("historyStatsPanel").innerHTML =
+            '<div class="text-xs text-slate-400 p-3 rounded-xl bg-slate-900/70 border border-slate-800">正在读取已保存的历史统计…</div>';
           renderMatchList();
 
           const selectedMatch = (allMatches || []).find(item => item.match_id === selectedMatchId);
@@ -709,21 +792,10 @@
           if (!uiStateRestored) restoreUiStateAfterRender();
           else saveUiState();
 
-          // 快照完整分页读取仍然保留；它只在后台更新，不再卡住比赛列表。
-          const shouldRefreshSnapshots =
-            manual || !lastSnapshotFetchAt || Date.now() - lastSnapshotFetchAt >= SNAPSHOT_REFRESH_MS;
-          if (shouldRefreshSnapshots && !snapshotFetchInFlight) {
-            snapshotFetchInFlight = fetchAllSnapshotRows()
-              .then(applyLoadedSnapshots)
-              .catch(err => {
-                console.error("历史快照后台加载失败:", err);
-                const panel = document.getElementById("historyStatsPanel");
-                if (!lastSnapshotFetchAt && panel) {
-                  panel.innerHTML = '<div class="text-xs text-amber-300 p-3">历史档案暂时加载失败；比赛列表和实时预测仍可使用。</div>';
-                }
-              })
-              .finally(() => { snapshotFetchInFlight = null; });
-          }
+          // 历史统计从 Supabase 持久缓存读取；只有新完赛比赛才补读该场快照并覆盖汇总行。
+          loadOrUpdateHistoryStatsCache().catch(() => {});
+          if (selectedMatchId) ensureMatchSnapshotsLoaded(selectedMatchId).catch(err =>
+            console.error("当前比赛完整快照加载失败:", err));
         } catch (err) {
           console.error("loadAllData 失败:", err);
           document.getElementById("lastSyncText").textContent = "同步失败";
@@ -1176,14 +1248,11 @@
         .filter(m => m.status === "FINISHED")
         .sort((a, b) => new Date(b.match_date || 0).getTime() - new Date(a.match_date || 0).getTime());
 
-      const evaluatedList = [];
-      for (const m of finishedMatches) {
-        const snaps = snapshotsByMatch[m.match_id] || [];
-        const ev = evaluateFinishedMatch(m, snaps);
-        if (ev.hasSnaps) {
-          evaluatedList.push({ match: m, ev });
-        }
-      }
+      const evaluatedList = Array.isArray(historyStatsCache?.evaluations)
+        ? historyStatsCache.evaluations
+            .map(item => ({ match: item.match, ev: item.ev }))
+            .sort((a, b) => new Date(b.match.match_date || 0).getTime() - new Date(a.match.match_date || 0).getTime())
+        : [];
 
       if (evaluatedList.length === 0) {
         panel.innerHTML = `
@@ -1486,6 +1555,7 @@
       syncResponsiveContainers();
       renderMatchList();
       renderDetailPanel();
+      ensureMatchSnapshotsLoaded(matchId).catch(err => console.error("比赛时间轴加载失败:", err));
       saveUiState();
 
       if (userTriggered) {
