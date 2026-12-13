@@ -5485,6 +5485,7 @@ def estimate_base_lambdas(
 
 async def fetch_existing_data(
     client: httpx.AsyncClient,
+    include_all_snapshots: bool = True,
 ) -> Tuple[Dict[str, dict], Dict[str, List[dict]], Dict[str, dict]]:
     # Keep background refreshes from exhausting PostgREST's shared connection pool.
     # All datasets and row limits remain unchanged; only the request burst is bounded.
@@ -5494,12 +5495,12 @@ async def fetch_existing_data(
         async with db_read_semaphore:
             return await client.get(url, headers=supa_headers())
 
-    m_res, s_res, r_res, f_res, c_res, epoch_res, ledger_res, archive_res = await asyncio.gather(
+    # The scheduler does not need immutable historical timelines for every finished
+    # match on every minute tick. Keep the full-history mode for manual/admin flows,
+    # but load only operationally relevant snapshots in the recurring scheduler.
+    m_res, r_res, f_res, c_res, epoch_res, ledger_res, archive_res = await asyncio.gather(
         bounded_db_read(
             f"{SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=300"
-        ),
-        bounded_db_read(
-            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.desc&limit=3000"
         ),
         bounded_db_read(
             f"{SUPABASE_URL}/rest/v1/team_ratings?select=*&limit=1000"
@@ -5526,11 +5527,45 @@ async def fetch_existing_data(
             matches_map[row["match_id"]] = row
 
     snaps_map: Dict[str, List[dict]] = {}
-    if s_res.status_code == 200:
-        # Fetch the newest global window, then restore chronological order per match.
-        # Downstream consumers intentionally use reversed(snaps) to find the newest.
-        for row in reversed(s_res.json()):
-            snaps_map.setdefault(row["match_id"], []).append(row)
+    if include_all_snapshots:
+        s_res = await bounded_db_read(
+            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.desc&limit=3000"
+        )
+        if s_res.status_code == 200:
+            for row in reversed(s_res.json()):
+                snaps_map.setdefault(row["match_id"], []).append(row)
+    else:
+        now_utc = datetime.now(timezone.utc)
+        recent_cutoff = now_utc - timedelta(hours=36)
+        needed_ids: List[str] = []
+        for match_id, row in matches_map.items():
+            status = str(row.get("status") or "").upper()
+            is_unlearned = status == "FINISHED" and not bool(row.get("is_learned"))
+            is_recent_finished = False
+            if status == "FINISHED":
+                match_dt = _parse_iso_utc(str(row.get("match_date") or ""))
+                is_recent_finished = bool(match_dt and match_dt >= recent_cutoff)
+            if status != "FINISHED" or is_unlearned or is_recent_finished:
+                needed_ids.append(str(match_id))
+
+        # Chunk match IDs to keep PostgREST requests bounded. Each retained match
+        # still receives its complete saved timeline; no snapshots or learning rows
+        # are deleted or sampled.
+        for offset in range(0, len(needed_ids), 20):
+            chunk = needed_ids[offset:offset + 20]
+            in_ids = ",".join(
+                f'"{urllib.parse.quote(match_id, safe="")}"'
+                for match_id in chunk
+            )
+            snap_url = (
+                f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*"
+                f"&match_id=in.({in_ids})"
+                f"&order=match_id.asc,created_at.asc&limit=3000"
+            )
+            snap_resp = await bounded_db_read(snap_url)
+            if snap_resp.status_code == 200:
+                for row in snap_resp.json():
+                    snaps_map.setdefault(row["match_id"], []).append(row)
 
     ratings_map: Dict[str, dict] = {}
     if r_res.status_code == 200:
@@ -7627,7 +7662,9 @@ async def _run_tick_impl():
     errors: List[str] = []
 
     async with httpx.AsyncClient(timeout=90.0) as client:
-        existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client)
+        existing_matches, existing_snaps, ratings_map = await fetch_existing_data(
+            client, include_all_snapshots=False
+        )
         print(
             "DFIS_TICK_LOADED",
             {
