@@ -3186,14 +3186,17 @@
         chartCanvas.ontouchstart = (event) => {
           if (event.touches.length >= 2) {
             const a = event.touches[0], b = event.touches[1];
-            const distance = Math.max(1, pointDistance(a, b));
-            pinchStart = {
+            const distance = pointDistance(a, b);
+            // Reject degenerate starts when the two contacts land almost on
+            // top of each other; they make the first tiny movement look like
+            // an enormous zoom ratio.
+            pinchStart = distance >= 36 ? {
               distance,
               min: viewMin,
               max: viewMax,
               center: pointCenterX(a, b),
-            };
-            gestureMode = "pinch";
+            } : null;
+            gestureMode = pinchStart ? "pinch-pending" : null;
             touchStart = null;
           } else if (event.touches.length === 1) {
             const t = event.touches[0];
@@ -3204,14 +3207,20 @@
         chartCanvas.ontouchmove = (event) => {
           if (event.touches.length >= 2 && pinchStart) {
             event.preventDefault();
-            const distance = Math.max(1, pointDistance(event.touches[0], event.touches[1]));
+            const distance = pointDistance(event.touches[0], event.touches[1]);
+            // Ignore finger jitter and never allow a single gesture to jump
+            // directly from the full chart to the minimum zoom range.
+            if (Math.abs(distance - pinchStart.distance) < Math.max(12, pinchStart.distance * 0.06)) return;
             const ratio = distance / pinchStart.distance;
             const total = Math.max(1, probChartDataContext.snaps.length - 1);
             const startRange = Math.max(2, pinchStart.max - pinchStart.min);
             const nextRange = Math.max(2, Math.min(total, startRange / ratio));
+            const chartArea = probChartInstance?.chartArea;
+            const rect = chartCanvas.getBoundingClientRect();
+            const plotLeft = rect.left + (chartArea?.left || 0);
+            const plotWidth = Math.max(1, chartArea?.width || rect.width);
             const anchorRatio = Math.max(0, Math.min(1,
-              (pinchStart.center - (chartCanvas.getBoundingClientRect().left)) /
-              Math.max(1, chartCanvas.getBoundingClientRect().width)
+              (pinchStart.center - plotLeft) / plotWidth
             ));
             const anchor = pinchStart.min + startRange * anchorRatio;
             viewMin = anchor - nextRange * anchorRatio;
