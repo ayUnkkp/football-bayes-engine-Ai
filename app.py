@@ -6381,15 +6381,7 @@ async def execute_single_match_update(
                 and not periodic_live_tick
             )
 
-            if periodic_live_tick:
-                trigger_reason = f"{due_periodic_node}分钟固定节点战况更新 ({clock_label})"
-                narrative_mode = "LIVE_TICK"
-            elif norm_status == "PAUSED" and (
-                status_changed or "HALFTIME" not in completed_auto_modes
-            ):
-                trigger_reason = "中场复盘与下半场预测"
-                narrative_mode = "HALFTIME"
-            elif new_events:
+            if new_events:
                 types_present = {e["type"] for e in new_events}
                 has_injury = any(e.get("is_injury") for e in new_events)
                 if "goal" in types_present:
@@ -6430,6 +6422,15 @@ async def execute_single_match_update(
                 # 首次在第1-45分钟识别到 IN_PLAY，不能误报为下半场开球。
                 trigger_reason = "下半场开球节点"
                 narrative_mode = "LIVE_TICK"
+            elif periodic_live_tick:
+                # 重大事件、比分变化和下半场开球优先；固定节点随后补齐，不会被事件吞掉。
+                trigger_reason = f"{due_periodic_node}分钟固定节点战况更新 ({clock_label})"
+                narrative_mode = "LIVE_TICK"
+            elif norm_status == "PAUSED" and (
+                status_changed or "HALFTIME" not in completed_auto_modes
+            ):
+                trigger_reason = "中场复盘与下半场预测"
+                narrative_mode = "HALFTIME"
             elif late_game_tick:
                 trigger_reason = f"尾声阶段战况 ({clock_label})"
                 narrative_mode = "LIVE_TICK"
