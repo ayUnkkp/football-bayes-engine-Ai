@@ -1468,13 +1468,14 @@
     }
 
     function buildFinishedTopAndComparisonHTML(m, snaps, ev) {
-      if (!ev.hasSnaps) {
-        return `
-          <div class="p-4 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-300">
-            终场赛果：<strong class="text-white">${ev.actualLabel}（${ev.hs} - ${ev.as}）</strong>。
-          </div>
-        `;
-      }
+      // The final score is a fact and must remain visible regardless of whether
+      // a valid post-lineup prediction snapshot is available.
+      const actualResultHTML = `
+        <div class="p-4 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-300">
+          终场赛果：<strong class="text-white">${ev.actualLabel}（${ev.hs} - ${ev.as}）</strong>。
+        </div>
+      `;
+      if (!ev.hasSnaps) return actualResultHTML;
 
       const fin = ev.finalSnap;
       const pHf = Number(fin.prob_home || 0);
@@ -1492,6 +1493,7 @@
         : `${ev.exactKey}`;
 
       return `
+        ${actualResultHTML}
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
           <div class="p-3 sm:p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-1">
             <div class="flex items-center justify-between text-[11px] text-slate-400">
