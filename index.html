@@ -405,13 +405,39 @@
       try {
         const modeParam = encodeURIComponent(selectedForceMode || "AUTO");
         const url = `${backend}/force-match/${encodeURIComponent(matchId)}?mode=${modeParam}`;
-        const resp = await fetch(url, { method: "POST" });
-        const data = await resp.json();
+        let completed = false;
+        let lastBusyReason = "后台正在执行其他比赛更新";
 
-        if (!resp.ok || data.status !== "ok") {
-          throw new Error(data.error || `请求失败 (HTTP ${resp.status})`);
+        // The backend intentionally returns HTTP 200 with status=busy while
+        // the global match-update lock is held by cron/another request.
+        // Queue the manual request client-side instead of reporting HTTP 200 as failure.
+        for (let attempt = 0; attempt < 16; attempt++) {
+          const resp = await fetch(url, { method: "POST", cache: "no-store" });
+          let data = null;
+          try {
+            data = await resp.json();
+          } catch (_) {
+            throw new Error(`后端返回了无法解析的响应 (HTTP ${resp.status})`);
+          }
+
+          if (resp.ok && data?.status === "ok") {
+            completed = true;
+            break;
+          }
+
+          if (resp.ok && data?.status === "busy") {
+            lastBusyReason = data.reason || lastBusyReason;
+            if (attempt < 15) {
+              await new Promise(resolve => setTimeout(resolve, 2000));
+              continue;
+            }
+            throw new Error("更新任务排队超时：" + lastBusyReason + "。请稍后重试。");
+          }
+
+          throw new Error(data?.error || data?.reason || `请求失败 (HTTP ${resp.status}, status=${data?.status || "unknown"})`);
         }
 
+        if (!completed) throw new Error("更新任务未完成，请稍后重试。");
         await refreshMatchAfterForce(matchId);
       } catch (err) {
         console.error("强制更新失败:", err);
