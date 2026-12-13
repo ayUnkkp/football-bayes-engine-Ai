@@ -2689,7 +2689,7 @@
             <div id="probabilityChartWrap" class="probability-chart-wrap w-full bg-slate-950/50 rounded-xl p-2 sm:p-3 border border-slate-800/80">
               <div class="flex items-center justify-between gap-2 mb-2">
                 <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
-                  <span class="text-slate-400">走势图 · 可缩放 / 拖动</span>
+                  <span class="text-slate-400">走势图 · 单指横向拖动 / 按钮缩放</span>
                   <span class="text-slate-400">普通自动更新不单独标记</span>
                   <span class="inline-flex items-center gap-1 text-purple-300"><span class="font-bold">⚡</span> 手动强制更新</span>
                 </div>
@@ -3173,13 +3173,15 @@
         probChartInstance.update("none");
       };
       const zoomBy = (factor) => {
-        const currentRange = Math.max(2, viewMax - viewMin);
-        const nextRange = Math.max(2, Math.min(probChartDataContext.snaps.length - 1, currentRange * factor));
+        const total = Math.max(1, probChartDataContext.snaps.length - 1);
+        const minRange = Math.min(2, total);
+        const currentRange = Math.max(minRange, Math.min(total, viewMax - viewMin));
+        const nextRange = Math.max(minRange, Math.min(total, currentRange * factor));
         const center = (viewMin + viewMax) / 2;
         viewMin = Math.max(0, center - nextRange / 2);
-        viewMax = Math.min(probChartDataContext.snaps.length - 1, center + nextRange / 2);
-        if (viewMin === 0) viewMax = Math.min(probChartDataContext.snaps.length - 1, nextRange);
-        if (viewMax === probChartDataContext.snaps.length - 1) viewMin = Math.max(0, viewMax - nextRange);
+        viewMax = Math.min(total, center + nextRange / 2);
+        if (viewMin === 0) viewMax = Math.min(total, nextRange);
+        if (viewMax === total) viewMin = Math.max(0, viewMax - nextRange);
         applyView();
       };
 
@@ -3201,109 +3203,109 @@
 
       const chartCanvas = document.getElementById("probTrendChart");
       if (chartCanvas) {
-        // Keep vertical page scrolling native. Handle deliberate horizontal drags
-        // and two-finger pinch ourselves so a light tap never changes the viewport.
+        // Mobile policy: one-finger horizontal drags may pan; they never zoom.
+        // Multi-touch is deliberately ignored to prevent an accidental pinch
+        // (including near-overlapping contacts) from collapsing the chart to
+        // its minimum range. Zoom remains available through the explicit +/- buttons.
         chartCanvas.style.touchAction = "pan-y";
         chartCanvas.style.userSelect = "none";
         chartCanvas.style.webkitUserSelect = "none";
 
         let touchStart = null;
-        let pinchStart = null;
+        let multiTouchBlocked = false;
         let gestureMode = null;
-        const pointDistance = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-        const pointCenterX = (a, b) => (a.clientX + b.clientX) / 2;
-        const clampView = () => {
+
+        const clampPanView = () => {
           const total = Math.max(1, probChartDataContext.snaps.length - 1);
-          const range = Math.max(2, Math.min(total, viewMax - viewMin));
-          if (viewMin < 0) { viewMax -= viewMin; viewMin = 0; }
-          if (viewMax > total) { viewMin -= viewMax - total; viewMax = total; }
-          viewMin = Math.max(0, viewMin);
-          viewMax = Math.min(total, Math.max(viewMin + Math.min(2, total), viewMax));
-          if (viewMax - viewMin > total) { viewMin = 0; viewMax = total; }
+          const minRange = Math.min(2, total);
+          const range = Math.max(minRange, Math.min(total, viewMax - viewMin));
+          let min = viewMin;
+          let max = min + range;
+          if (min < 0) {
+            max -= min;
+            min = 0;
+          }
+          if (max > total) {
+            min -= max - total;
+            max = total;
+          }
+          viewMin = Math.max(0, min);
+          viewMax = Math.min(total, max);
         };
-        const applyGestureView = () => {
-          clampView();
+
+        const applyPanView = () => {
+          clampPanView();
           applyView();
         };
 
         chartCanvas.ontouchstart = (event) => {
           if (event.touches.length >= 2) {
-            const a = event.touches[0], b = event.touches[1];
-            const distance = pointDistance(a, b);
-            // Reject degenerate starts when the two contacts land almost on
-            // top of each other; they make the first tiny movement look like
-            // an enormous zoom ratio.
-            pinchStart = distance >= 36 ? {
-              distance,
-              min: viewMin,
-              max: viewMax,
-              center: pointCenterX(a, b),
-            } : null;
-            gestureMode = pinchStart ? "pinch-pending" : null;
+            // Once a second contact appears, ignore the whole gesture until
+            // every finger is lifted. Never reinterpret it as a zoom gesture.
+            multiTouchBlocked = true;
             touchStart = null;
-          } else if (event.touches.length === 1) {
-            const t = event.touches[0];
-            touchStart = { x: t.clientX, y: t.clientY, min: viewMin, max: viewMax, moved: false };
-            gestureMode = null;
-          }
-        };
-        chartCanvas.ontouchmove = (event) => {
-          if (event.touches.length >= 2 && pinchStart) {
-            event.preventDefault();
-            const distance = pointDistance(event.touches[0], event.touches[1]);
-            // Ignore finger jitter and never allow a single gesture to jump
-            // directly from the full chart to the minimum zoom range.
-            if (Math.abs(distance - pinchStart.distance) < Math.max(12, pinchStart.distance * 0.06)) return;
-            const ratio = distance / pinchStart.distance;
-            const total = Math.max(1, probChartDataContext.snaps.length - 1);
-            const startRange = Math.max(2, pinchStart.max - pinchStart.min);
-            const nextRange = Math.max(2, Math.min(total, startRange / ratio));
-            const chartArea = probChartInstance?.chartArea;
-            const rect = chartCanvas.getBoundingClientRect();
-            const plotLeft = rect.left + (chartArea?.left || 0);
-            const plotWidth = Math.max(1, chartArea?.width || rect.width);
-            const anchorRatio = Math.max(0, Math.min(1,
-              (pinchStart.center - plotLeft) / plotWidth
-            ));
-            const anchor = pinchStart.min + startRange * anchorRatio;
-            viewMin = anchor - nextRange * anchorRatio;
-            viewMax = viewMin + nextRange;
-            applyGestureView();
-            gestureMode = "pinch";
+            gestureMode = "blocked";
             return;
           }
-          if (event.touches.length === 1 && touchStart) {
-            const t = event.touches[0];
-            const dx = t.clientX - touchStart.x;
-            const dy = t.clientY - touchStart.y;
-            if (!gestureMode && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.15) {
-              gestureMode = "pan";
-            }
-            if (gestureMode === "pan") {
-              event.preventDefault();
-              const chartArea = probChartInstance?.chartArea;
-              const plotWidth = Math.max(1, chartArea?.width || chartCanvas.getBoundingClientRect().width);
-              const shift = -(dx / plotWidth) * (touchStart.max - touchStart.min);
-              viewMin = touchStart.min + shift;
-              viewMax = touchStart.max + shift;
-              applyGestureView();
-            }
-          }
+          if (multiTouchBlocked || event.touches.length !== 1) return;
+          const t = event.touches[0];
+          touchStart = {
+            x: t.clientX,
+            y: t.clientY,
+            min: viewMin,
+            max: viewMax,
+          };
+          gestureMode = null;
         };
+
+        chartCanvas.ontouchmove = (event) => {
+          if (multiTouchBlocked || event.touches.length !== 1 || !touchStart) return;
+          const t = event.touches[0];
+          const dx = t.clientX - touchStart.x;
+          const dy = t.clientY - touchStart.y;
+
+          // Require a clearly horizontal drag; ordinary vertical page scrolling
+          // and small finger jitter leave the chart viewport untouched.
+          if (!gestureMode && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+            gestureMode = "pan";
+          }
+          if (gestureMode !== "pan") return;
+
+          event.preventDefault();
+          const chartArea = probChartInstance?.chartArea;
+          const plotWidth = Math.max(
+            1,
+            chartArea?.width || chartCanvas.getBoundingClientRect().width
+          );
+          const shift = -(dx / plotWidth) * (touchStart.max - touchStart.min);
+          viewMin = touchStart.min + shift;
+          viewMax = touchStart.max + shift;
+          applyPanView();
+        };
+
         chartCanvas.ontouchend = (event) => {
-          if (event.touches.length < 2) pinchStart = null;
           if (event.touches.length === 0) {
             touchStart = null;
             gestureMode = null;
-          } else if (event.touches.length === 1) {
+            multiTouchBlocked = false;
+            return;
+          }
+          if (multiTouchBlocked) return;
+          if (event.touches.length === 1) {
             const t = event.touches[0];
-            touchStart = { x: t.clientX, y: t.clientY, min: viewMin, max: viewMax, moved: false };
+            touchStart = {
+              x: t.clientX,
+              y: t.clientY,
+              min: viewMin,
+              max: viewMax,
+            };
             gestureMode = null;
           }
         };
+
         chartCanvas.ontouchcancel = () => {
           touchStart = null;
-          pinchStart = null;
+          multiTouchBlocked = false;
           gestureMode = null;
         };
       }
