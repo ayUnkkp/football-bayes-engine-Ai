@@ -556,10 +556,9 @@
       const ids = [...new Set((matchIds || []).filter(Boolean).map(String))];
       if (!ids.length) return [];
       const chunks = [];
-      // Wider ID batches reduce REST round-trips while keeping only latest-probability fields.
-      for (let i = 0; i < ids.length; i += 40) chunks.push(ids.slice(i, i + 40));
+      for (let i = 0; i < ids.length; i += 20) chunks.push(ids.slice(i, i + 20));
       const groupedRows = [];
-      const concurrency = 2;
+      const concurrency = 4;
       for (let i = 0; i < chunks.length; i += concurrency) {
         const batch = chunks.slice(i, i + concurrency);
         const results = await Promise.all(batch.map(async chunk => {
@@ -626,44 +625,25 @@
       } else if (!existing.length) {
         snapshotsByMatch[matchId] = [];
       }
-      // Mark complete only after a successful REST response; failed requests remain retryable.
       fullSnapshotsLoaded.add(matchId);
-      saveDashboardCache();
       if (selectedMatchId === matchId) renderDetailPanel();
     }
 
     async function readHistoryStatsCache() {
       const url = `${SUPABASE_URL}/rest/v1/dashboard_stats_cache?select=payload,updated_at&cache_key=eq.history_summary&limit=1`;
-      try {
-        const response = await fetch(url, { headers: headersSupa(), cache: "no-store" });
-        if (!response.ok) throw new Error(`历史统计缓存读取 HTTP ${response.status}`);
-        const rows = await response.json();
-        const payload = Array.isArray(rows) && rows[0]?.payload ? rows[0].payload : null;
-        if (payload) {
-          try { localStorage.setItem("dfis_history_stats_cache_v2", JSON.stringify(payload)); } catch (_) {}
-          return payload;
-        }
-      } catch (err) {
-        console.warn("远程历史统计缓存暂不可用，尝试本地已保存副本：", err);
-      }
-      try {
-        const saved = localStorage.getItem("dfis_history_stats_cache_v2");
-        return saved ? JSON.parse(saved) : null;
-      } catch (_) { return null; }
+      const response = await fetch(url, { headers: headersSupa(), cache: "no-store" });
+      if (!response.ok) throw new Error(`历史统计缓存读取 HTTP ${response.status}`);
+      const rows = await response.json();
+      return Array.isArray(rows) && rows[0]?.payload ? rows[0].payload : null;
     }
 
     async function writeHistoryStatsCache(payload) {
-      try { localStorage.setItem("dfis_history_stats_cache_v2", JSON.stringify(payload)); } catch (_) {}
-      try {
-        const response = await fetch(`${SUPABASE_URL}/rest/v1/dashboard_stats_cache?on_conflict=cache_key`, {
-          method: "POST",
-          headers: { ...headersSupa(), Prefer: "resolution=merge-duplicates,return=minimal" },
-          body: JSON.stringify([{ cache_key: "history_summary", payload, updated_at: new Date().toISOString() }])
-        });
-        if (!response.ok) throw new Error(`历史统计缓存写入 HTTP ${response.status}`);
-      } catch (err) {
-        console.warn("远程历史统计缓存写入失败；本地副本已保留：", err);
-      }
+      const response = await fetch(`${SUPABASE_URL}/rest/v1/dashboard_stats_cache?on_conflict=cache_key`, {
+        method: "POST",
+        headers: { ...headersSupa(), Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: JSON.stringify([{ cache_key: "history_summary", payload, updated_at: new Date().toISOString() }])
+      });
+      if (!response.ok) throw new Error(`历史统计缓存写入 HTTP ${response.status}`);
     }
 
     async function loadOrUpdateHistoryStatsCache() {
@@ -812,68 +792,6 @@
       };
     }
 
-    const DASHBOARD_CACHE_KEY = "dfis_dashboard_cache_v1";
-
-    function saveDashboardCache() {
-      try {
-        const latestSnapshots = {};
-        for (const [matchId, rows] of Object.entries(snapshotsByMatch || {})) {
-          if (Array.isArray(rows) && rows.length) latestSnapshots[matchId] = rows[rows.length - 1];
-        }
-        const selectedHistory = selectedMatchId && (snapshotsByMatch[selectedMatchId] || []).length > 1
-          ? snapshotsByMatch[selectedMatchId] : [];
-        const payload = {
-          savedAt: new Date().toISOString(),
-          matches: allMatches,
-          latestSnapshots,
-          selectedMatchId,
-          selectedHistory
-        };
-        const serialized = JSON.stringify(payload);
-        if (serialized.length <= 3500000) localStorage.setItem(DASHBOARD_CACHE_KEY, serialized);
-      } catch (err) {
-        console.warn("本地比赛缓存保存失败:", err);
-      }
-    }
-
-    function restoreDashboardCache() {
-      try {
-        const cached = JSON.parse(localStorage.getItem(DASHBOARD_CACHE_KEY) || "null");
-        if (!cached || !Array.isArray(cached.matches) || !cached.matches.length) return false;
-        allMatches = sortMatchesByTimeAndLeague(cached.matches);
-        const restored = {};
-        for (const [matchId, snap] of Object.entries(cached.latestSnapshots || {})) {
-          if (snap) restored[matchId] = [snap];
-        }
-        if (cached.selectedMatchId && Array.isArray(cached.selectedHistory) && cached.selectedHistory.length > 1) {
-          restored[cached.selectedMatchId] = cached.selectedHistory;
-        }
-        snapshotsByMatch = restored;
-        const savedUi = readSavedUiState();
-        selectedMatchId = (savedUi.selectedMatchId && allMatches.some(m => m.match_id === savedUi.selectedMatchId))
-          ? savedUi.selectedMatchId
-          : (cached.selectedMatchId && allMatches.some(m => m.match_id === cached.selectedMatchId)
-            ? cached.selectedMatchId
-            : (allMatches.find(m => m.status === "IN_PLAY" || m.status === "PAUSED") || allMatches[0]).match_id);
-        try {
-          const savedStats = localStorage.getItem("dfis_history_stats_cache_v2");
-          if (savedStats) historyStatsCache = JSON.parse(savedStats);
-        } catch (_) {}
-        syncResponsiveContainers();
-        renderMatchList();
-        if (historyStatsCache) renderHistoryStatsPanel();
-        renderDetailPanel();
-        const syncEl = document.getElementById("lastSyncText");
-        if (syncEl) syncEl.textContent = "显示本地缓存 · " +
-          (cached.savedAt ? new Date(cached.savedAt).toLocaleTimeString("zh-CN", { hour12: false }) : "时间未知") +
-          " · 正在尝试连接数据库";
-        return true;
-      } catch (err) {
-        console.warn("读取本地比赛缓存失败:", err);
-        return false;
-      }
-    }
-
     function applyLatestSnapshotIndex(rows) {
       if (!Array.isArray(rows)) return;
       const latestByMatch = {};
@@ -885,12 +803,12 @@
       }
       for (const [matchId, latest] of Object.entries(latestByMatch)) {
         const existing = snapshotsByMatch[matchId] || [];
+        // 若完整历史中已经有同一条快照，保留完整记录，避免轻量索引覆盖其扩展字段。
         if (existing.some(s => s.created_at === latest.created_at)) continue;
         const merged = [...existing, latest];
         merged.sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
         snapshotsByMatch[matchId] = merged;
       }
-      saveDashboardCache();
     }
 
     let loadAllDataInFlight = null;
@@ -912,7 +830,6 @@
 
     async function loadAllData(manual = false) {
       if (loadAllDataInFlight) return loadAllDataInFlight;
-      if (!allMatches.length) restoreDashboardCache();
       loadAllDataInFlight = (async () => {
         if (!SUPABASE_URL.startsWith("http") || SUPABASE_URL.includes("YOUR_PROJECT")) {
           document.getElementById("matchList").innerHTML =
@@ -932,7 +849,6 @@
             allMatches = Array.isArray(matchesResult.value)
               ? sortMatchesByTimeAndLeague(matchesResult.value)
               : [];
-            saveDashboardCache();
           } else {
             console.warn("比赛列表刷新失败，使用上次成功的比赛 ID 刷新概率：", matchesError);
           }
@@ -941,7 +857,7 @@
             fetchLatestSnapshotRows(targetMatchIds)
           ]).then(results => results[0]);
           const snapshotsError = snapshotsResult.status === "rejected" ? snapshotsResult.reason : null;
-          if (matchesError && snapshotsError && !allMatches.length) {
+          if (matchesError && snapshotsError) {
             throw new Error(`比赛列表与概率索引均刷新失败：${matchesError.message || matchesError}；${snapshotsError.message || snapshotsError}`);
           }
           if (snapshotsResult.status === "fulfilled") {
@@ -1005,7 +921,6 @@
 
           // 历史统计从 Supabase 持久缓存读取；只有新完赛比赛才补读该场快照并覆盖汇总行。
           loadOrUpdateHistoryStatsCache().catch(() => {});
-          // Load full history in the background; never block initial dashboard rendering.
           if (selectedMatchId) ensureMatchSnapshotsLoaded(selectedMatchId).catch(err =>
             console.error("当前比赛完整快照加载失败:", err));
         } catch (err) {
@@ -1770,10 +1685,8 @@
       syncResponsiveContainers();
       renderMatchList();
       renderDetailPanel();
-      ensureMatchSnapshotsLoaded(matchId).catch(err =>
-        console.error("比赛时间轴后台补齐失败，继续显示现有概率与数据:", err));
+      ensureMatchSnapshotsLoaded(matchId).catch(err => console.error("比赛时间轴加载失败:", err));
       saveUiState();
-      saveDashboardCache();
 
       if (userTriggered) {
         const panel = document.getElementById("detailPanel");
