@@ -5626,14 +5626,37 @@ async def fetch_snapshot_metadata_for_match_ids(
                 {"match_count": len(batch), "type": type(exc).__name__, "error": str(exc)[:240]},
                 flush=True,
             )
-            left, right = await asyncio.gather(
+            children = await asyncio.gather(
                 fetch_with_split(batch[:midpoint]),
                 fetch_with_split(batch[midpoint:]),
+                return_exceptions=True,
             )
-            return left + right
+            child_errors = [item for item in children if isinstance(item, BaseException)]
+            if child_errors:
+                raise RuntimeError(
+                    f"{log_prefix}_SPLIT_FAILED ids={batch}: "
+                    + " | ".join(
+                        f"{type(item).__name__}: {item}" for item in child_errors
+                    )[:480]
+                ) from child_errors[0]
+            return list(children[0]) + list(children[1])
 
     batches = [ids[i:i + max(1, int(batch_size))] for i in range(0, len(ids), max(1, int(batch_size)))]
-    batch_results = await asyncio.gather(*(fetch_with_split(batch) for batch in batches))
+    batch_results_raw = await asyncio.gather(
+        *(fetch_with_split(batch) for batch in batches),
+        return_exceptions=True,
+    )
+    batch_errors = [
+        item for item in batch_results_raw if isinstance(item, BaseException)
+    ]
+    if batch_errors:
+        raise RuntimeError(
+            f"{log_prefix}_BATCH_LOAD_FAILED: "
+            + " | ".join(
+                f"{type(item).__name__}: {item}" for item in batch_errors
+            )[:600]
+        ) from batch_errors[0]
+    batch_results = [rows for rows in batch_results_raw if isinstance(rows, list)]
     all_rows = [row for rows in batch_results for row in rows]
     all_rows.sort(key=lambda row: (str(row.get("match_id") or ""), str(row.get("created_at") or "")))
 
@@ -5710,8 +5733,8 @@ async def fetch_existing_data(
     snaps_map = await fetch_snapshot_metadata_for_match_ids(
         client,
         snapshot_match_ids,
-        batch_size=5,
-        concurrency=2,
+        batch_size=20,
+        concurrency=1,
         log_prefix="DFIS_TICK_SNAPSHOT_BATCH",
     )
 
