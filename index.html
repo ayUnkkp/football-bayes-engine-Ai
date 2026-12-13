@@ -2284,6 +2284,21 @@
       if (detailLabel && detailMatch) detailLabel.textContent = getPreMatchDateLabel(detailMatch);
       const detailCountdown = document.querySelector("[data-detail-match-countdown]");
       if (detailCountdown && detailMatch) detailCountdown.textContent = getPreMatchCountdown(detailMatch);
+
+      // The selected match detail has its own clock node; it was not included in
+      // the list-card refresh below, so its display froze at the value rendered on entry.
+      const detailClock = document.querySelector("[data-detail-match-clock]");
+      if (detailClock && detailMatch) {
+        const detailStatus = String(detailMatch.status || "").toUpperCase();
+        if (detailStatus === "IN_PLAY") {
+          detailClock.textContent = getMatchClockText(detailMatch);
+        } else if (detailStatus === "PAUSED") {
+          detailClock.textContent = "中场休息";
+        } else if (detailStatus === "FINISHED") {
+          detailClock.textContent = "全场结束";
+        }
+      }
+
       document.querySelectorAll("[data-match-clock]").forEach(node => {
         const card = node.closest("[data-match-id]");
         const matchId = card?.getAttribute("data-match-id");
