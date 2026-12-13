@@ -5483,14 +5483,16 @@ def estimate_base_lambdas(
 
 async def fetch_existing_data(
     client: httpx.AsyncClient,
+    include_all_snapshots: bool = True,
 ) -> Tuple[Dict[str, dict], Dict[str, List[dict]], Dict[str, dict]]:
-    m_res, s_res, r_res, f_res, c_res, epoch_res, ledger_res, archive_res = await asyncio.gather(
+    # Match rows and compact model state are small and needed every tick.
+    # Historical probability timelines are immutable after finalization, so the
+    # live scheduler only loads snapshots for active/upcoming matches, recent
+    # finished matches (player-stat backfill), and finished matches still
+    # waiting for post-match learning.
+    m_res, r_res, f_res, c_res, epoch_res, ledger_res, archive_res = await asyncio.gather(
         client.get(
             f"{SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=300",
-            headers=supa_headers(),
-        ),
-        client.get(
-            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=match_id.asc,created_at.asc&limit=3000",
             headers=supa_headers(),
         ),
         client.get(
@@ -5524,11 +5526,48 @@ async def fetch_existing_data(
             matches_map[row["match_id"]] = row
 
     snaps_map: Dict[str, List[dict]] = {}
-    if s_res.status_code == 200:
-        # Query is ordered by (match_id, created_at) to use the composite index.
-        # Keep each match's snapshots chronological; consumers use reversed(snaps) for newest.
-        for row in s_res.json():
-            snaps_map.setdefault(row["match_id"], []).append(row)
+    if include_all_snapshots:
+        s_res = await client.get(
+            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=match_id.asc,created_at.asc&limit=3000",
+            headers=supa_headers(),
+        )
+        if s_res.status_code == 200:
+            for row in s_res.json():
+                snaps_map.setdefault(row["match_id"], []).append(row)
+    else:
+        now_utc = datetime.now(timezone.utc)
+        recent_cutoff = now_utc - timedelta(hours=36)
+        needed_ids: List[str] = []
+        for match_id, row in matches_map.items():
+            status = str(row.get("status") or "").upper()
+            is_unlearned = status == "FINISHED" and not bool(row.get("is_learned"))
+            is_recent_finished = False
+            if status == "FINISHED":
+                try:
+                    match_dt = _parse_iso_utc(str(row.get("match_date") or ""))
+                    is_recent_finished = bool(match_dt and match_dt >= recent_cutoff)
+                except Exception:
+                    is_recent_finished = False
+            if status != "FINISHED" or is_unlearned or is_recent_finished:
+                needed_ids.append(str(match_id))
+
+        # Chunk the IN filter so PostgREST URLs stay small and each relevant
+        # match keeps its full chronological snapshot timeline.
+        for offset in range(0, len(needed_ids), 20):
+            chunk = needed_ids[offset:offset + 20]
+            in_ids = ",".join(
+                f'"{urllib.parse.quote(match_id, safe="")}"'
+                for match_id in chunk
+            )
+            snap_url = (
+                f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*"
+                f"&match_id=in.({in_ids})"
+                f"&order=match_id.asc,created_at.asc&limit=3000"
+            )
+            snap_resp = await client.get(snap_url, headers=supa_headers())
+            if snap_resp.status_code == 200:
+                for row in snap_resp.json():
+                    snaps_map.setdefault(row["match_id"], []).append(row)
 
     ratings_map: Dict[str, dict] = {}
     if r_res.status_code == 200:
@@ -7625,7 +7664,9 @@ async def _run_tick_impl():
     errors: List[str] = []
 
     async with httpx.AsyncClient(timeout=90.0) as client:
-        existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client)
+        existing_matches, existing_snaps, ratings_map = await fetch_existing_data(
+            client, include_all_snapshots=False
+        )
         print(
             "DFIS_TICK_LOADED",
             {
