@@ -1,5 +1,6 @@
 name: Deploy both websites
 # Rebuild the combined Pages site after root index.html changes on main.
+# Includes the latest-first probability loading path.
 
 on:
   push:
