@@ -6229,6 +6229,41 @@ async def execute_single_match_update(
 
     prev_seen_uids = set(prev_meta.get("seen_event_uids") or [])
     new_events = [e for e in all_events if e["uid"] not in prev_seen_uids]
+
+    # ESPN may publish a confirmed goal event before its competition scoreboard
+    # catches up. Reconcile the live score from newly observed, credited goals
+    # before trigger selection and persistence, so the next poll cannot mistake
+    # the delayed scoreboard update for a second scoring event.
+    score_reconciled_from_events = False
+    if norm_status in ("IN_PLAY", "PAUSED") and new_events:
+        try:
+            baseline_home = int(prev_match.get("home_score") or 0)
+            baseline_away = int(prev_match.get("away_score") or 0)
+            event_home = baseline_home
+            event_away = baseline_away
+            for goal_event in new_events:
+                if goal_event.get("type") != "goal" or goal_event.get("is_own_goal"):
+                    continue
+                if goal_event.get("side_key") == "HOME":
+                    event_home += 1
+                elif goal_event.get("side_key") == "AWAY":
+                    event_away += 1
+            # Never reduce a provider score. Only bridge a lagging scoreboard
+            # when a newly observed, explicit non-own goal proves the increment.
+            reconciled_home = max(int(home_score), event_home)
+            reconciled_away = max(int(away_score), event_away)
+            if (reconciled_home, reconciled_away) != (int(home_score), int(away_score)):
+                home_score, away_score = reconciled_home, reconciled_away
+                score_reconciled_from_events = True
+                print(
+                    f"[SCORE_RECONCILE] {match_id}: scoreboard lag bridged by confirmed goal events "
+                    f"to {home_score}-{away_score}",
+                    flush=True,
+                )
+        except (TypeError, ValueError):
+            # Invalid/missing score data must not block event processing.
+            pass
+
     # Keep an append-only per-match event ledger: some providers return only a
     # rolling event window, so replacing this list could replay old goal events.
     current_seen_uids = sorted(prev_seen_uids | {e["uid"] for e in all_events})
@@ -6771,6 +6806,7 @@ async def execute_single_match_update(
         "comeback_momentum": live_extra.get("comeback_momentum"),
         "home_score": home_score,
         "away_score": away_score,
+        "score_reconciled_from_events": score_reconciled_from_events,
         "ai_home_mod": h_mod,
         "ai_away_mod": a_mod,
         "total_goals_mod": tot_mod,
