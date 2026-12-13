@@ -666,6 +666,7 @@
             version: 2,
             checkedMatchIds: [...checkedIds],
             evaluations: [...evaluations.values()],
+            stats: summarizeHistoryEvaluations([...evaluations.values()]),
             backfill: {
               status: "running",
               processed: checkedIds.size,
@@ -682,6 +683,7 @@
           version: 2,
           checkedMatchIds: [...checkedIds],
           evaluations: [...evaluations.values()],
+          stats: summarizeHistoryEvaluations([...evaluations.values()]),
           backfill: {
             status: "complete",
             processed: checkedIds.size,
@@ -705,6 +707,43 @@
         throw err;
       }).finally(() => { historyStatsCacheInFlight = null; });
       return historyStatsCacheInFlight;
+    }
+
+    function summarizeHistoryEvaluations(evaluations) {
+      const list = [...(evaluations || [])].sort((a, b) =>
+        new Date(b.match.match_date || 0).getTime() - new Date(a.match.match_date || 0).getTime());
+      const total = list.length;
+      const count = predicate => list.filter(predicate).length;
+      const exactScoreHitCount = count(x => x.ev.exactRank0 === 1);
+      const top6CoverageCount = count(x => x.ev.exactRank0 !== null && x.ev.exactRank0 <= 6);
+      const unexpectedDrawCount = count(x => x.ev.surpriseType === "unexpected_draw");
+      const normalDrawCount = count(x => x.ev.surpriseType === "normal_draw");
+      const recent = list.slice(0, 10);
+      let currentStreak = 0;
+      for (const item of list) {
+        if (item.ev.exactRank0 === 1) currentStreak++;
+        else break;
+      }
+      let bestStreak = 0, running = 0;
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (list[i].ev.exactRank0 === 1) {
+          running++;
+          bestStreak = Math.max(bestStreak, running);
+        } else running = 0;
+      }
+      return {
+        total,
+        hitCount: count(x => x.ev.hitInitial),
+        bigUpsetCount: count(x => x.ev.surpriseType === "major_upset"),
+        mildUpsetCount: count(x => x.ev.surpriseType === "mild_upset"),
+        unexpectedDrawCount, normalDrawCount,
+        underdogWinCount: count(x => x.ev.isUnderdogWin),
+        chalkCount: count(x => x.ev.surpriseType === "favorite_win"),
+        top6CoverageCount, exactScoreHitCount,
+        currentStreak, bestStreak,
+        recentHitCount: recent.filter(x => x.ev.hitInitial).length,
+        recentCount: recent.length
+      };
     }
 
     function packHistoryEvaluation(match, ev) {
