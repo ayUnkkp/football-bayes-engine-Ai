@@ -561,16 +561,25 @@
     async function fetchSnapshotsForMatchIds(matchIds) {
       const ids = [...new Set((matchIds || []).filter(Boolean).map(String))];
       const grouped = {};
-      for (let i = 0; i < ids.length; i += 15) {
-        const chunk = ids.slice(i, i + 15);
+      // Supabase REST 单页通常最多返回 1000 行；对每组比赛稳定分页，
+      // 避免多场合并查询超过上限后静默漏掉历史快照。
+      for (let i = 0; i < ids.length; i += 10) {
+        const chunk = ids.slice(i, i + 10);
         const inValue = chunk.map(id => `"${id.replace(/"/g, "")}"`).join(",");
-        const url = `${SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&match_id=in.(${encodeURIComponent(inValue)})&order=created_at.asc&limit=1000`;
-        const response = await fetch(url, { headers: headersSupa(), cache: "no-store" });
-        if (!response.ok) throw new Error(`比赛快照批量读取 HTTP ${response.status}`);
-        const rows = await response.json();
-        for (const row of (Array.isArray(rows) ? rows : [])) {
-          if (!grouped[row.match_id]) grouped[row.match_id] = [];
-          grouped[row.match_id].push(row);
+        let offset = 0;
+        const pageSize = 1000;
+        while (true) {
+          const url = `${SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&match_id=in.(${encodeURIComponent(inValue)})&order=created_at.asc&limit=${pageSize}&offset=${offset}`;
+          const response = await fetch(url, { headers: headersSupa(), cache: "no-store" });
+          if (!response.ok) throw new Error(`比赛快照批量读取 HTTP ${response.status}`);
+          const rows = await response.json();
+          if (!Array.isArray(rows) || rows.length === 0) break;
+          for (const row of rows) {
+            if (!grouped[row.match_id]) grouped[row.match_id] = [];
+            grouped[row.match_id].push(row);
+          }
+          offset += rows.length;
+          if (rows.length < pageSize) break;
         }
       }
       return grouped;
@@ -611,49 +620,77 @@
       if (historyStatsCacheInFlight) return historyStatsCacheInFlight;
       historyStatsCacheInFlight = (async () => {
         let payload = await readHistoryStatsCache();
-        if (!payload || payload.version !== 1) {
-          // 仅首次初始化做一次历史回填，结果持久化到 Supabase。
-          const allRows = await fetchAllSnapshotRows();
-          applyLoadedSnapshots(allRows);
-          const checked = [];
-          const evaluations = [];
-          const finished = (allMatches || []).filter(m => m.status === "FINISHED");
-          for (const match of finished) {
-            const snaps = snapshotsByMatch[match.match_id] || [];
-            if (!snaps.length) continue;
-            checked.push(match.match_id);
-            const ev = evaluateFinishedMatch(match, snaps);
-            if (ev.hasSnaps) evaluations.push(packHistoryEvaluation(match, ev));
-          }
-          payload = { version: 1, checkedMatchIds: checked, evaluations };
+        // v2 支持断点续算；兼容 v1 已完成的缓存，避免丢弃历史统计。
+        if (!payload || ![1, 2].includes(Number(payload.version))) {
+          payload = { version: 2, checkedMatchIds: [], evaluations: [], backfill: { status: "running", processed: 0 } };
           await writeHistoryStatsCache(payload);
-        } else {
-          const checked = new Set(payload.checkedMatchIds || []);
-          const cachedById = new Map((payload.evaluations || []).map(x => [x.match.match_id, x]));
-          const pending = (allMatches || []).filter(m => m.status === "FINISHED" &&
-            (!checked.has(m.match_id) || (cachedById.has(m.match_id) &&
-              (cachedById.get(m.match_id).match.home_score !== m.home_score ||
-               cachedById.get(m.match_id).match.away_score !== m.away_score))));
-          if (pending.length) {
-            const groups = await fetchSnapshotsForMatchIds(pending.map(m => m.match_id));
-            const checkedIds = new Set(payload.checkedMatchIds || []);
-            const evaluations = new Map((payload.evaluations || []).map(x => [x.match.match_id, x]));
-            for (const match of pending) {
-              const snaps = groups[match.match_id] || [];
-              if (!snaps.length) continue;
-              checkedIds.add(match.match_id);
-              const ev = evaluateFinishedMatch(match, snaps);
-              if (ev.hasSnaps) evaluations.set(match.match_id, packHistoryEvaluation(match, ev));
-              else evaluations.delete(match.match_id);
-            }
-            payload = {
-              version: 1,
-              checkedMatchIds: [...checkedIds],
-              evaluations: [...evaluations.values()]
-            };
-            await writeHistoryStatsCache(payload);
-          }
+        } else if (Number(payload.version) === 1) {
+          payload = {
+            version: 2,
+            checkedMatchIds: Array.isArray(payload.checkedMatchIds) ? payload.checkedMatchIds : [],
+            evaluations: Array.isArray(payload.evaluations) ? payload.evaluations : [],
+            backfill: { status: "complete", processed: (payload.checkedMatchIds || []).length, migratedFrom: 1 }
+          };
+          await writeHistoryStatsCache(payload);
         }
+
+        const finished = (allMatches || []).filter(m => m.status === "FINISHED");
+        const checkedIds = new Set(payload.checkedMatchIds || []);
+        const evaluations = new Map((payload.evaluations || []).map(x => [x.match.match_id, x]));
+        const cachedById = new Map([...evaluations.entries()]);
+        const pending = finished.filter(m => {
+          if (!checkedIds.has(m.match_id)) return true;
+          const cached = cachedById.get(m.match_id);
+          return !!cached && (cached.match.home_score !== m.home_score || cached.match.away_score !== m.away_score);
+        });
+
+        const batchSize = 10;
+        let processedThisRun = 0;
+        for (let i = 0; i < pending.length; i += batchSize) {
+          const batch = pending.slice(i, i + batchSize);
+          const groups = await fetchSnapshotsForMatchIds(batch.map(m => m.match_id));
+          for (const match of batch) {
+            const snaps = groups[match.match_id] || [];
+            checkedIds.add(match.match_id);
+            if (!snaps.length) {
+              evaluations.delete(match.match_id);
+              continue;
+            }
+            const ev = evaluateFinishedMatch(match, snaps);
+            if (ev.hasSnaps) evaluations.set(match.match_id, packHistoryEvaluation(match, ev));
+            else evaluations.delete(match.match_id);
+          }
+          processedThisRun += batch.length;
+          // 每批立即落库：页面关闭、网络中断或 Render 休眠都不会丢失已完成进度。
+          payload = {
+            version: 2,
+            checkedMatchIds: [...checkedIds],
+            evaluations: [...evaluations.values()],
+            backfill: {
+              status: "running",
+              processed: checkedIds.size,
+              total: finished.length,
+              lastBatchAt: new Date().toISOString()
+            }
+          };
+          await writeHistoryStatsCache(payload);
+          historyStatsCache = payload;
+          renderHistoryStatsPanel();
+        }
+
+        payload = {
+          version: 2,
+          checkedMatchIds: [...checkedIds],
+          evaluations: [...evaluations.values()],
+          backfill: {
+            status: "complete",
+            processed: checkedIds.size,
+            total: finished.length,
+            completedAt: new Date().toISOString()
+          }
+        };
+        // 即使没有待处理比赛，也更新完成状态；所有命中率仍由原始完整快照计算。
+        await writeHistoryStatsCache(payload);
         payload.evaluations = (payload.evaluations || []).sort((a, b) =>
           new Date(b.match.match_date || 0).getTime() - new Date(a.match.match_date || 0).getTime());
         historyStatsCache = payload;
@@ -663,7 +700,7 @@
         console.error("历史统计缓存同步失败:", err);
         const panel = document.getElementById("historyStatsPanel");
         if (panel && !historyStatsCache) {
-          panel.innerHTML = '<div class="text-xs text-amber-300 p-3">历史统计缓存暂时不可用；比赛列表与预测仍可正常使用。</div>';
+          panel.innerHTML = '<div class="text-xs text-amber-300 p-3">历史统计正在等待恢复；比赛列表与预测仍可正常使用。下次同步会从已保存进度继续。</div>';
         }
         throw err;
       }).finally(() => { historyStatsCacheInFlight = null; });
