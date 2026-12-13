@@ -412,7 +412,7 @@
           throw new Error(data.error || `请求失败 (HTTP ${resp.status})`);
         }
 
-        await loadAllData(true);
+        await refreshMatchAfterForce(matchId);
       } catch (err) {
         console.error("强制更新失败:", err);
         alert("强制更新失败：" + String(err?.message || err) + "\n\n如果 Render 刚休眠唤醒，请等待约 15 秒后再点一次。");
@@ -424,6 +424,45 @@
 
     function onForceModeChange(val) {
       selectedForceMode = val || "AUTO";
+    }
+
+    async function refreshMatchAfterForce(matchId) {
+      const matchUrl = `${SUPABASE_URL}/rest/v1/matches_history?select=*&match_id=eq.${encodeURIComponent(matchId)}&limit=1`;
+      const snapUrl = `${SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&match_id=eq.${encodeURIComponent(matchId)}&order=created_at.desc&limit=1`;
+      const [matchResp, snapResp] = await Promise.all([
+        fetch(matchUrl, { headers: headersSupa(), cache: "no-store" }),
+        fetch(snapUrl, { headers: headersSupa(), cache: "no-store" })
+      ]);
+      if (!matchResp.ok) throw new Error(`比赛数据刷新失败 HTTP ${matchResp.status}`);
+      if (!snapResp.ok) throw new Error(`最新概率快照刷新失败 HTTP ${snapResp.status}`);
+      const [matchRows, snapRows] = await Promise.all([matchResp.json(), snapResp.json()]);
+      if (Array.isArray(matchRows) && matchRows[0]) {
+        const idx = allMatches.findIndex(m => m.match_id === matchId);
+        if (idx >= 0) allMatches[idx] = { ...allMatches[idx], ...matchRows[0] };
+        else allMatches.push(matchRows[0]);
+      }
+      if (Array.isArray(snapRows) && snapRows[0]) {
+        const newest = snapRows[0];
+        const oldRows = snapshotsByMatch[matchId] || [];
+        const merged = oldRows.filter(s => s.created_at !== newest.created_at);
+        merged.push(newest);
+        merged.sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+        snapshotsByMatch[matchId] = merged;
+        lastSnapshotFetchAt = 0; // 让后台完整历史刷新补齐时间轴，不阻塞本次最新结果显示。
+      } else {
+        throw new Error("强制更新已返回，但数据库尚未出现新的预测快照；请检查后端更新结果。");
+      }
+      renderMatchList();
+      renderDetailPanel();
+      const syncEl = document.getElementById("lastSyncText");
+      if (syncEl) syncEl.textContent = `已刷新 ${matchId} 的最新概率与时间轴 · ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
+      // 完整历史在后台补齐；当前比赛的最新概率不再等待它。
+      if (!snapshotFetchInFlight) {
+        snapshotFetchInFlight = fetchAllSnapshotRows()
+          .then(applyLoadedSnapshots)
+          .catch(err => console.error("强制更新后的历史快照补齐失败:", err))
+          .finally(() => { snapshotFetchInFlight = null; });
+      }
     }
 
     function headersSupa() {
@@ -526,9 +565,14 @@
         }
 
         try {
-          // 先只等待比赛主表：首屏列表不再被完整历史快照拖住。
-          const matchesData = await fetchAllSupabaseRows("matches_history", "*", "match_date.desc");
+          // 首屏同时读取比赛主表与完整预测快照：比赛卡片、详情概率和时间轴
+          // 在第一次渲染前就拥有同一批数据，避免先显示 0.0% 再延迟补齐。
+          const [matchesData, initialSnapshots] = await Promise.all([
+            fetchAllSupabaseRows("matches_history", "*", "match_date.desc"),
+            lastSnapshotFetchAt ? Promise.resolve(null) : fetchAllSnapshotRows()
+          ]);
           allMatches = Array.isArray(matchesData) ? sortMatchesByTimeAndLeague(matchesData) : [];
+          if (Array.isArray(initialSnapshots)) applyLoadedSnapshots(initialSnapshots);
 
           if (!uiStateRestored) {
             const saved = readSavedUiState();
