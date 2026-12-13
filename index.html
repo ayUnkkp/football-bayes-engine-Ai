@@ -300,14 +300,14 @@
     applyTheme(currentTheme);
 
     const LEAGUE_PRIORITY = {
-      "欧冠": 1,
-      "欧联": 2,
-      "英超": 3,
-      "西甲": 4,
-      "意甲": 5,
-      "德甲": 6,
-      "法甲": 7,
-      "欧协联": 8,
+      "欧冠": 1, "UEFA Champions League": 1, "Champions League": 1, "UCL": 1,
+      "欧联": 2, "UEFA Europa League": 2, "Europa League": 2, "UEL": 2,
+      "英超": 3, "Premier League": 3, "Premier League (England)": 3,
+      "西甲": 4, "La Liga": 4, "Primera Division": 4,
+      "意甲": 5, "Serie A": 5, "Serie A (Italy)": 5,
+      "德甲": 6, "Bundesliga": 6,
+      "法甲": 7, "Ligue 1": 7,
+      "欧协联": 8, "UEFA Conference League": 8, "Conference League": 8,
     };
 
     function getLocalDayKey(dateObj) {
@@ -352,8 +352,16 @@
           return ba === 5 ? dayB.localeCompare(dayA) : dayA.localeCompare(dayB);
         }
 
-        const pA = LEAGUE_PRIORITY[a.league] ?? 99;
-        const pB = LEAGUE_PRIORITY[b.league] ?? 99;
+        // Primary order is kickoff time (minute precision, matching the list label).
+        // For fixtures shown at the same kickoff minute, preserve the configured league order.
+        const minuteA = Math.floor(da.getTime() / 60000);
+        const minuteB = Math.floor(db.getTime() / 60000);
+        if (minuteA !== minuteB) {
+          return ba === 5 ? minuteB - minuteA : minuteA - minuteB;
+        }
+
+        const pA = LEAGUE_PRIORITY[String(a.league || "").trim()] ?? 99;
+        const pB = LEAGUE_PRIORITY[String(b.league || "").trim()] ?? 99;
         if (pA !== pB) return pA - pB;
 
         return ba === 5 ? (db.getTime() - da.getTime()) : (da.getTime() - db.getTime());
