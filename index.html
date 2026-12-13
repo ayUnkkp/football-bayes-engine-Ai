@@ -914,11 +914,6 @@
             '<div class="text-xs text-slate-400 p-3 rounded-xl bg-slate-900/70 border border-slate-800">正在读取已保存的历史统计…</div>';
           renderMatchList();
 
-          const detailPanel = document.getElementById("detailPanel");
-          if (selectedMatchId && detailPanel) {
-            detailPanel.innerHTML = '<div class="p-8 text-center text-sm text-slate-400">正在一次性读取本场完整走势与统计…</div>';
-            await ensureMatchSnapshotsLoaded(selectedMatchId);
-          }
           const selectedMatch = (allMatches || []).find(item => item.match_id === selectedMatchId);
           if (selectedMatch?.status === "FINISHED") {
             const selectedSnaps = snapshotsByMatch[selectedMatchId] || [];
@@ -945,7 +940,9 @@
 
           // 历史统计从 Supabase 持久缓存读取；只有新完赛比赛才补读该场快照并覆盖汇总行。
           loadOrUpdateHistoryStatsCache().catch(() => {});
-          // Selected-match history was loaded before rendering the detail panel.
+          // Load full history in the background; never block initial dashboard rendering.
+          if (selectedMatchId) ensureMatchSnapshotsLoaded(selectedMatchId).catch(err =>
+            console.error("当前比赛完整快照加载失败:", err));
         } catch (err) {
           console.error("loadAllData 失败:", err);
           document.getElementById("lastSyncText").textContent = "同步失败";
