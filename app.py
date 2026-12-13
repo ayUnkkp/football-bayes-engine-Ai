@@ -7692,16 +7692,8 @@ async def _run_tick_impl():
                 )
                 errors.append(f"postmatch learning retry {match_id} err: {type(exc).__name__}: {exc}")
 
-        player_backfill_result = await backfill_recent_player_performances(
-            client=client,
-            now_utc=now_utc,
-            existing_matches=existing_matches,
-            existing_snaps=existing_snaps,
-            ratings_map=ratings_map,
-        )
-        if player_backfill_result.get("attempted"):
-            print("DFIS_PLAYER_PERFORMANCE_BACKFILL", player_backfill_result, flush=True)
-
+        # Player enrichment is intentionally deferred until after live fixtures have
+        # been synchronized. It must never delay scoreboard polling or live λ/Bayesian updates.
         sem = asyncio.Semaphore(4)
 
         async def fetch_league_events(league_slug: str, league_cn: str):
@@ -7780,6 +7772,21 @@ async def _run_tick_impl():
                 except Exception as exc:
                     errors.append(f"event {ev.get('id')} err: {exc}")
 
+        # Run player-profile enrichment only after match status, score, and probability
+        # updates have been persisted. Failures here must not roll back live match sync.
+        try:
+            player_backfill_result = await backfill_recent_player_performances(
+                client=client,
+                now_utc=now_utc,
+                existing_matches=existing_matches,
+                existing_snaps=existing_snaps,
+                ratings_map=ratings_map,
+            )
+            if player_backfill_result.get("attempted"):
+                print("DFIS_PLAYER_PERFORMANCE_BACKFILL", player_backfill_result, flush=True)
+        except Exception as exc:
+            print("DFIS_PLAYER_PERFORMANCE_BACKFILL_ERROR", type(exc).__name__, str(exc), flush=True)
+            errors.append(f"player performance backfill err: {type(exc).__name__}: {exc}")
 
     # Keep /tick's HTTP response deliberately small for cron-job.org.
     # All match updates, Poisson/Bayesian calculations, player backfills and
