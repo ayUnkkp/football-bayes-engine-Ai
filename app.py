@@ -38,6 +38,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Prevent overlapping automatic ticks and manual match refreshes in this worker.
+# A database unique index on auto_dedupe_key provides cross-worker write protection.
+_match_update_lock = asyncio.Lock()
+
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_KEY") or os.getenv("SUPABASE_KEY", "")
 PREMATCH_ENV_MIXTURE_ENABLED = os.getenv("DFIS_PREMATCH_ENV_MIXTURE", "true").strip().lower() not in {"0", "false", "no", "off"}
@@ -5772,14 +5776,38 @@ async def execute_single_match_update(
     ko_dt = _parse_iso_utc(str(match_date), now_utc + timedelta(hours=24))
     mins_to_ko = (ko_dt - now_utc).total_seconds() / 60.0
 
+    # Prematch cadence is based only on automatic prematch snapshots. Manual force
+    # refreshes must never reset the 6-hour clock or masquerade as an automatic cycle.
+    prematch_auto_snaps = [
+        s for s in auto_snaps
+        if int(s.get("minute") or 0) == 0
+        and any(k in str(s.get("stage_label") or "") for k in ("赛前", "初盘", "首发", "6小时"))
+    ]
+    latest_prematch_auto = prematch_auto_snaps[-1] if prematch_auto_snaps else None
+    has_initial_prematch = any(
+        get_snap_meta(s).get("narrative_mode") == "PREMATCH_INITIAL"
+        or "赛前初盘" in str(s.get("stage_label") or "")
+        for s in prematch_auto_snaps
+    )
+    latest_prematch_at = (
+        _parse_iso_utc(str((latest_prematch_auto or {}).get("created_at") or ""))
+        if latest_prematch_auto else None
+    )
+
     if is_manual_force:
         need_summary = True
     else:
         if norm_status == "SCHEDULED":
-            if not last_auto_snap:
+            if not has_initial_prematch:
                 need_summary = True
                 trigger_reason = "赛前初盘完整前瞻"
                 narrative_mode = "PREMATCH_INITIAL"
+            elif mins_to_ko > 360 and latest_prematch_at is not None and (
+                now_utc - latest_prematch_at >= timedelta(hours=6)
+            ):
+                need_summary = True
+                trigger_reason = "赛前每6小时周期情报更新"
+                narrative_mode = "PREMATCH_CYCLE"
             elif mins_to_ko <= 95 and not last_auto_meta.get("lineup_confirmed"):
                 need_summary = True
                 trigger_reason = "官方首发与替补深度拆解"
@@ -6275,7 +6303,7 @@ async def execute_single_match_update(
 
     if is_manual_force:
         clean_mode = (override_mode or "AUTO").strip().upper()
-        if clean_mode in ("PREMATCH_INITIAL", "PREMATCH_6H", "PREMATCH_INTEL", "LINEUP", "HALFTIME", "FULLTIME", "LIVE_TICK"):
+        if clean_mode in ("PREMATCH_INITIAL", "PREMATCH_6H", "PREMATCH_CYCLE", "PREMATCH_INTEL", "LINEUP", "HALFTIME", "FULLTIME", "LIVE_TICK"):
             narrative_mode = clean_mode
         else:
             if norm_status == "FINISHED":
@@ -6297,6 +6325,7 @@ async def execute_single_match_update(
         mode_titles = {
             "PREMATCH_INITIAL": "强制刷新·赛前初盘完整前瞻",
             "PREMATCH_6H": "强制刷新·赛前6小时增量情报",
+            "PREMATCH_CYCLE": "强制刷新·赛前每6小时周期情报更新",
             "PREMATCH_INTEL": "强制刷新·赛前情报与伤停校准",
             "LINEUP": "强制刷新·官方首发与替补拆解",
             "HALFTIME": "强制刷新·中场复盘与下半场预测",
@@ -6646,6 +6675,8 @@ async def execute_single_match_update(
     if norm_status == "SCHEDULED":
         if narrative_mode == "LINEUP":
             event_desc = "官方首发与替补名单正式公布"
+        elif narrative_mode == "PREMATCH_CYCLE":
+            event_desc = "赛前每6小时周期情报更新"
         elif narrative_mode == "PREMATCH_6H":
             event_desc = "赛前6小时伤停与最新情报校准"
         elif narrative_mode == "PREMATCH_INTEL":
@@ -6768,6 +6799,17 @@ async def execute_single_match_update(
             "ESPN_summary_boxscore.players" if player_performances else None
         )
         meta_payload["player_performance_collected_at"] = now_utc.isoformat()
+    # Stable keys make automatic prematch snapshots idempotent across workers.
+    if not is_manual_force:
+        if narrative_mode == "PREMATCH_INITIAL":
+            meta_payload["auto_dedupe_key"] = "prematch_initial"
+        elif narrative_mode == "PREMATCH_6H":
+            meta_payload["auto_dedupe_key"] = "prematch_6h_window"
+        elif narrative_mode == "LINEUP":
+            meta_payload["auto_dedupe_key"] = "prematch_lineup"
+        elif narrative_mode == "PREMATCH_CYCLE":
+            cycle_anchor = str((latest_prematch_auto or {}).get("created_at") or "initial")
+            meta_payload["auto_dedupe_key"] = f"prematch_cycle:{cycle_anchor}"
     meta_payload.update(pxg_payload)
     meta_payload.update(bayes_creation_payload)
     meta_payload.update(pressure_payload)
@@ -6796,7 +6838,7 @@ async def execute_single_match_update(
         "ai_away_mod": a_mod,
         "total_goals_mod": tot_mod,
     }
-    if narrative_mode in ("PREMATCH_INITIAL", "PREMATCH_6H", "PREMATCH_INTEL", "LINEUP", "HALFTIME", "FULLTIME") or not prev_match.get("ai_summary") or is_manual_force:
+    if narrative_mode in ("PREMATCH_INITIAL", "PREMATCH_6H", "PREMATCH_CYCLE", "PREMATCH_INTEL", "LINEUP", "HALFTIME", "FULLTIME") or not prev_match.get("ai_summary") or is_manual_force:
         patch_body["ai_summary"] = ai_analysis_text
 
     snapshot_response, match_response = await asyncio.gather(
@@ -6811,6 +6853,12 @@ async def execute_single_match_update(
             json=patch_body,
         ),
     )
+    if (
+        snapshot_response.status_code == 409
+        and "prediction_snapshots_auto_dedupe_key_uidx" in snapshot_response.text
+    ):
+        print(f"[PREMATCH_DEDUPE] duplicate automatic snapshot suppressed for {match_id}", flush=True)
+        return None
     ensure_successful_writes(
         (("prediction_snapshots insert", snapshot_response),
          ("matches_history patch", match_response)),
@@ -7293,9 +7341,7 @@ async def learn_bootstrap():
     }
 
 
-@app.get("/force-match/{match_id}")
-@app.post("/force-match/{match_id}")
-async def force_match_update(
+async def _force_match_update_impl(
     match_id: str,
     mode: Optional[str] = Query(
         default="AUTO",
@@ -7455,6 +7501,21 @@ async def force_match_update(
     }
 
 
+@app.get("/force-match/{match_id}")
+@app.post("/force-match/{match_id}")
+async def force_match_update(
+    match_id: str,
+    mode: Optional[str] = Query(
+        default="AUTO",
+        description="AUTO / PREMATCH_INITIAL / PREMATCH_6H / PREMATCH_INTEL / LINEUP / HALFTIME / FULLTIME / LIVE_TICK",
+    ),
+):
+    if _match_update_lock.locked():
+        return {"status": "busy", "reason": "another DFIS match update is running; retry shortly"}
+    async with _match_update_lock:
+        return await _force_match_update_impl(match_id, mode)
+
+
 @app.get("/force-player-backfill/{match_id}")
 @app.post("/force-player-backfill/{match_id}")
 async def force_player_backfill(match_id: str):
@@ -7489,9 +7550,7 @@ async def force_player_backfill(match_id: str):
         return {"status": "ok", "duplicate_match_created": False, "team_learning_rerun": False, **result}
 
 
-@app.get("/tick")
-@app.post("/tick")
-async def run_tick():
+async def _run_tick_impl():
     now_utc = datetime.now(timezone.utc)
     if not SUPABASE_URL or not SUPABASE_KEY:
         return {
@@ -7679,3 +7738,16 @@ async def run_tick():
         "events": triggered_events,
         "errors": errors,
     }
+
+
+@app.get("/tick")
+@app.post("/tick")
+async def run_tick():
+    if _match_update_lock.locked():
+        return {
+            "status": "skipped",
+            "reason": "another DFIS match update is already running",
+            "triggered_count": 0,
+        }
+    async with _match_update_lock:
+        return await _run_tick_impl()
