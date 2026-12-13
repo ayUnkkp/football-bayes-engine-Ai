@@ -5484,38 +5484,38 @@ def estimate_base_lambdas(
 async def fetch_existing_data(
     client: httpx.AsyncClient,
 ) -> Tuple[Dict[str, dict], Dict[str, List[dict]], Dict[str, dict]]:
+    # Keep background refreshes from exhausting PostgREST's shared connection pool.
+    # All datasets and row limits remain unchanged; only the request burst is bounded.
+    db_read_semaphore = asyncio.Semaphore(3)
+
+    async def bounded_db_read(url: str):
+        async with db_read_semaphore:
+            return await client.get(url, headers=supa_headers())
+
     m_res, s_res, r_res, f_res, c_res, epoch_res, ledger_res, archive_res = await asyncio.gather(
-        client.get(
-            f"{SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=300",
-            headers=supa_headers(),
+        bounded_db_read(
+            f"{SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=300"
         ),
-        client.get(
-            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.desc&limit=3000",
-            headers=supa_headers(),
+        bounded_db_read(
+            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.desc&limit=3000"
         ),
-        client.get(
-            f"{SUPABASE_URL}/rest/v1/team_ratings?select=*&limit=1000",
-            headers=supa_headers(),
+        bounded_db_read(
+            f"{SUPABASE_URL}/rest/v1/team_ratings?select=*&limit=1000"
         ),
-        client.get(
-            f"{SUPABASE_URL}/rest/v1/team_feature_profiles?select=*&limit=1000",
-            headers=supa_headers(),
+        bounded_db_read(
+            f"{SUPABASE_URL}/rest/v1/team_feature_profiles?select=*&limit=1000"
         ),
-        client.get(
-            f"{SUPABASE_URL}/rest/v1/scoreline_calibration_profiles?select=*&limit=100",
-            headers=supa_headers(),
+        bounded_db_read(
+            f"{SUPABASE_URL}/rest/v1/scoreline_calibration_profiles?select=*&limit=100"
         ),
-        client.get(
-            f"{SUPABASE_URL}/rest/v1/dfis_learning_control?select=*&singleton=eq.true&limit=1",
-            headers=supa_headers(),
+        bounded_db_read(
+            f"{SUPABASE_URL}/rest/v1/dfis_learning_control?select=*&singleton=eq.true&limit=1"
         ),
-        client.get(
-            f"{SUPABASE_URL}/rest/v1/match_learning_ledger?select=home_team,away_team,home_rating_after,away_rating_after,learned_at&order=learned_at.desc&limit=5000",
-            headers=supa_headers(),
+        bounded_db_read(
+            f"{SUPABASE_URL}/rest/v1/match_learning_ledger?select=home_team,away_team,home_rating_after,away_rating_after,learned_at&order=learned_at.desc&limit=5000"
         ),
-        client.get(
-            f"{SUPABASE_URL}/rest/v1/match_feature_archive?select=match_id,match_date,league,home_team,away_team,feature_data&order=match_date.desc&limit=5000",
-            headers=supa_headers(),
+        bounded_db_read(
+            f"{SUPABASE_URL}/rest/v1/match_feature_archive?select=match_id,match_date,league,home_team,away_team,feature_data&order=match_date.desc&limit=5000"
         ),
     )
     matches_map: Dict[str, dict] = {}
