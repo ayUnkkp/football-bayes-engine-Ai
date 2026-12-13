@@ -550,13 +550,16 @@
       return rows;
     }
 
-    async function fetchLatestSnapshotRows(limit = 1000) {
-      // 首屏只取最近快照索引，不分页读取整张历史表。
-      // 这样概率卡片不必等待整季时间轴和历史统计下载完成。
-      const fields = "match_id,created_at,prob_home,prob_draw,prob_away,minute,stage_label,top_scores";
-      const url = `${SUPABASE_URL}/rest/v1/prediction_snapshots?select=${encodeURIComponent(fields)}&order=created_at.desc&limit=${limit}`;
-      const response = await fetch(url, { headers: headersSupa(), cache: "no-store" });
-      if (!response.ok) throw new Error(`最新预测索引 HTTP ${response.status}`);
+    async function fetchLatestSnapshotRows() {
+      // 使用数据库端 DISTINCT ON + (match_id, created_at DESC) 索引，
+      // 每场只返回最新快照，避免全局 created_at 排序触发 statement timeout。
+      const url = `${SUPABASE_URL}/rest/v1/rpc/get_latest_prediction_snapshots`;
+      const response = await fetch(url, {
+        method: "POST",
+        headers: headersSupa(),
+        body: JSON.stringify({})
+      });
+      if (!response.ok) throw new Error(`最新预测索引 RPC HTTP ${response.status}`);
       const rows = await response.json();
       return Array.isArray(rows) ? rows : [];
     }
@@ -817,13 +820,9 @@
         }
 
         try {
-          // 首屏优先取得比赛列表和轻量的最新概率索引；不等待完整历史快照分页。
-          const [matchesData, latestSnapshots] = await Promise.all([
-            fetchAllSupabaseRows("matches_history", "*", "match_date.desc"),
-            fetchLatestSnapshotRows()
-          ]);
+          // 比赛列表优先加载；概率索引独立请求，单独失败不能阻塞整页。
+          const matchesData = await fetchAllSupabaseRows("matches_history", "*", "match_date.desc");
           allMatches = Array.isArray(matchesData) ? sortMatchesByTimeAndLeague(matchesData) : [];
-          applyLatestSnapshotIndex(latestSnapshots);
 
           if (!uiStateRestored) {
             const saved = readSavedUiState();
@@ -852,6 +851,15 @@
           else document.getElementById("historyStatsPanel").innerHTML =
             '<div class="text-xs text-slate-400 p-3 rounded-xl bg-slate-900/70 border border-slate-800">正在读取已保存的历史统计…</div>';
           renderMatchList();
+
+          // 首屏赛事卡片已经显示后，再独立补充每场最新概率。
+          fetchLatestSnapshotRows().then(latestSnapshots => {
+            applyLatestSnapshotIndex(latestSnapshots);
+            renderMatchList();
+            if (selectedMatchId) renderDetailPanel();
+          }).catch(error => {
+            console.warn("最新概率索引暂不可用，保留赛事列表并稍后重试：", error);
+          });
 
           const selectedMatch = (allMatches || []).find(item => item.match_id === selectedMatchId);
           if (selectedMatch?.status === "FINISHED") {
