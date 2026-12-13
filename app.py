@@ -5055,7 +5055,8 @@ async def backfill_recent_player_performances(
                 "league_slug": league_slug, "event_id": event_id,
             })
 
-    semaphore = asyncio.Semaphore(3)
+    # Player-stat backfill is secondary to live-score updates. Keep its DB pressure low.
+    semaphore = asyncio.Semaphore(2)
 
     async def backfill_one(item: Dict[str, Any]) -> Dict[str, Any]:
         async with semaphore:
@@ -5136,13 +5137,29 @@ async def backfill_recent_player_performances(
                     "error": f"{type(exc).__name__}: {exc}"[:240],
                 }
 
-    results = await asyncio.gather(*(backfill_one(item) for item in candidates))
+    raw_results = await asyncio.gather(
+        *(backfill_one(item) for item in candidates),
+        return_exceptions=True,
+    )
+    results: List[Dict[str, Any]] = []
+    for item, result in zip(candidates, raw_results):
+        if isinstance(result, BaseException):
+            results.append({
+                "match_id": item["match_id"],
+                "status": "backfill_exception",
+                "player_count": 0,
+                "error": f"{type(result).__name__}: {result}"[:240],
+            })
+        else:
+            results.append(result)
     return {
         "attempted": len(results),
         "collected_matches": sum(1 for row in results if row.get("status") == "collected"),
         "player_rows": sum(int(row.get("player_count") or 0) for row in results),
         "no_player_rows": sum(1 for row in results if row.get("status") == "no_player_rows"),
-        "failed": sum(1 for row in results if row.get("status") in ("fetch_failed", "persist_failed")),
+        "failed": sum(1 for row in results if row.get("status") in (
+            "fetch_failed", "persist_failed", "backfill_exception"
+        )),
         "details": results,
     }
 
@@ -7808,16 +7825,6 @@ async def _run_tick_impl():
                 )
                 errors.append(f"postmatch learning retry {match_id} err: {type(exc).__name__}: {exc}")
 
-        player_backfill_result = await backfill_recent_player_performances(
-            client=client,
-            now_utc=now_utc,
-            existing_matches=existing_matches,
-            existing_snaps=existing_snaps,
-            ratings_map=ratings_map,
-        )
-        if player_backfill_result.get("attempted"):
-            print("DFIS_PLAYER_PERFORMANCE_BACKFILL", player_backfill_result, flush=True)
-
         sem = asyncio.Semaphore(4)
 
         async def fetch_league_events(league_slug: str, league_cn: str):
@@ -7993,6 +8000,25 @@ async def _run_tick_impl():
             except Exception as exc:
                 errors.append(f"event {ev.get('id')} err: {exc}")
 
+
+    # Player statistics are enrichment work, not a prerequisite for live scoring.
+    # Run them only after all fixture updates, and isolate any failure from the tick.
+    try:
+        player_backfill_result = await backfill_recent_player_performances(
+            client=client,
+            now_utc=now_utc,
+            existing_matches=existing_matches,
+            existing_snaps=existing_snaps,
+            ratings_map=ratings_map,
+        )
+        if player_backfill_result.get("attempted"):
+            print("DFIS_PLAYER_PERFORMANCE_BACKFILL", player_backfill_result, flush=True)
+    except Exception as exc:
+        print(
+            "DFIS_PLAYER_PERFORMANCE_BACKFILL_DEFERRED",
+            {"type": type(exc).__name__, "error": str(exc)[:240]},
+            flush=True,
+        )
 
     # Keep /tick's HTTP response deliberately small for cron-job.org.
     # All match updates, Poisson/Bayesian calculations, player backfills and
