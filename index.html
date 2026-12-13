@@ -2708,8 +2708,18 @@
       if (probChartInstance && probChartInstance.canvas === canvas && probChartInstance.$dfisMatchId === m.match_id) {
         const chart = probChartInstance;
         const oldLength = chart.data.labels.length;
+        const oldMin = chart.options.scales?.x?.min;
         const oldMax = chart.options.scales?.x?.max;
+        const hasCollapsedRange = oldMax != null &&
+          Number(oldMax) - Number(oldMin ?? 0) < 2;
         const wasFollowingLatest = oldMax == null || Number(oldMax) >= oldLength - 1;
+        // Reused canvas may retain a stale/collapsed x-axis window (e.g. min=0,max=0)
+        // after mobile touch/refresh. Recover to the complete timeline instead of
+        // rendering a misleading single-point chart.
+        if (hasCollapsedRange) {
+          chart.options.scales.x.min = undefined;
+          chart.options.scales.x.max = undefined;
+        }
         chart.data.labels = labelsNow;
         chart.data.datasets[0].label = `${m.home_team} 胜 (%)`;
         chart.data.datasets[2].label = `${m.away_team} 胜 (%)`;
@@ -3105,13 +3115,15 @@
         applyView();
       };
 
-      zoomInBtn?.addEventListener("click", () => zoomBy(0.7));
-      zoomOutBtn?.addEventListener("click", () => zoomBy(1.4));
-      resetBtn?.addEventListener("click", () => {
+      // Use onclick so a preserved chart wrapper never accumulates duplicate
+      // zoom handlers across detail-panel refreshes.
+      if (zoomInBtn) zoomInBtn.onclick = () => zoomBy(0.7);
+      if (zoomOutBtn) zoomOutBtn.onclick = () => zoomBy(1.4);
+      if (resetBtn) resetBtn.onclick = () => {
         viewMin = 0;
         viewMax = Math.max(0, probChartDataContext.snaps.length - 1);
         applyView();
-      });
+      };
       expandBtn?.addEventListener("click", () => {
         const expanded = chartWrap.classList.toggle("is-expanded");
         expandBtn.textContent = expanded ? "收起" : "⛶ 展开";
