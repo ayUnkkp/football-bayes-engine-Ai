@@ -2477,7 +2477,8 @@
             midpointX: midpoint.x,
             min: viewMin,
             max: viewMax,
-            centerIndex: viewMin + range * ratio,
+            anchorIndex: viewMin + range * ratio,
+            anchorRatio: ratio,
           };
           panStart = null;
         } else {
@@ -2507,9 +2508,12 @@
           const fullRange = Math.max(2, snaps.length - 1);
           const initialRange = Math.max(2, pinchStart.max - pinchStart.min);
           const nextRange = Math.max(2, Math.min(fullRange, initialRange * pinchStart.distance / distance));
-          const midpointShift = (pinchStart.midpointX - midpoint.x) / areaWidth * initialRange;
-          const center = pinchStart.centerIndex + midpointShift;
-          viewMin = Math.max(0, Math.min(fullRange - nextRange, center - nextRange / 2));
+          const midpointShift = (midpoint.x - pinchStart.midpointX) / areaWidth * initialRange;
+          const anchorIndex = pinchStart.anchorIndex + midpointShift;
+          // Keep the data point beneath the fingers fixed; do not treat the
+          // pinch midpoint as the chart center (which caused edge snapping).
+          viewMin = anchorIndex - pinchStart.anchorRatio * nextRange;
+          viewMin = Math.max(0, Math.min(fullRange - nextRange, viewMin));
           viewMax = viewMin + nextRange;
           applyView();
           return;
@@ -2548,7 +2552,8 @@
             midpointX: midpoint.x,
             min: viewMin,
             max: viewMax,
-            centerIndex: viewMin + range * ratio,
+            anchorIndex: viewMin + range * ratio,
+            anchorRatio: ratio,
           };
           panStart = null;
         } else if (activePointers.size === 1) {
