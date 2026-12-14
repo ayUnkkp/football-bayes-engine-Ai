@@ -120,10 +120,6 @@ class GlobalEloTests(unittest.TestCase):
         )
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ExternalEloMergeTests(unittest.TestCase):
     def test_external_rows_are_canonicalized_and_use_end_of_day(self):
         existing = [make_match("2024-08-01", "Alpha FC", "Beta FC", 1, 0, "Premier League")]
@@ -191,3 +187,51 @@ class ExternalEloMergeTests(unittest.TestCase):
         )
         self.assertEqual(len(merged), 0)
         self.assertEqual(stats["external_rows_same_day_or_future"], 2)
+
+class LeaguePairAndFreshnessTests(unittest.TestCase):
+    def _linked_data(self):
+        rows = []
+        for i in range(12):
+            day = f"2024-08-{i + 1:02d}"
+            rows.append(make_match(day, "Alpha FC", "Beta FC", 1, 0, "Premier League"))
+            rows.append(make_match(day, "Gamma FC", "Delta FC", 1, 0, "La Liga"))
+            rows.append(make_match(day, "Epsilon FC", "Zeta FC", 1, 0, "Serie A"))
+        for i in range(8):
+            rows.append(make_match(
+                f"2024-09-{i + 1:02d}", "Alpha FC", "Gamma FC", 2, 0,
+                "Domestic Cup", "cup", "2024",
+            ))
+        rows.append(make_match(
+            "2024-09-10", "Alpha FC", "Epsilon FC", 2, 0,
+            "Domestic Cup", "cup", "2024",
+        ))
+        return build_global_elo_ratings(rows)
+
+    def test_cross_league_confidence_uses_direct_pair_count(self):
+        data = self._linked_data()
+        self.assertEqual(
+            data["league_pair_cross_games"]["la liga|premier league"], 8
+        )
+        self.assertEqual(
+            data["league_pair_cross_games"]["premier league|serie a"], 1
+        )
+        self.assertEqual(data["league_cross_games"]["premier league"], 9)
+
+    def test_current_division_mismatch_disables_stale_elo_prior(self):
+        data = self._linked_data()
+        result = apply_global_elo_lambda_adjustment(
+            1.50, 1.20, "Alpha FC", "Gamma FC", data,
+            target_date="2024-10-01T00:00:00+00:00",
+            current_league_overrides={"Alpha FC": "championship"},
+        )
+        self.assertFalse(result["diagnostics"]["applied"])
+        self.assertEqual(
+            result["diagnostics"]["reason"],
+            "current_league_differs_from_elo_history",
+        )
+        self.assertEqual(result["lambda_home"], 1.50)
+        self.assertEqual(result["lambda_away"], 1.20)
+
+
+if __name__ == "__main__":
+    unittest.main()
