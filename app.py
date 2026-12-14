@@ -3568,15 +3568,35 @@ async def fetch_team_recent_form(
     latest_domestic: Optional[Tuple[datetime, str, str]] = None
 
     async def _fetch_schedule_events(slg: str) -> Tuple[str, List[Dict[str, Any]]]:
-        try:
-            url = f"{ESPN_BASE}/{slg}/teams/{resolved_id}/schedule"
-            resp = await client.get(url, timeout=6.0, headers=ESPN_HEADERS)
-            if resp.status_code != 200:
+        cache_key = f"{slg}:{resolved_id}"
+        now_utc = datetime.now(timezone.utc)
+        cached = _TEAM_SCHEDULE_CACHE.get(cache_key)
+        if cached and now_utc - cached[0] < _TEAM_SCHEDULE_CACHE_TTL:
+            return slg, cached[1]
+
+        async with _TEAM_SCHEDULE_CACHE_LOCK:
+            now_utc = datetime.now(timezone.utc)
+            cached = _TEAM_SCHEDULE_CACHE.get(cache_key)
+            if cached and now_utc - cached[0] < _TEAM_SCHEDULE_CACHE_TTL:
+                return slg, cached[1]
+            try:
+                url = f"{ESPN_BASE}/{slg}/teams/{resolved_id}/schedule"
+                resp = await client.get(url, timeout=6.0, headers=ESPN_HEADERS)
+                if resp.status_code != 200:
+                    return slg, []
+                payload = resp.json()
+                events = payload.get("events") or []
+                _TEAM_SCHEDULE_CACHE[cache_key] = (now_utc, events)
+                if len(_TEAM_SCHEDULE_CACHE) > 2000:
+                    stale_keys = [
+                        key for key, (cached_at, _) in _TEAM_SCHEDULE_CACHE.items()
+                        if now_utc - cached_at >= _TEAM_SCHEDULE_CACHE_TTL
+                    ]
+                    for stale_key in stale_keys:
+                        _TEAM_SCHEDULE_CACHE.pop(stale_key, None)
+                return slg, events
+            except Exception:
                 return slg, []
-            payload = resp.json()
-            return slg, payload.get("events") or []
-        except Exception:
-            return slg, []
 
     schedule_payloads = await asyncio.gather(
         *(_fetch_schedule_events(slg) for slg in slugs_to_check)
