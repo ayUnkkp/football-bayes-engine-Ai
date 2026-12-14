@@ -73,6 +73,12 @@ ESPN_TEAM_GROUP_PROBES = {
 
 
 
+def _normalise_label(value: Any) -> str:
+    raw = unicodedata.normalize("NFKD", str(value or "").strip().casefold())
+    raw = "".join(ch for ch in raw if not unicodedata.combining(ch))
+    return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", " ", raw).strip()
+
+
 # Verified 2026/27 Spanish current-division roster fallback.
 # This is competition-membership metadata only, not a team-strength rating.
 # The list must be refreshed when the 2027/28 official divisions are published.
@@ -154,12 +160,6 @@ def espn_team_lookup_query_variants(league_slug: str) -> list[str]:
     for group in ESPN_TEAM_GROUP_PROBES.get(str(league_slug or "").strip(), ()):
         variants.append(f"limit=500&group={int(group)}")
     return variants
-
-
-def _normalise_label(value: Any) -> str:
-    raw = unicodedata.normalize("NFKD", str(value or "").strip().casefold())
-    raw = "".join(ch for ch in raw if not unicodedata.combining(ch))
-    return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", " ", raw).strip()
 
 
 def resolve_espn_team_id_from_payload(payload: Any, team_name: str) -> str:
