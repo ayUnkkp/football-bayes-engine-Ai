@@ -3701,7 +3701,13 @@ async def fetch_team_recent_form(
     # returned five matches. Otherwise a newer domestic result may be omitted
     # merely because five older continental fixtures were available.
     db_rows_used = 0
-    target_name = str(team_name or "").strip().casefold()
+    alias_map = ((ratings_map or {}).get("_global_elo") or {}).get("aliases") or {}
+
+    def _recent_team_key(value: Any) -> str:
+        key = normalize_team_key(value)
+        return normalize_team_key(alias_map.get(key) or key)
+
+    target_name = _recent_team_key(team_name)
     seen_fixtures = {
         recent_fixture_key(x["dt"], x.get("opp_name"), x["gf"], x["ga"])
         for x in completed
@@ -3720,8 +3726,8 @@ async def fetch_team_recent_form(
             continue
         home_name = str(row.get("home_team") or "").strip()
         away_name = str(row.get("away_team") or "").strip()
-        is_home = home_name.casefold() == target_name
-        is_away = away_name.casefold() == target_name
+        is_home = _recent_team_key(home_name) == target_name
+        is_away = _recent_team_key(away_name) == target_name
         if not is_home and not is_away:
             continue
         gf = _parse_score(row.get("home_score") if is_home else row.get("away_score"))
