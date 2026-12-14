@@ -438,7 +438,7 @@ def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, 
         if snapshot_key:
             match_snapshots[snapshot_key] = {
                 "kickoff_at": kickoff.isoformat(),
-                "match_id": source_row.get("match_id") or "",
+                "match_id": str(source_row.get("match_id") or source_row.get("source_key") or ""),
                 "home": {
                     "rating": round(home_rating, 2),
                     "matches": matches_played.get(home_key, 0),
