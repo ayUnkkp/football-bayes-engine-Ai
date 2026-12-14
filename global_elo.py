@@ -23,8 +23,8 @@ ELO_LOG_GOAL_COEFFICIENT = 0.60
 ELO_BASE_WEIGHT = 0.90
 MAX_LOG_LAMBDA_SHIFT = 0.14
 # Rolling-origin cross-league bridge fit: train through 2023-12-31,
-# validate 2024-2025. These parameters estimate the intrinsic club-strength
-# gap from historical cross-league bridge matches and apply to every fixture.
+# validate 2024-2025. These parameters estimate intrinsic club strength from
+# bridge matches; same-division use is deliberately blended more conservatively.
 # Spain-specific fit: 65 train / 53 test; MAE 1.755 -> 1.644 at blend 0.85.
 # Global fit: 169 train / 110 test; MAE 1.936 -> 1.795 at blend 0.85.
 CROSS_LEAGUE_ELO_GOAL_DIFF_PARAMS = {
@@ -1012,8 +1012,7 @@ def apply_global_elo_lambda_adjustment(
         )
         log_shift = max(-MAX_LOG_LAMBDA_SHIFT, min(MAX_LOG_LAMBDA_SHIFT, log_shift))
 
-        # Legacy conservative adjustment remains unchanged for same-tier,
-        # cross-country, and not-fully-identified fixtures.
+        # Unlinked cross-country fixtures retain a conservative share-only fallback.
         base_log_odds = math.log(max(1e-9, home_lambda) / max(1e-9, away_lambda))
         shifted_log_odds = max(-12.0, min(12.0, base_log_odds + 2.0 * log_shift))
         home_share = 1.0 / (1.0 + math.exp(-shifted_log_odds))
