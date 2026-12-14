@@ -58,6 +58,18 @@ class LiveDataCacheTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(result, new_payload)
         loader.assert_awaited_once()
 
+    async def test_force_refresh_reloads_even_a_fresh_cache(self):
+        old_payload = ({"old": {}}, {}, {})
+        new_payload = ({"new": {}}, {}, {})
+        app._DFIS_LIVE_DATA_CACHE = old_payload
+        app._DFIS_LIVE_DATA_CACHE_AT = datetime.now(timezone.utc)
+
+        with patch.object(app, "_load_existing_data_uncached", new=AsyncMock(return_value=new_payload)) as loader:
+            result = await app.fetch_existing_data(None, use_cache=True, force_refresh=True)
+
+        self.assertIs(result, new_payload)
+        loader.assert_awaited_once()
+
     async def test_default_read_path_bypasses_the_mutable_cache(self):
         cached_payload = ({"cached": {}}, {}, {})
         fresh_payload = ({"fresh": {}}, {}, {})
@@ -70,6 +82,43 @@ class LiveDataCacheTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(result, fresh_payload)
         self.assertIs(app._DFIS_LIVE_DATA_CACHE, cached_payload)
         loader.assert_awaited_once()
+
+    def test_daily_cache_ttl_covers_midnight_refresh_cycle(self):
+        self.assertGreaterEqual(app._DFIS_LIVE_DATA_CACHE_TTL, timedelta(hours=24))
+
+    def test_nightly_refresh_requires_complete_scoreboards_and_no_live_matches(self):
+        # 00:30 in Europe/Rome on 14 Dec 2026.
+        at_night_utc = datetime(2026, 12, 13, 23, 30, tzinfo=timezone.utc)
+        self.assertTrue(app._should_run_nightly_maintenance(
+            at_night_utc,
+            scoreboard_complete=True,
+            has_live_matches=False,
+            completed_local_date="2026-12-13",
+        ))
+        self.assertFalse(app._should_run_nightly_maintenance(
+            at_night_utc,
+            scoreboard_complete=False,
+            has_live_matches=False,
+            completed_local_date="2026-12-13",
+        ))
+        self.assertFalse(app._should_run_nightly_maintenance(
+            at_night_utc,
+            scoreboard_complete=True,
+            has_live_matches=True,
+            completed_local_date="2026-12-13",
+        ))
+        self.assertFalse(app._should_run_nightly_maintenance(
+            at_night_utc,
+            scoreboard_complete=True,
+            has_live_matches=False,
+            completed_local_date="2026-12-14",
+        ))
+        self.assertFalse(app._should_run_nightly_maintenance(
+            datetime(2026, 12, 14, 2, 0, tzinfo=timezone.utc),
+            scoreboard_complete=True,
+            has_live_matches=False,
+            completed_local_date="2026-12-13",
+        ))
 
     async def test_scheduler_updates_are_written_through_to_cached_match_rows(self):
         matches = {"match-1": {"match_id": "match-1", "status": "SCHEDULED"}}
