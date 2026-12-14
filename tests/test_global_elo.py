@@ -276,6 +276,21 @@ class LeaguePairAndFreshnessTests(unittest.TestCase):
             "current_league_assignment_stale",
         )
 
+
+    def test_stale_division_is_not_assumed_even_when_both_old_labels_match(self):
+        data = self._linked_data()
+        data["teams"]["alpha fc"]["league_last_match_at"] = "2024-01-01T00:00:00+00:00"
+        data["teams"]["beta fc"]["league_last_match_at"] = "2024-08-12T00:00:00+00:00"
+        result = apply_global_elo_lambda_adjustment(
+            1.50, 1.20, "Alpha FC", "Beta FC", data,
+            target_date="2024-10-01T00:00:00+00:00",
+        )
+        self.assertFalse(result["diagnostics"]["applied"])
+        self.assertEqual(
+            result["diagnostics"]["reason"],
+            "current_league_assignment_stale",
+        )
+
     def test_team_record_lookup_resolves_aliases_and_ignores_internal_metadata(self):
         records = {
             "Barcelona FC": {"matches_learned": 12, "attack_strength": 1.2},

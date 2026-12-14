@@ -535,7 +535,7 @@ def apply_global_elo_lambda_adjustment(
             max(0.0, (target - league_last).total_seconds() / 86400.0)
             if league_last is not None else float("inf")
         )
-        if home_current_league != away_current_league and age_days > 180.0:
+        if age_days > 180.0:
             return unchanged(
                 "current_league_assignment_stale",
                 stale_team=side,
