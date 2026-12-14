@@ -883,6 +883,7 @@ def apply_global_elo_lambda_adjustment(
     pair_counts = data.get("league_pair_cross_games") or {}
     required_link_counts = []
     transition_link_counts: Dict[str, int] = {}
+    transition_bridge_supports: Dict[str, int] = {}
 
     # Current domestic-division evidence should not flip from fully trusted to
     # completely disabled on day 181. Keep the existing 180-day full-confidence
@@ -930,7 +931,10 @@ def apply_global_elo_lambda_adjustment(
         )
         league_assignment_source[side] = "historical_domestic_proxy"
 
-        if assignment_confidence < MIN_LEAGUE_ASSIGNMENT_CONFIDENCE and not network_connected:
+        if (
+            assignment_confidence < MIN_LEAGUE_ASSIGNMENT_CONFIDENCE
+            and (not network_connected or league_last is None)
+        ):
             return unchanged(
                 "current_league_assignment_unreliable",
                 stale_team=side,
@@ -1033,7 +1037,8 @@ def apply_global_elo_lambda_adjustment(
                 )
         else:
             required_link_counts.append(bridge_support)
-            transition_link_counts[side] = bridge_support
+            transition_link_counts[side] = bridge_count
+            transition_bridge_supports[side] = bridge_support
         if current_league not in offsets:
             if both_current_assignments_fresh and _same_country_tier_pair(
                 historical_league, current_league
@@ -1281,7 +1286,7 @@ def apply_global_elo_lambda_adjustment(
         # documented tier gap supplies a bounded structural prior. Each direct
         # cross-tier result gradually replaces this prior, avoiding double count.
         bridge_evidence_count = max(
-            [matchup_pair_count, historical_pair_count, *transition_link_counts.values()],
+            [matchup_bridge_support, historical_bridge_support, *transition_bridge_supports.values()],
             default=0,
         )
         tier_gap_bridge_confidence = min(1.0, bridge_evidence_count / 8.0)
@@ -1443,6 +1448,7 @@ def apply_global_elo_lambda_adjustment(
         "club_strength_blend_weight": round(tier_goal_diff_blend_weight, 4),
         "cup_goal_diff_blend_weight": round(tier_goal_diff_blend_weight, 4),
         "transition_bridge_matches": transition_link_counts,
+        "transition_bridge_path_support": transition_bridge_supports,
         "weakest_required_pair_matches": weakest_link_count,
         "home_league_freshness": round(home_league_freshness, 4),
         "away_league_freshness": round(away_league_freshness, 4),

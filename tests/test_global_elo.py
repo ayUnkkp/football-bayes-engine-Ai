@@ -369,21 +369,18 @@ class LeaguePairAndFreshnessTests(unittest.TestCase):
             abs(result["diagnostics"]["total_goals_change"]), 1e-6
         )
 
-    def test_current_division_rebase_requires_a_historical_bridge(self):
+    def test_current_division_rebase_can_use_an_indirect_historical_bridge(self):
         data = self._linked_data()
         data["league_offsets"]["championship"] = -35.0
         data["league_pair_cross_games"]["championship|la liga"] = 8
-        # The old and current divisions have no direct historical link.
+        # Championship -> La Liga -> Premier League is an indirect bridge.
         result = apply_global_elo_lambda_adjustment(
             1.50, 1.20, "Alpha FC", "Gamma FC", data,
             target_date="2024-10-01T00:00:00+00:00",
             current_league_overrides={"Alpha FC": "championship"},
         )
-        self.assertFalse(result["diagnostics"]["applied"])
-        self.assertEqual(
-            result["diagnostics"]["reason"],
-            "current_league_transition_not_connected",
-        )
+        self.assertTrue(result["diagnostics"]["applied"])
+        self.assertEqual(result["diagnostics"]["transition_bridge_path_support"]["home"], 8)
 
     def test_stale_historical_division_is_softly_shrunk_not_hard_disabled(self):
         data = self._linked_data()
@@ -843,7 +840,7 @@ class LowSampleCurrentTierPriorTests(unittest.TestCase):
             },
         )
         self.assertTrue(result["diagnostics"]["applied"])
-        self.assertEqual(result["diagnostics"]["home_elo_record_source"], "neutral_tier_only")
+        self.assertEqual(result["diagnostics"]["home_elo_record_source"], "neutral_competition_prior")
         self.assertLess(result["lambda_home"], 1.58)
         self.assertGreater(result["lambda_away"], 1.17)
 
