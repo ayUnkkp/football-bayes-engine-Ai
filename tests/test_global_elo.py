@@ -86,6 +86,20 @@ class GlobalEloTests(unittest.TestCase):
         self.assertEqual(alpha["matches"], 12)
         self.assertEqual(self.elo["matches_used"], 12)
 
+    def test_match_snapshot_preserves_source_key_fallback_as_string(self):
+        row = make_match(
+            "2024-08-01", "Alpha FC", "Beta FC", 2, 0, "Premier League"
+        )
+        row.pop("match_id", None)
+        row["source_key"] = 98765
+
+        data = build_global_elo_ratings([row])
+
+        self.assertEqual(
+            data["match_snapshots"]["2024-08-01|alpha fc|beta fc"]["match_id"],
+            "98765",
+        )
+
     def test_match_snapshots_capture_ratings_before_fixture_result(self):
         rows = [
             make_match("2024-08-01", "Alpha FC", "Beta FC", 2, 0, "Premier League"),
