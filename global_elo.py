@@ -380,6 +380,32 @@ def merge_external_elo_results(
     return combined, stats
 
 
+def build_team_record_lookup(
+    records: Optional[Dict[str, Any]],
+    aliases: Optional[Dict[str, str]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Build an exact normalized lookup for team records and known aliases.
+
+    Internal metadata keys (prefixed with '_') are excluded. This prevents a
+    provider spelling variant from silently losing opponent-strength evidence
+    and falling back to a neutral rating.
+    """
+    lookup: Dict[str, Dict[str, Any]] = {}
+    for name, record in (records or {}).items():
+        if str(name).startswith("_") or not isinstance(record, dict):
+            continue
+        key = normalize_team_key(name)
+        if key:
+            lookup[key] = record
+
+    for alias, canonical in (aliases or {}).items():
+        alias_key = normalize_team_key(alias)
+        canonical_key = normalize_team_key(canonical)
+        if alias_key and canonical_key and canonical_key in lookup:
+            lookup[alias_key] = lookup[canonical_key]
+    return lookup
+
+
 def _local_rating_reliability(local_record: Any) -> float:
     if not isinstance(local_record, dict):
         return 0.0
@@ -415,130 +441,240 @@ def apply_global_elo_lambda_adjustment(
     target_date: Any = None,
     current_league_overrides: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
-    """Apply a bounded Elo prior to the existing lambda pair without adding goals."""
+    """Apply a bounded Elo prior using the clubs' league at the target date.
+
+    Historical team Elo is kept intact. When a fresh current-division assignment
+    differs from the last historical league, the raw club rating is rebased with
+    the target league offset. Both the target league pair and every required
+    historical-to-current transition must have direct cup-bridge evidence.
+    If the division is stale or unconnected, the Elo adjustment is skipped
+    instead of silently treating the old division as current.
+    """
     home_lambda = max(0.0, float(lambda_home))
     away_lambda = max(0.0, float(lambda_away))
     base_total = home_lambda + away_lambda
-    no_change = {
-        "lambda_home": home_lambda,
-        "lambda_away": away_lambda,
-        "diagnostics": {
+
+    def unchanged(reason: str, **extra: Any) -> Dict[str, Any]:
+        diagnostics = {
             "version": ELO_VERSION,
             "applied": False,
-            "reason": "unavailable",
+            "reason": reason,
             "elo_gap": None,
             "lambda_log_shift": 0.0,
-        },
-    }
+        }
+        diagnostics.update(extra)
+        return {
+            "lambda_home": home_lambda,
+            "lambda_away": away_lambda,
+            "diagnostics": diagnostics,
+        }
+
     data = elo_data or {}
     teams = data.get("teams") if isinstance(data, dict) else None
     if not isinstance(teams, dict) or base_total <= 0.0:
-        return no_change
+        return unchanged("unavailable")
 
     aliases = data.get("aliases") or {}
     home_key = normalize_team_key(home_team)
     away_key = normalize_team_key(away_team)
-    home_record = teams.get(home_key) or teams.get(str(aliases.get(home_key) or ""))
-    away_record = teams.get(away_key) or teams.get(str(aliases.get(away_key) or ""))
+    home_record = teams.get(home_key) or teams.get(normalize_team_key(aliases.get(home_key) or ""))
+    away_record = teams.get(away_key) or teams.get(normalize_team_key(aliases.get(away_key) or ""))
     if not isinstance(home_record, dict) or not isinstance(away_record, dict):
-        no_change["diagnostics"]["reason"] = "team_not_in_historical_database"
-        return no_change
+        return unchanged("team_not_in_historical_database")
 
     current_overrides = {
         normalize_team_key(team): _league_key(str(league))
         for team, league in (current_league_overrides or {}).items()
         if normalize_team_key(team) and str(league or "").strip()
     }
-    home_current_league = current_overrides.get(home_key)
-    away_current_league = current_overrides.get(away_key)
     home_historical_league = _league_key(str(home_record.get("league") or ""))
     away_historical_league = _league_key(str(away_record.get("league") or ""))
-    if (
-        (home_current_league and home_historical_league and home_current_league != home_historical_league)
-        or (away_current_league and away_historical_league and away_current_league != away_historical_league)
-    ):
-        no_change["diagnostics"].update({
-            "reason": "current_league_differs_from_elo_history",
-            "home_historical_league": home_historical_league,
-            "away_historical_league": away_historical_league,
-            "home_current_league": home_current_league,
-            "away_current_league": away_current_league,
-        })
-        return no_change
+    if not home_historical_league or not away_historical_league:
+        return unchanged("team_league_unresolved")
+
+    home_current_league = current_overrides.get(home_key) or home_historical_league
+    away_current_league = current_overrides.get(away_key) or away_historical_league
+    home_rebased = home_current_league != home_historical_league
+    away_rebased = away_current_league != away_historical_league
+
+    target = _parse_datetime(target_date)
+    if target is None:
+        target = datetime.now(timezone.utc)
 
     # Never use a team's later results to score a historical prediction.
-    # This matters for forced re-runs and chronological backtests; ordinary
-    # future fixtures pass because their target kickoff follows both last games.
-    target = _parse_datetime(target_date)
     home_last = _parse_datetime(home_record.get("last_match_at"))
     away_last = _parse_datetime(away_record.get("last_match_at"))
-    if target is not None and (
+    if (
         (home_last is not None and home_last >= target)
         or (away_last is not None and away_last >= target)
     ):
-        no_change["diagnostics"]["reason"] = "historical_target_would_use_future_elo_data"
-        return no_change
+        return unchanged("historical_target_would_use_future_elo_data")
 
-    home_matches = int(home_record.get("matches") or 0)
-    away_matches = int(away_record.get("matches") or 0)
+    home_matches = max(0, int(home_record.get("matches") or 0))
+    away_matches = max(0, int(away_record.get("matches") or 0))
     if home_matches < MIN_TEAM_MATCHES or away_matches < MIN_TEAM_MATCHES:
-        no_change["diagnostics"]["reason"] = "insufficient_team_history"
-        return no_change
+        return unchanged("insufficient_team_history")
 
-    home_league = str(home_record.get("league") or "")
-    away_league = str(away_record.get("league") or "")
-    cross_confidence = 1.0
-    pair_link_count = 0
-    home_league_freshness = 1.0
-    away_league_freshness = 1.0
-    if home_league and away_league and home_league != away_league:
-        pair_counts = data.get("league_pair_cross_games") or {}
-        pair_link_count = int(pair_counts.get(_league_pair_key(home_league, away_league)) or 0)
-        cross_confidence = min(0.75, pair_link_count / (pair_link_count + 6.0)) if pair_link_count else 0.0
-        if pair_link_count <= 0 or cross_confidence < 0.15:
-            no_change["diagnostics"]["reason"] = "cross_league_pair_not_connected"
-            no_change["diagnostics"]["league_pair_cross_games"] = pair_link_count
-            return no_change
+    offsets = data.get("league_offsets") or {}
+    pair_counts = data.get("league_pair_cross_games") or {}
+    required_link_counts = []
+    transition_link_counts: Dict[str, int] = {}
 
-        target_for_freshness = _parse_datetime(target_date) or datetime.now(timezone.utc)
-        for record, key in ((home_record, "home"), (away_record, "away")):
-            league_last = _parse_datetime(record.get("league_last_match_at") or record.get("last_match_at"))
-            if league_last is not None:
-                age_days = max(0.0, (target_for_freshness - league_last).total_seconds() / 86400.0)
-                freshness = math.exp(-age_days / 540.0)
-            else:
-                freshness = 0.0
-            if key == "home":
-                home_league_freshness = freshness
-            else:
-                away_league_freshness = freshness
-        cross_confidence *= min(home_league_freshness, away_league_freshness)
+    # A missing current override means we are relying on the historical league
+    # assignment. For cross-league fixtures, that assignment must be recent.
+    for side, record, override, historical_league in (
+        ("home", home_record, current_overrides.get(home_key), home_historical_league),
+        ("away", away_record, current_overrides.get(away_key), away_historical_league),
+    ):
+        if override:
+            continue
+        league_last = _parse_datetime(
+            record.get("league_last_match_at") or record.get("last_match_at")
+        )
+        age_days = (
+            max(0.0, (target - league_last).total_seconds() / 86400.0)
+            if league_last is not None else float("inf")
+        )
+        if age_days > 180.0:
+            return unchanged(
+                "current_league_assignment_stale",
+                stale_team=side,
+                stale_historical_league=historical_league,
+                days_since_last_domestic_match=None if not math.isfinite(age_days) else round(age_days, 1),
+                home_current_league=home_current_league,
+                away_current_league=away_current_league,
+            )
+
+    # Rebase a promoted/relegated club only when the old and new divisions are
+    # connected by direct historical cross-division evidence.
+    for side, historical_league, current_league in (
+        ("home", home_historical_league, home_current_league),
+        ("away", away_historical_league, away_current_league),
+    ):
+        if historical_league == current_league:
+            continue
+        bridge_key = _league_pair_key(historical_league, current_league)
+        bridge_count = int(pair_counts.get(bridge_key) or 0)
+        if bridge_count <= 0:
+            return unchanged(
+                "current_league_transition_not_connected",
+                transition_team=side,
+                historical_league=historical_league,
+                current_league=current_league,
+                transition_pair_matches=bridge_count,
+            )
+        if current_league not in offsets:
+            return unchanged(
+                "current_league_offset_unavailable",
+                transition_team=side,
+                historical_league=historical_league,
+                current_league=current_league,
+            )
+        required_link_counts.append(bridge_count)
+        transition_link_counts[side] = bridge_count
+
+    if home_current_league != away_current_league:
+        matchup_pair_key = _league_pair_key(home_current_league, away_current_league)
+        matchup_pair_count = int(pair_counts.get(matchup_pair_key) or 0)
+        if matchup_pair_count <= 0:
+            return unchanged(
+                "cross_league_pair_not_connected",
+                league_pair=matchup_pair_key,
+                league_pair_cross_games=matchup_pair_count,
+                home_current_league=home_current_league,
+                away_current_league=away_current_league,
+            )
+        required_link_counts.append(matchup_pair_count)
+    else:
+        matchup_pair_key = ""
+        matchup_pair_count = 0
+
+    # Confidence is based on the weakest required direct bridge, not on the
+    # total number of unrelated cross-league cup games.
+    if required_link_counts:
+        weakest_link_count = min(required_link_counts)
+        cross_confidence = min(
+            0.75,
+            weakest_link_count / (weakest_link_count + 6.0),
+        )
         if cross_confidence < 0.15:
-            no_change["diagnostics"].update({
-                "reason": "cross_league_pair_stale_or_low_freshness",
-                "league_pair_cross_games": pair_link_count,
-                "cross_league_confidence": round(cross_confidence, 4),
-                "home_league_freshness": round(home_league_freshness, 4),
-                "away_league_freshness": round(away_league_freshness, 4),
-            })
-            return no_change
-    elif not home_league or not away_league:
-        no_change["diagnostics"]["reason"] = "team_league_unresolved"
-        return no_change
+            return unchanged(
+                "cross_league_evidence_insufficient",
+                weakest_required_pair_matches=weakest_link_count,
+                required_pair_matches=required_link_counts,
+                home_current_league=home_current_league,
+                away_current_league=away_current_league,
+            )
+    else:
+        weakest_link_count = 0
+        cross_confidence = 1.0
 
-    home_conf = _team_age_reliability(home_record, target_date)
-    away_conf = _team_age_reliability(away_record, target_date)
+    def effective_rating(record: Dict[str, Any], historical: str, current: str) -> Optional[float]:
+        raw_team_rating = _number(record.get("team_rating"))
+        if raw_team_rating is None:
+            published_rating = _number(record.get("rating"))
+            if published_rating is None:
+                return None
+            historical_offset = _number(offsets.get(historical))
+            raw_team_rating = published_rating - (historical_offset or 0.0)
+        current_offset = _number(offsets.get(current))
+        if current != historical and current_offset is None:
+            return None
+        return raw_team_rating + (current_offset or 0.0)
+
+    home_rating = effective_rating(home_record, home_historical_league, home_current_league)
+    away_rating = effective_rating(away_record, away_historical_league, away_current_league)
+    if home_rating is None or away_rating is None:
+        return unchanged(
+            "current_league_rating_rebase_unavailable",
+            home_historical_league=home_historical_league,
+            away_historical_league=away_historical_league,
+            home_current_league=home_current_league,
+            away_current_league=away_current_league,
+        )
+
+    home_conf = _team_age_reliability(home_record, target)
+    away_conf = _team_age_reliability(away_record, target)
     pair_confidence = math.sqrt(max(0.0, home_conf * away_conf))
-    local = local_ratings or {}
-    local_confidence = 0.5 * (
-        _local_rating_reliability(local.get(home_team))
-        + _local_rating_reliability(local.get(away_team))
+
+    home_league_last = _parse_datetime(
+        home_record.get("league_last_match_at") or home_record.get("last_match_at")
     )
-    # Existing short-window team_ratings already learn from results. As those
-    # samples grow, this independent long-window prior is gradually shrunk.
+    away_league_last = _parse_datetime(
+        away_record.get("league_last_match_at") or away_record.get("last_match_at")
+    )
+    home_league_freshness = (
+        1.0 if current_overrides.get(home_key)
+        else (math.exp(-max(0.0, (target - home_league_last).total_seconds() / 86400.0) / 540.0)
+              if home_league_last else 0.0)
+    )
+    away_league_freshness = (
+        1.0 if current_overrides.get(away_key)
+        else (math.exp(-max(0.0, (target - away_league_last).total_seconds() / 86400.0) / 540.0)
+              if away_league_last else 0.0)
+    )
+    pair_confidence *= min(home_league_freshness, away_league_freshness)
+
+    local_lookup = build_team_record_lookup(
+        local_ratings,
+        aliases=aliases,
+    )
+    local_home = local_lookup.get(home_key) or {}
+    local_away = local_lookup.get(away_key) or {}
+    local_confidence = 0.5 * (
+        _local_rating_reliability(local_home)
+        + _local_rating_reliability(local_away)
+    )
+
     prior_weight = ELO_BASE_WEIGHT * (1.0 - 0.65 * local_confidence)
-    gap = float(home_record.get("rating") or DEFAULT_ELO) - float(away_record.get("rating") or DEFAULT_ELO)
-    log_shift = ELO_LOG_GOAL_COEFFICIENT * (gap / 800.0) * pair_confidence * prior_weight * cross_confidence
+    gap = home_rating - away_rating
+    log_shift = (
+        ELO_LOG_GOAL_COEFFICIENT
+        * (gap / 800.0)
+        * pair_confidence
+        * prior_weight
+        * cross_confidence
+    )
     log_shift = max(-MAX_LOG_LAMBDA_SHIFT, min(MAX_LOG_LAMBDA_SHIFT, log_shift))
 
     # Redistribute, rather than inflate, the already-estimated total goal rate.
@@ -552,21 +688,29 @@ def apply_global_elo_lambda_adjustment(
         "version": ELO_VERSION,
         "applied": abs(log_shift) > 1e-9,
         "reason": "applied" if abs(log_shift) > 1e-9 else "neutral_elo_gap",
-        "home_elo": round(float(home_record.get("rating") or DEFAULT_ELO), 1),
-        "away_elo": round(float(away_record.get("rating") or DEFAULT_ELO), 1),
+        "home_elo": round(home_rating, 1),
+        "away_elo": round(away_rating, 1),
+        "home_historical_elo": round(float(home_record.get("rating") or DEFAULT_ELO), 1),
+        "away_historical_elo": round(float(away_record.get("rating") or DEFAULT_ELO), 1),
         "elo_gap": round(gap, 1),
         "home_matches": home_matches,
         "away_matches": away_matches,
-        "home_league": home_league,
-        "away_league": away_league,
+        "home_historical_league": home_historical_league,
+        "away_historical_league": away_historical_league,
+        "home_league": home_current_league,
+        "away_league": away_current_league,
+        "home_current_league": home_current_league,
+        "away_current_league": away_current_league,
+        "home_league_rebased": home_rebased,
+        "away_league_rebased": away_rebased,
         "home_reliability": round(home_conf, 4),
         "away_reliability": round(away_conf, 4),
         "cross_league_confidence": round(cross_confidence, 4),
-        "league_pair_cross_games": pair_link_count,
+        "league_pair_cross_games": matchup_pair_count,
+        "transition_bridge_matches": transition_link_counts,
+        "weakest_required_pair_matches": weakest_link_count,
         "home_league_freshness": round(home_league_freshness, 4),
         "away_league_freshness": round(away_league_freshness, 4),
-        "home_current_league": home_current_league or home_league,
-        "away_current_league": away_current_league or away_league,
         "local_rating_reliability": round(local_confidence, 4),
         "prior_weight": round(prior_weight, 4),
         "lambda_log_shift": round(log_shift, 5),

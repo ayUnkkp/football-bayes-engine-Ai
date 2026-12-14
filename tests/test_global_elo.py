@@ -3,6 +3,7 @@ import unittest
 from global_elo import (
     apply_global_elo_lambda_adjustment,
     build_global_elo_ratings,
+    build_team_record_lookup,
     merge_external_elo_results,
 )
 
@@ -217,8 +218,40 @@ class LeaguePairAndFreshnessTests(unittest.TestCase):
         )
         self.assertEqual(data["league_cross_games"]["premier league"], 9)
 
-    def test_current_division_mismatch_disables_stale_elo_prior(self):
+    def test_current_division_override_rebases_using_current_league_offset(self):
         data = self._linked_data()
+        data["league_offsets"]["championship"] = -35.0
+        data["league_pair_cross_games"]["championship|la liga"] = 8
+        data["league_pair_cross_games"]["championship|premier league"] = 5
+
+        home = data["teams"]["alpha fc"]
+        away = data["teams"]["gamma fc"]
+        home["team_rating"] = 1550.0
+        home["rating"] = 1600.0
+        home["league"] = "premier league"
+        away["team_rating"] = 1580.0
+        away["rating"] = 1580.0 + data["league_offsets"].get("la liga", 0.0)
+        away["league"] = "la liga"
+
+        result = apply_global_elo_lambda_adjustment(
+            1.50, 1.20, "Alpha FC", "Gamma FC", data,
+            target_date="2024-10-01T00:00:00+00:00",
+            current_league_overrides={"Alpha FC": "championship"},
+        )
+        self.assertTrue(result["diagnostics"]["applied"])
+        self.assertTrue(result["diagnostics"]["home_league_rebased"])
+        self.assertEqual(result["diagnostics"]["home_current_league"], "championship")
+        self.assertAlmostEqual(result["diagnostics"]["home_elo"], 1515.0, places=1)
+        self.assertEqual(result["diagnostics"]["transition_bridge_matches"]["home"], 5)
+        self.assertAlmostEqual(
+            result["lambda_home"] + result["lambda_away"], 2.70, places=8
+        )
+
+    def test_current_division_rebase_requires_a_historical_bridge(self):
+        data = self._linked_data()
+        data["league_offsets"]["championship"] = -35.0
+        data["league_pair_cross_games"]["championship|la liga"] = 8
+        # The old and current divisions have no direct historical link.
         result = apply_global_elo_lambda_adjustment(
             1.50, 1.20, "Alpha FC", "Gamma FC", data,
             target_date="2024-10-01T00:00:00+00:00",
@@ -227,10 +260,53 @@ class LeaguePairAndFreshnessTests(unittest.TestCase):
         self.assertFalse(result["diagnostics"]["applied"])
         self.assertEqual(
             result["diagnostics"]["reason"],
-            "current_league_differs_from_elo_history",
+            "current_league_transition_not_connected",
         )
-        self.assertEqual(result["lambda_home"], 1.50)
-        self.assertEqual(result["lambda_away"], 1.20)
+
+    def test_stale_historical_division_is_not_assumed_current(self):
+        data = self._linked_data()
+        data["teams"]["alpha fc"]["league_last_match_at"] = "2024-01-01T00:00:00+00:00"
+        result = apply_global_elo_lambda_adjustment(
+            1.50, 1.20, "Alpha FC", "Gamma FC", data,
+            target_date="2024-10-01T00:00:00+00:00",
+        )
+        self.assertFalse(result["diagnostics"]["applied"])
+        self.assertEqual(
+            result["diagnostics"]["reason"],
+            "current_league_assignment_stale",
+        )
+
+
+    def test_stale_division_is_not_assumed_even_when_both_old_labels_match(self):
+        data = self._linked_data()
+        data["teams"]["alpha fc"]["league_last_match_at"] = "2024-01-01T00:00:00+00:00"
+        data["teams"]["beta fc"]["league_last_match_at"] = "2024-08-12T00:00:00+00:00"
+        result = apply_global_elo_lambda_adjustment(
+            1.50, 1.20, "Alpha FC", "Beta FC", data,
+            target_date="2024-10-01T00:00:00+00:00",
+        )
+        self.assertFalse(result["diagnostics"]["applied"])
+        self.assertEqual(
+            result["diagnostics"]["reason"],
+            "current_league_assignment_stale",
+        )
+
+    def test_team_record_lookup_resolves_aliases_and_ignores_internal_metadata(self):
+        records = {
+            "Barcelona FC": {"matches_learned": 12, "attack_strength": 1.2},
+            "_global_elo": {"teams": {}, "aliases": {"barca": "barcelona fc"}},
+            "_feature_profiles": {"barca": {"matches": 99}},
+        }
+        lookup = build_team_record_lookup(
+            records,
+            aliases={"barca": "barcelona fc"},
+        )
+        self.assertIs(
+            lookup["barca"],
+            records["Barcelona FC"],
+        )
+        self.assertNotIn("_global_elo", lookup)
+        self.assertNotIn("_feature_profiles", lookup)
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ from lead_fragility import lead_fragility_features
 from snapshot_persistence import ensure_successful_writes
 from player_performance import extract_player_match_performances, build_archived_player_profiles
 from global_elo import (build_global_elo_ratings, apply_global_elo_lambda_adjustment,
-                        merge_external_elo_results, normalize_team_key)
+                        build_team_record_lookup, merge_external_elo_results, normalize_team_key)
 from recent_form_utils import (
     related_recent_schedule_slugs, elo_league_for_schedule_slug,
     competition_slug_from_label, recent_fixture_key, recent_competition_weight,
@@ -3467,6 +3467,11 @@ def compute_context_weighted_form_stats(
     pts_w_sum = 0.0
     lines: List[str] = []
     h_days = max(7.0, float(half_life_days))
+    elo_meta = (ratings_map or {}).get("_global_elo") or {}
+    opponent_rating_lookup = build_team_record_lookup(
+        ratings_map,
+        aliases=elo_meta.get("aliases") or {},
+    )
 
     for m in completed_matches[:5]:
         gf = float(m["gf"])
@@ -3480,7 +3485,7 @@ def compute_context_weighted_form_stats(
 
         comp_w = recent_competition_weight(target_league_slug, ev_slug)
 
-        opp_rec = (ratings_map or {}).get(opp_name) or {}
+        opp_rec = opponent_rating_lookup.get(normalize_team_key(opp_name)) or {}
         opp_atk = clamp(float(opp_rec.get("attack_strength") or 1.0), 0.70, 1.45)
         opp_def_weak = clamp(float(opp_rec.get("defense_weakness") or 1.0), 0.70, 1.45)
         opp_strength = clamp(0.5 * (opp_atk + opp_def_weak), 0.70, 1.35)
@@ -5402,8 +5407,13 @@ def estimate_base_lambdas(
     form_a_atk = float(form_result["away_attack_effective_factor"])
     form_h_def = float(form_result["home_defence_effective_factor"])
 
-    hr = (ratings_map or {}).get(home_team) or {}
-    ar = (ratings_map or {}).get(away_team) or {}
+    elo_meta = (ratings_map or {}).get("_global_elo") or {}
+    team_rating_lookup = build_team_record_lookup(
+        ratings_map,
+        aliases=elo_meta.get("aliases") or {},
+    )
+    hr = team_rating_lookup.get(normalize_team_key(home_team)) or {}
+    ar = team_rating_lookup.get(normalize_team_key(away_team)) or {}
     h_n = max(0, int(hr.get("matches_learned") or 0))
     a_n = max(0, int(ar.get("matches_learned") or 0))
 
