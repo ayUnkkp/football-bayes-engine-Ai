@@ -28,8 +28,8 @@ class RecentFormUtilityTests(unittest.TestCase):
         self.assertEqual(competition_slug_from_label("国王杯"), "esp.copa_del_rey")
 
     def test_domestic_cross_tier_form_is_not_treated_like_foreign_competition(self):
-        self.assertEqual(recent_competition_weight("esp.copa_del_rey", "esp.1"), 1.05)
-        self.assertEqual(recent_competition_weight("esp.copa_del_rey", "esp.3"), 1.05)
+        self.assertEqual(recent_competition_weight("esp.copa_del_rey", "esp.1"), 1.0)
+        self.assertEqual(recent_competition_weight("esp.copa_del_rey", "esp.3"), 1.0)
         self.assertEqual(recent_competition_weight("esp.copa_del_rey", "uefa.champions"), 0.88)
         self.assertEqual(recent_competition_weight("esp.copa_del_rey", "esp.copa_del_rey"), 1.18)
 
