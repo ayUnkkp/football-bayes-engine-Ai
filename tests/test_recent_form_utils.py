@@ -22,6 +22,16 @@ class RecentFormUtilityTests(unittest.TestCase):
         )
 
 
+
+    def test_european_fixture_checks_relevant_domestic_top_flights(self):
+        self.assertEqual(
+            related_recent_schedule_slugs("uefa.champions"),
+            [
+                "uefa.champions", "eng.1", "esp.1", "ita.1", "ger.1",
+                "fra.1", "uefa.europa",
+            ],
+        )
+
     def test_only_documented_espn_tiers_are_requested(self):
         self.assertNotIn("esp.3", related_recent_schedule_slugs("esp.copa_del_rey"))
         self.assertIn("eng.5", related_recent_schedule_slugs("eng.fa"))
