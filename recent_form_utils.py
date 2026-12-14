@@ -10,7 +10,7 @@ from typing import Any, Optional, Tuple
 # Only list domestic competitions whose ESPN schedule namespaces are documented.
 # Some third-tier leagues are not exposed by ESPN; do not probe guessed slugs.
 DOMESTIC_SCHEDULE_SLUGS = {
-    "esp": ("esp.1", "esp.2"),
+    "esp": ("esp.1", "esp.2", "esp.3"),
     "eng": ("eng.1", "eng.2", "eng.3", "eng.4", "eng.5"),
     "ita": ("ita.1", "ita.2"),
     "ger": ("ger.1", "ger.2"),

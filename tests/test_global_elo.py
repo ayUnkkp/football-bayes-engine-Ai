@@ -5,6 +5,7 @@ from global_elo import (
     build_global_elo_ratings,
     build_team_record_lookup,
     merge_external_elo_results,
+    normalize_history_elo_results,
 )
 
 
@@ -347,3 +348,68 @@ class LeaguePairAndFreshnessTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HistoryEloSourceTests(unittest.TestCase):
+    def test_normalizes_finished_domestic_results_and_cup_type(self):
+        rows = normalize_history_elo_results([
+            {
+                "match_id": "espn_6_0",
+                "match_date": "2026-12-12T17:30:00+00:00",
+                "league": "La Liga",
+                "home_team": "Málaga",
+                "away_team": "Barcelona",
+                "home_score": 0,
+                "away_score": 6,
+                "status": "FINISHED",
+            },
+            {
+                "match_id": "scheduled",
+                "match_date": "2026-12-15T20:00:00+00:00",
+                "league": "国王杯",
+                "home_team": "Real Zaragoza",
+                "away_team": "Barcelona",
+                "home_score": 0,
+                "away_score": 0,
+                "status": "SCHEDULED",
+            },
+            {
+                "match_id": "cup",
+                "match_date": "2026-12-10T20:00:00+00:00",
+                "league": "Champions League",
+                "home_team": "Barcelona",
+                "away_team": "Manchester City",
+                "home_score": 2,
+                "away_score": 1,
+                "status": "FINISHED",
+            },
+        ])
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["home_team"], "Málaga")
+        self.assertEqual(rows[0]["away_score"], 6)
+        self.assertEqual(rows[0]["competition_type"], "league")
+        self.assertEqual(rows[0]["season"], "2026-27")
+        self.assertEqual(rows[1]["competition_type"], "cup")
+
+    def test_ignores_finished_rows_without_valid_scores_or_teams(self):
+        rows = normalize_history_elo_results([
+            {
+                "match_date": "2026-12-12T17:30:00+00:00",
+                "league": "La Liga",
+                "home_team": "Barcelona",
+                "away_team": "Málaga",
+                "home_score": None,
+                "away_score": 0,
+                "status": "FINISHED",
+            },
+            {
+                "match_date": "2026-12-12T17:30:00+00:00",
+                "league": "La Liga",
+                "home_team": "Barcelona",
+                "away_team": "Barcelona",
+                "home_score": 1,
+                "away_score": 0,
+                "status": "FINISHED",
+            },
+        ])
+        self.assertEqual(rows, [])

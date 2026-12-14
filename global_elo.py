@@ -383,6 +383,83 @@ def merge_external_elo_results(
     return combined, stats
 
 
+def normalize_history_elo_results(
+    history_rows: Iterable[Dict[str, Any]],
+) -> list[Dict[str, Any]]:
+    """Normalize completed DFIS history rows for the isolated Elo rebuild.
+
+    matches_history is the live historical-results feed. It can contain a newer
+    final score while the normalized matches table is still awaiting sync. Only
+    completed, scored rows are accepted; the normal merge helper then performs
+    canonical-name matching, duplicate removal and same-day/future protection.
+    """
+    normalized: list[Dict[str, Any]] = []
+    cup_markers = (
+        "cup", "copa", "coppa", "pokal", "champions league",
+        "europa league", "conference league", "super cup", "supercopa",
+    )
+    for source_row in history_rows or []:
+        if not isinstance(source_row, dict):
+            continue
+        status = str(source_row.get("status") or "").strip().upper()
+        if status not in {"FINISHED", "FT", "COMPLETED"}:
+            continue
+
+        match_dt = _parse_datetime(
+            source_row.get("match_date") or source_row.get("kickoff_at")
+        )
+        home = str(source_row.get("home_team") or "").strip()
+        away = str(source_row.get("away_team") or "").strip()
+        home_score = _number(source_row.get("home_score"))
+        away_score = _number(source_row.get("away_score"))
+        if (
+            match_dt is None
+            or not home
+            or not away
+            or normalize_team_key(home) == normalize_team_key(away)
+            or home_score is None
+            or away_score is None
+            or home_score < 0
+            or away_score < 0
+            or home_score > 20
+            or away_score > 20
+        ):
+            continue
+
+        competition = str(
+            source_row.get("league") or source_row.get("competition") or ""
+        ).strip()
+        explicit_type = str(source_row.get("competition_type") or "").strip().lower()
+        if explicit_type in {"league", "cup"}:
+            competition_type = explicit_type
+        else:
+            label = competition.casefold()
+            competition_type = (
+                "cup"
+                if any(marker in label for marker in cup_markers)
+                or any(marker in competition for marker in ("杯", "欧冠", "欧联", "欧协联"))
+                else "league"
+            )
+
+        utc_dt = match_dt.astimezone(timezone.utc)
+        season_start = utc_dt.year if utc_dt.month >= 7 else utc_dt.year - 1
+        season = str(
+            source_row.get("season")
+            or f"{season_start}-{(season_start + 1) % 100:02d}"
+        )
+        normalized.append({
+            "match_date": utc_dt.isoformat(),
+            "home_team": home,
+            "away_team": away,
+            "home_score": int(round(home_score)),
+            "away_score": int(round(away_score)),
+            "competition": competition or "Unknown competition",
+            "competition_type": competition_type,
+            "season": season,
+        })
+    return normalized
+
+
 def build_team_record_lookup(
     records: Optional[Dict[str, Any]],
     aliases: Optional[Dict[str, str]] = None,

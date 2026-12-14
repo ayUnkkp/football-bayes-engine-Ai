@@ -16,7 +16,7 @@ class RecentFormUtilityTests(unittest.TestCase):
         self.assertEqual(
             related_recent_schedule_slugs("esp.copa_del_rey"),
             [
-                "esp.copa_del_rey", "esp.1", "esp.2",
+                "esp.copa_del_rey", "esp.1", "esp.2", "esp.3",
                 "uefa.champions", "uefa.europa",
             ],
         )
@@ -32,8 +32,8 @@ class RecentFormUtilityTests(unittest.TestCase):
             ],
         )
 
-    def test_only_documented_espn_tiers_are_requested(self):
-        self.assertNotIn("esp.3", related_recent_schedule_slugs("esp.copa_del_rey"))
+    def test_supported_spanish_third_tier_is_requested_for_domestic_cup_form(self):
+        self.assertIn("esp.3", related_recent_schedule_slugs("esp.copa_del_rey"))
         self.assertIn("eng.5", related_recent_schedule_slugs("eng.fa"))
 
     def test_domestic_tier_current_league_mapping(self):

@@ -26,7 +26,7 @@ from lead_fragility import lead_fragility_features
 from snapshot_persistence import ensure_successful_writes
 from player_performance import extract_player_match_performances, build_archived_player_profiles
 from global_elo import (build_global_elo_ratings, apply_global_elo_lambda_adjustment,
-                        build_team_record_lookup, merge_external_elo_results, normalize_team_key)
+                        build_team_record_lookup, merge_external_elo_results, normalize_history_elo_results, normalize_team_key)
 from recent_form_utils import (
     related_recent_schedule_slugs, elo_league_for_schedule_slug,
     competition_slug_from_label, recent_fixture_key, recent_competition_weight,
@@ -3609,7 +3609,7 @@ async def fetch_team_recent_form(
         *(_fetch_schedule_events(slg) for slg in slugs_to_check)
     )
     schedule_labels = {
-        "esp.1": "西甲", "esp.2": "西乙",
+        "esp.1": "西甲", "esp.2": "西乙", "esp.3": "西协甲",
         "eng.1": "英超", "eng.2": "英冠", "eng.3": "英甲",
         "eng.4": "英乙", "eng.5": "英格兰全国联赛",
         "ita.1": "意甲", "ita.2": "意乙",
@@ -5640,6 +5640,7 @@ async def load_global_elo_ratings(
         max_rows = 25000
         matches_url = f"{SUPABASE_URL}/rest/v1/matches"
         external_url = f"{SUPABASE_URL}/rest/v1/dfis_elo_external_results"
+        history_url = f"{SUPABASE_URL}/rest/v1/matches_history"
         teams_url = f"{SUPABASE_URL}/rest/v1/teams"
         competitions_url = f"{SUPABASE_URL}/rest/v1/competitions"
 
@@ -5671,8 +5672,22 @@ async def load_global_elo_ratings(
                 "offset": str(offset),
             }
 
+        def history_params(offset: int) -> Dict[str, str]:
+            # matches_history may receive a final score before the normalized
+            # matches row is synchronized. Load only completed prior UTC dates.
+            return {
+                "select": "match_date,league,home_team,away_team,home_score,away_score,status,match_id",
+                "status": "eq.FINISHED",
+                "home_score": "not.is.null",
+                "away_score": "not.is.null",
+                "match_date": f"lt.{now_utc.date().isoformat()}T00:00:00+00:00",
+                "order": "match_date.asc,match_id.asc",
+                "limit": str(page_size),
+                "offset": str(offset),
+            }
+
         try:
-            first_resp, external_first_resp, teams_resp, competitions_resp, aliases_resp = await asyncio.gather(
+            first_resp, external_first_resp, history_first_resp, teams_resp, competitions_resp, aliases_resp = await asyncio.gather(
                 client.get(
                     matches_url,
                     params=match_params(0),
@@ -5681,6 +5696,11 @@ async def load_global_elo_ratings(
                 client.get(
                     external_url,
                     params=external_params(0),
+                    headers=supa_headers(),
+                ),
+                client.get(
+                    history_url,
+                    params=history_params(0),
                     headers=supa_headers(),
                 ),
                 client.get(
@@ -5710,6 +5730,14 @@ async def load_global_elo_ratings(
 
             match_rows = first_resp.json()
             external_rows = external_first_resp.json()
+            history_source_available = history_first_resp.status_code == 200
+            history_rows = (
+                history_first_resp.json()
+                if history_source_available else []
+            )
+            if not isinstance(history_rows, list):
+                history_rows = []
+                history_source_available = False
             team_rows = teams_resp.json()
             competition_rows = competitions_resp.json()
             alias_rows = aliases_resp.json()
@@ -5772,6 +5800,41 @@ async def load_global_elo_ratings(
                 if stop_after_batch:
                     break
 
+            history_source_error = None
+            if history_source_available:
+                history_offset = page_size
+                while len(history_rows) >= page_size and history_offset < max_rows:
+                    history_offsets = [
+                        history_offset,
+                        history_offset + page_size,
+                        history_offset + 2 * page_size,
+                    ]
+                    history_page_responses = await asyncio.gather(*[
+                        client.get(
+                            history_url,
+                            params=history_params(page_offset),
+                            headers=supa_headers(),
+                        )
+                        for page_offset in history_offsets
+                    ])
+                    stop_after_batch = False
+                    for response in history_page_responses:
+                        if response.status_code != 200:
+                            history_source_error = f"http_{response.status_code}"
+                            stop_after_batch = True
+                            break
+                        batch = response.json()
+                        if not isinstance(batch, list):
+                            history_source_error = "non_list_response"
+                            stop_after_batch = True
+                            break
+                        history_rows.extend(batch)
+                        if len(batch) < page_size:
+                            stop_after_batch = True
+                    history_offset += 3 * page_size
+                    if stop_after_batch:
+                        break
+
             team_names = {
                 str(row.get("team_id") or ""): str(row.get("canonical_name") or "").strip()
                 for row in team_rows
@@ -5817,6 +5880,14 @@ async def load_global_elo_ratings(
                     "season": competition.get("season") or "",
                 })
 
+            history_elo_rows = normalize_history_elo_results(history_rows[:max_rows])
+            elo_rows, history_merge_stats = merge_external_elo_results(
+                match_rows=elo_rows,
+                external_rows=history_elo_rows,
+                aliases=alias_map,
+                canonical_names=team_names.values(),
+                as_of=now_utc,
+            )
             elo_rows, external_merge_stats = merge_external_elo_results(
                 match_rows=elo_rows,
                 external_rows=external_rows[:max_rows],
@@ -5826,6 +5897,9 @@ async def load_global_elo_ratings(
             )
             built = build_global_elo_ratings(elo_rows)
             built["aliases"] = alias_map
+            built["history_merge"] = history_merge_stats
+            built["history_source_available"] = history_source_available
+            built["history_source_error"] = history_source_error
             built["external_merge"] = external_merge_stats
             if int(built.get("matches_used") or 0) > 0:
                 _GLOBAL_ELO_CACHE = built
@@ -5834,6 +5908,9 @@ async def load_global_elo_ratings(
                     "matches": built.get("matches_used"),
                     "teams": built.get("rated_teams"),
                     "cross_league_matches": built.get("cross_league_matches"),
+                    "history_merge": built.get("history_merge") or {},
+                    "history_source_available": built.get("history_source_available"),
+                    "history_source_error": built.get("history_source_error"),
                     "external_merge": built.get("external_merge") or {},
                 }, flush=True)
             return _GLOBAL_ELO_CACHE or built
