@@ -93,31 +93,40 @@ class LiveDataCacheTests(unittest.IsolatedAsyncioTestCase):
             at_night_utc,
             scoreboard_complete=True,
             has_live_matches=False,
-            completed_local_date="2026-12-13",
+            attempted_local_date="2026-12-13",
         ))
         self.assertFalse(app._should_run_nightly_maintenance(
             at_night_utc,
             scoreboard_complete=False,
             has_live_matches=False,
-            completed_local_date="2026-12-13",
+            attempted_local_date="2026-12-13",
         ))
         self.assertFalse(app._should_run_nightly_maintenance(
             at_night_utc,
             scoreboard_complete=True,
             has_live_matches=True,
-            completed_local_date="2026-12-13",
+            attempted_local_date="2026-12-13",
         ))
         self.assertFalse(app._should_run_nightly_maintenance(
             at_night_utc,
             scoreboard_complete=True,
             has_live_matches=False,
-            completed_local_date="2026-12-14",
+            attempted_local_date="2026-12-14",
         ))
         self.assertFalse(app._should_run_nightly_maintenance(
             datetime(2026, 12, 14, 2, 0, tzinfo=timezone.utc),
             scoreboard_complete=True,
             has_live_matches=False,
-            completed_local_date="2026-12-13",
+            attempted_local_date="2026-12-13",
+        ))
+
+    def test_nightly_refresh_is_not_retried_after_an_attempt_on_same_day(self):
+        at_night_utc = datetime(2026, 12, 13, 23, 45, tzinfo=timezone.utc)
+        self.assertFalse(app._should_run_nightly_maintenance(
+            at_night_utc,
+            scoreboard_complete=True,
+            has_live_matches=False,
+            attempted_local_date="2026-12-14",
         ))
 
     async def test_scheduler_updates_are_written_through_to_cached_match_rows(self):
