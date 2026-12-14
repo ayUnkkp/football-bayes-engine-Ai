@@ -91,6 +91,9 @@ ESPN_HEADERS = {
 _PLAYER_PROFILE_CACHE: Dict[str, Tuple[datetime, Dict[str, Any]]] = {}
 _PLAYER_PROFILE_CACHE_TTL = timedelta(hours=18)
 _TEAM_ROSTER_CACHE: Dict[str, Tuple[datetime, Dict[str, str]]] = {}
+_TEAM_SCHEDULE_CACHE: Dict[str, Tuple[datetime, List[Dict[str, Any]]]] = {}
+_TEAM_SCHEDULE_CACHE_TTL = timedelta(minutes=20)
+_TEAM_SCHEDULE_CACHE_LOCK = asyncio.Lock()
 
 # The Elo layer is a slow pre-match prior rebuilt from normalized historical results.
 # It is intentionally process-cached and never writes to the existing learning tables.
