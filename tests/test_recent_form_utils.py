@@ -8,6 +8,7 @@ from recent_form_utils import (
     related_recent_schedule_slugs,
     is_recent_domestic_assignment_fresh,
     schedule_event_competition_slug,
+    resolve_espn_team_id_from_payload,
 )
 from datetime import datetime, timezone
 
@@ -108,3 +109,35 @@ class AllCompetitionsScheduleTests(unittest.TestCase):
         }, fallback_slug="all")
         self.assertEqual(slug, "all")
         self.assertEqual(label, "")
+
+
+class EspnTeamResolutionTests(unittest.TestCase):
+    def test_resolves_team_across_nested_groups_and_multiple_leagues(self):
+        payload = {
+            "sports": [{
+                "leagues": [
+                    {"teams": {"items": [{"team": {
+                        "id": "top-1", "displayName": "Real Madrid",
+                        "shortDisplayName": "Real Madrid", "abbreviation": "RMA",
+                    }}]}},
+                    {"groups": [{"teams": [{"team": {
+                        "id": "third-1", "displayName": "CE Europa",
+                        "shortDisplayName": "Europa", "abbreviation": "CEU",
+                    }}]}]},
+                ],
+            }],
+        }
+        self.assertEqual(
+            resolve_espn_team_id_from_payload(payload, "CE Europa"),
+            "third-1",
+        )
+
+    def test_team_resolution_normalizes_accents_and_provider_variants(self):
+        payload = {"teams": [{"team": {
+            "id": "malaga-1", "displayName": "Málaga CF",
+            "shortDisplayName": "Málaga",
+        }}]}
+        self.assertEqual(
+            resolve_espn_team_id_from_payload(payload, "Malaga"),
+            "malaga-1",
+        )

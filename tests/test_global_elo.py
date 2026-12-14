@@ -7,6 +7,7 @@ from global_elo import (
     merge_external_elo_results,
     normalize_history_elo_results,
     global_elo_cache_needs_refresh,
+    team_strength_factor_from_elo,
 )
 
 
@@ -785,3 +786,78 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
         )
 
 
+
+
+class LowSampleCurrentTierPriorTests(unittest.TestCase):
+    def test_current_tier_overrides_rescue_missing_historical_league_and_small_samples(self):
+        data = {
+            "teams": {
+                "lower tier club": {
+                    "name": "Lower Tier Club", "rating": 1500.0,
+                    "team_rating": 1500.0, "league": "",
+                    "matches": 3,
+                    "last_match_at": "2026-12-10T12:00:00+00:00",
+                    "league_last_match_at": None,
+                },
+                "top tier club": {
+                    "name": "Top Tier Club", "rating": 1510.0,
+                    "team_rating": 1510.0, "league": "la liga",
+                    "matches": 120,
+                    "last_match_at": "2026-12-12T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-12T12:00:00+00:00",
+                },
+            },
+            "league_offsets": {},
+            "league_pair_cross_games": {},
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.58, 1.17, "Lower Tier Club", "Top Tier Club", data,
+            target_date="2026-12-14T20:00:00+00:00",
+            current_league_overrides={
+                "Lower Tier Club": "primera federacion",
+                "Top Tier Club": "la liga",
+            },
+        )
+        diag = result["diagnostics"]
+        self.assertTrue(diag["applied"])
+        self.assertEqual(diag["adjustment_method"], "global_elo_tier_goal_difference")
+        self.assertEqual(diag["home_historical_league_source"], "current_domestic_override")
+        self.assertEqual(diag["domestic_tier_gap"], 2)
+        self.assertLess(diag["tier_gap_rating_adjustment"], 0.0)
+        self.assertLess(result["lambda_home"], 1.58)
+        self.assertGreater(result["lambda_away"], 1.17)
+
+    def test_current_tier_pair_can_use_neutral_elo_records_when_club_is_untracked(self):
+        data = {
+            "teams": {},
+            "league_offsets": {},
+            "league_pair_cross_games": {},
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.58, 1.17, "Lower Tier Club", "Top Tier Club", data,
+            target_date="2026-12-14T20:00:00+00:00",
+            current_league_overrides={
+                "Lower Tier Club": "primera federacion",
+                "Top Tier Club": "la liga",
+            },
+        )
+        self.assertTrue(result["diagnostics"]["applied"])
+        self.assertEqual(result["diagnostics"]["home_elo_record_source"], "neutral_tier_only")
+        self.assertLess(result["lambda_home"], 1.58)
+        self.assertGreater(result["lambda_away"], 1.17)
+
+    def test_elo_strength_factor_is_reliability_shrunk_and_time_safe(self):
+        strong = {
+            "rating": 1800.0, "matches": 120,
+            "last_match_at": "2026-12-12T12:00:00+00:00",
+        }
+        factor, confidence = team_strength_factor_from_elo(
+            strong, "2026-12-14T20:00:00+00:00"
+        )
+        self.assertGreater(factor, 1.0)
+        self.assertGreater(confidence, 0.0)
+        future_factor, future_confidence = team_strength_factor_from_elo(
+            strong, "2026-12-11T20:00:00+00:00"
+        )
+        self.assertEqual(future_factor, 1.0)
+        self.assertEqual(future_confidence, 0.0)

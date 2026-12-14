@@ -27,12 +27,14 @@ from snapshot_persistence import ensure_successful_writes
 from player_performance import extract_player_match_performances, build_archived_player_profiles
 from global_elo import (build_global_elo_ratings, apply_global_elo_lambda_adjustment,
                         build_team_record_lookup, merge_external_elo_results, normalize_history_elo_results,
-                        normalize_team_key, global_elo_cache_needs_refresh)
+                        normalize_team_key, global_elo_cache_needs_refresh,
+                        team_strength_factor_from_elo)
 from opponent_learning import build_opponent_strength_context, condition_process_evidence
 from recent_form_utils import (
     related_recent_schedule_slugs, elo_league_for_schedule_slug,
     competition_slug_from_label, recent_fixture_key, recent_competition_weight,
     is_recent_domestic_assignment_fresh, schedule_event_competition_slug,
+    resolve_espn_team_id_from_payload,
 )
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -96,6 +98,9 @@ _TEAM_ROSTER_CACHE: Dict[str, Tuple[datetime, Dict[str, str]]] = {}
 _TEAM_SCHEDULE_CACHE: Dict[str, Tuple[datetime, List[Dict[str, Any]]]] = {}
 _TEAM_SCHEDULE_CACHE_TTL = timedelta(minutes=20)
 _TEAM_SCHEDULE_CACHE_LOCKS: Dict[str, asyncio.Lock] = {}
+_TEAM_ID_CACHE: Dict[str, Tuple[datetime, str]] = {}
+_TEAM_ID_CACHE_POSITIVE_TTL = timedelta(hours=12)
+_TEAM_ID_CACHE_NEGATIVE_TTL = timedelta(minutes=45)
 
 # The Elo layer is a slow pre-match prior rebuilt from normalized historical results.
 # It is intentionally process-cached and never writes to the existing learning tables.
@@ -449,6 +454,7 @@ def estimate_match_openness_and_uncertainty(
     box_stats: Optional[Dict[str, Any]] = None,
     home_rot: Optional[Dict[str, Any]] = None,
     away_rot: Optional[Dict[str, Any]] = None,
+    expected_total_goals: Optional[float] = None,
 ) -> Tuple[float, float]:
     prof = get_comp_profile(league_slug, league_cn)
     hf = home_form or {}
@@ -462,7 +468,12 @@ def estimate_match_openness_and_uncertainty(
     a_gf = float(af.get("avg_gf") or 0.0)
     a_ga = float(af.get("avg_ga") or 0.0)
     hist_total = h_gf + h_ga + a_gf + a_ga if (hf.get("has_data") and af.get("has_data")) else 2.65
-    goal_pace_term = clamp((hist_total - 2.35) / 2.4, 0.0, 1.0)
+    historical_pace_term = clamp((hist_total - 2.35) / 2.4, 0.0, 1.0)
+    if expected_total_goals is not None:
+        lambda_pace_term = clamp((float(expected_total_goals) - 2.10) / 2.20, 0.0, 1.0)
+        goal_pace_term = 0.55 * historical_pace_term + 0.45 * lambda_pace_term
+    else:
+        goal_pace_term = historical_pace_term
     both_attack = clamp(((h_gf + a_gf) - 2.2) / 2.0, 0.0, 1.0)
     both_defence_risk = clamp(((h_ga + a_ga) - 2.0) / 2.0, 0.0, 1.0)
     one_sided_risk = clamp(max(h_gf - a_ga, a_gf - h_ga) / 2.0, 0.0, 1.0)
@@ -480,8 +491,8 @@ def estimate_match_openness_and_uncertainty(
     )
     comp_open_term = 0.08 if prof["kind"] == "CUP" else (0.05 if prof["kind"] == "EURO" else 0.0)
     openness = clamp(
-        0.18 + 0.24 * goal_pace_term + 0.20 * both_attack
-        + 0.22 * both_defence_risk + 0.10 * one_sided_risk
+        0.16 + 0.20 * goal_pace_term + 0.16 * both_attack
+        + 0.16 * both_defence_risk + 0.04 * one_sided_risk
         + shot_tempo_term + shot_quality_term + comp_open_term,
         0.08, 0.95,
     )
@@ -3443,22 +3454,34 @@ async def _resolve_espn_team_id(
 ) -> str:
     if not team_name or not league_slug or league_slug == "db_fallback":
         return ""
+    cache_key = f"{league_slug}:{normalize_team_key(team_name)}"
+    now_utc = datetime.now(timezone.utc)
+    cached = _TEAM_ID_CACHE.get(cache_key)
+    if cached:
+        ttl = _TEAM_ID_CACHE_POSITIVE_TTL if cached[1] else _TEAM_ID_CACHE_NEGATIVE_TTL
+        if now_utc - cached[0] < ttl:
+            return cached[1]
+    resolved = ""
     try:
-        url = f"{ESPN_BASE}/{league_slug}/teams?limit=100"
+        # Some lower-division feeds expose teams in multiple nested groups.
+        # Ask for a sufficiently large page and inspect the whole response.
+        url = f"{ESPN_BASE}/{league_slug}/teams?limit=500"
         resp = await client.get(url, timeout=5.0, headers=ESPN_HEADERS)
-        if resp.status_code != 200:
-            return ""
-        target = team_name.strip().lower()
-        teams_wrap = (((resp.json().get("sports") or [{}])[0].get("leagues") or [{}])[0].get("teams")) or []
-        for item in teams_wrap:
-            t = item.get("team") or {}
-            disp = str(t.get("displayName") or "").lower()
-            short = str(t.get("shortDisplayName") or "").lower()
-            if target == disp or target == short or (len(target) >= 4 and (target in disp or disp in target)):
-                return str(t.get("id") or "")
+        if resp.status_code == 200:
+            resolved = resolve_espn_team_id_from_payload(resp.json(), team_name)
     except Exception:
-        pass
-    return ""
+        resolved = ""
+    _TEAM_ID_CACHE[cache_key] = (now_utc, resolved)
+    if len(_TEAM_ID_CACHE) > 4000:
+        stale = [
+            key for key, (cached_at, value) in _TEAM_ID_CACHE.items()
+            if now_utc - cached_at > (
+                _TEAM_ID_CACHE_POSITIVE_TTL if value else _TEAM_ID_CACHE_NEGATIVE_TTL
+            )
+        ]
+        for key in stale:
+            _TEAM_ID_CACHE.pop(key, None)
+    return resolved
 
 
 def compute_context_weighted_form_stats(
@@ -3486,10 +3509,25 @@ def compute_context_weighted_form_stats(
     lines: List[str] = []
     h_days = max(7.0, float(half_life_days))
     elo_meta = (ratings_map or {}).get("_global_elo") or {}
+    elo_aliases = elo_meta.get("aliases") or {}
     opponent_rating_lookup = build_team_record_lookup(
         ratings_map,
-        aliases=elo_meta.get("aliases") or {},
+        aliases=elo_aliases,
     )
+    elo_teams = elo_meta.get("teams") or {}
+    opponent_elo_lookup = {
+        normalize_team_key(name): record
+        for name, record in elo_teams.items()
+        if isinstance(record, dict)
+    }
+    for alias, canonical in elo_aliases.items():
+        alias_key = normalize_team_key(alias)
+        canonical_key = normalize_team_key(canonical)
+        if alias_key and canonical_key and canonical_key in opponent_elo_lookup:
+            opponent_elo_lookup[alias_key] = opponent_elo_lookup[canonical_key]
+
+    opponent_strength_coverage = 0
+    global_elo_opponents_used = 0
 
     for m in completed_matches[:5]:
         gf = float(m["gf"])
@@ -3504,9 +3542,36 @@ def compute_context_weighted_form_stats(
         comp_w = recent_competition_weight(target_league_slug, ev_slug)
 
         opp_rec = opponent_rating_lookup.get(normalize_team_key(opp_name)) or {}
-        opp_atk = clamp(float(opp_rec.get("attack_strength") or 1.0), 0.70, 1.45)
-        opp_def_weak = clamp(float(opp_rec.get("defense_weakness") or 1.0), 0.70, 1.45)
-        opp_strength = clamp(0.5 * (opp_atk + opp_def_weak), 0.70, 1.35)
+        opp_elo_rec = opponent_elo_lookup.get(normalize_team_key(opp_name)) or {}
+        local_matches = max(0, int(opp_rec.get("matches_learned") or 0))
+        local_reliability = local_matches / (local_matches + 5.0) if local_matches else 0.0
+        elo_strength, elo_reliability = team_strength_factor_from_elo(
+            opp_elo_rec, target_date=target_dt
+        )
+        use_global_elo = (
+            elo_reliability > 0.0 and elo_reliability > local_reliability
+        )
+
+        if use_global_elo:
+            # Overall Elo is a safe fallback when no mature local attack/defence
+            # profile exists. Strong opponents make a scored goal more valuable
+            # and a conceded goal less damaging; weak opponents do the reverse.
+            opp_strength = clamp(elo_strength, 0.70, 1.35)
+            strength_scale = clamp(math.sqrt(opp_strength), 0.85, 1.15)
+            eff_gf = gf * strength_scale
+            eff_ga = ga / strength_scale
+            global_elo_opponents_used += 1
+        else:
+            opp_atk = clamp(float(opp_rec.get("attack_strength") or 1.0), 0.70, 1.45)
+            opp_def_weak = clamp(float(opp_rec.get("defense_weakness") or 1.0), 0.70, 1.45)
+            opp_strength = clamp(0.5 * (opp_atk + opp_def_weak), 0.70, 1.35)
+            cross_weak_opp = (ev_slug != target_league_slug) and (opp_strength < 0.90)
+            gf_scale = 0.88 if cross_weak_opp else 1.0
+            eff_gf = gf * gf_scale * clamp(1.0 / math.sqrt(opp_def_weak), 0.85, 1.15)
+            eff_ga = ga * clamp(1.0 / math.sqrt(opp_atk), 0.85, 1.15)
+
+        if local_reliability > 0.0 or elo_reliability > 0.0:
+            opponent_strength_coverage += 1
         opp_w = clamp(0.80 + 0.20 * opp_strength, 0.75, 1.15)
 
         venue_w = 1.08 if (ev_is_home == target_is_home) else 0.92
@@ -3518,11 +3583,6 @@ def compute_context_weighted_form_stats(
         anom_w = 0.65 if has_red else 1.0
 
         total_w = max(0.05, comp_w * opp_w * venue_w * time_w * rot_w * anom_w)
-
-        cross_weak_opp = (ev_slug != target_league_slug) and (opp_strength < 0.90)
-        gf_scale = 0.88 if cross_weak_opp else 1.0
-        eff_gf = gf * gf_scale * clamp(1.0 / math.sqrt(opp_def_weak), 0.85, 1.15)
-        eff_ga = ga * clamp(1.0 / math.sqrt(opp_atk), 0.85, 1.15)
 
         pts = 1.0 if gf > ga else (0.5 if gf == ga else 0.0)
         w_sum += total_w
@@ -3538,6 +3598,8 @@ def compute_context_weighted_form_stats(
         "avg_gf": round(gf_w_sum / w_sum, 2),
         "avg_ga": round(ga_w_sum / w_sum, 2),
         "win_rate": round(pts_w_sum / w_sum, 3),
+        "opponent_strength_coverage": opponent_strength_coverage,
+        "global_elo_opponents_used": global_elo_opponents_used,
     }
 
 
@@ -5668,6 +5730,10 @@ def estimate_base_lambdas(
         "away_recent_defence_factor": round(form_a_def, 4),
         "home_recent_matches_used": int(form_result["home_matches_used"]),
         "away_recent_matches_used": int(form_result["away_matches_used"]),
+        "home_recent_opponent_strength_coverage": int(hf.get("opponent_strength_coverage") or 0),
+        "away_recent_opponent_strength_coverage": int(af.get("opponent_strength_coverage") or 0),
+        "home_recent_global_elo_opponents_used": int(hf.get("global_elo_opponents_used") or 0),
+        "away_recent_global_elo_opponents_used": int(af.get("global_elo_opponents_used") or 0),
         "home_recent_form_source_competitions": hf.get("source_competitions") or [],
         "away_recent_form_source_competitions": af.get("source_competitions") or [],
         "home_current_domestic_elo_league": hf.get("latest_domestic_elo_league"),
@@ -7162,6 +7228,7 @@ async def execute_single_match_update(
         box_stats=box_stats,
         home_rot=home_rot,
         away_rot=away_rot,
+        expected_total_goals=base_h + base_a,
     )
 
     new_subs = [e for e in new_events if e["type"] == "sub"]

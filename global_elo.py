@@ -66,6 +66,9 @@ SAME_LEAGUE_ELO_GOAL_DIFF_BLEND_MAX = 0.70
 LEAGUE_ASSIGNMENT_GRACE_DAYS = 180.0
 LEAGUE_ASSIGNMENT_HALF_LIFE_DAYS = 180.0
 MIN_LEAGUE_ASSIGNMENT_CONFIDENCE = 0.05
+# Approximate Elo-equivalent per domestic division when no cross-tier bridge exists.
+# Direct cross-division results progressively replace this structural prior.
+DOMESTIC_TIER_ELO_EQUIVALENT = 90.0
 
 
 def normalize_team_key(value: Any) -> str:
@@ -585,6 +588,40 @@ def _team_age_reliability(record: Dict[str, Any], target_date: Any) -> float:
     return sample_reliability * freshness
 
 
+
+def team_strength_factor_from_elo(
+    record: Optional[Dict[str, Any]],
+    target_date: Any = None,
+) -> tuple[float, float]:
+    """Return a reliability-shrunk overall club-strength factor from Elo.
+
+    The factor is centered at 1.0, bounded, and unavailable when the record has
+    no dated pre-target evidence. It is intended as a fallback for opponent-
+    aware recent-form conditioning when local attack/defence ratings are absent.
+    """
+    if not isinstance(record, dict):
+        return 1.0, 0.0
+    rating = _number(record.get("rating"))
+    if rating is None:
+        return 1.0, 0.0
+    try:
+        matches = max(0, int(record.get("matches") or 0))
+    except (TypeError, ValueError):
+        matches = 0
+    last_match = _parse_datetime(record.get("last_match_at"))
+    target = _parse_datetime(target_date) or datetime.now(timezone.utc)
+    if matches <= 0 or last_match is None or last_match >= target:
+        return 1.0, 0.0
+
+    age_days = max(0.0, (target - last_match).total_seconds() / 86400.0)
+    freshness = math.exp(-age_days / 900.0)
+    reliability = (matches / (matches + 16.0)) * freshness
+    raw_factor = math.exp((rating - DEFAULT_ELO) / 700.0)
+    raw_factor = max(0.70, min(1.45, raw_factor))
+    effective = 1.0 + reliability * (raw_factor - 1.0)
+    return round(max(0.75, min(1.35, effective)), 4), round(reliability, 4)
+
+
 def apply_global_elo_lambda_adjustment(
     lambda_home: float,
     lambda_away: float,
@@ -630,18 +667,50 @@ def apply_global_elo_lambda_adjustment(
     aliases = data.get("aliases") or {}
     home_key = normalize_team_key(home_team)
     away_key = normalize_team_key(away_team)
-    home_record = teams.get(home_key) or teams.get(normalize_team_key(aliases.get(home_key) or ""))
-    away_record = teams.get(away_key) or teams.get(normalize_team_key(aliases.get(away_key) or ""))
-    if not isinstance(home_record, dict) or not isinstance(away_record, dict):
-        return unchanged("team_not_in_historical_database")
-
     current_overrides = {
         normalize_team_key(team): _league_key(str(league))
         for team, league in (current_league_overrides or {}).items()
         if normalize_team_key(team) and str(league or "").strip()
     }
-    home_historical_league = _league_key(str(home_record.get("league") or ""))
-    away_historical_league = _league_key(str(away_record.get("league") or ""))
+
+    def resolve_record(team_key: str, display_name: str) -> tuple[Optional[Dict[str, Any]], str]:
+        record = teams.get(team_key) or teams.get(
+            normalize_team_key(aliases.get(team_key) or "")
+        )
+        if isinstance(record, dict):
+            return record, "global_elo"
+        # A fresh, recognized domestic-tier assignment is enough to use the
+        # hierarchy prior even when a club has no row in the historical Elo set.
+        override = current_overrides.get(team_key)
+        if override and _league_tier_info(override):
+            return {
+                "name": display_name,
+                "rating": DEFAULT_ELO,
+                "team_rating": DEFAULT_ELO,
+                "league": override,
+                "matches": 0,
+                "last_match_at": None,
+                "league_last_match_at": None,
+            }, "neutral_tier_only"
+        return None, "missing"
+
+    home_record, home_record_source = resolve_record(home_key, home_team)
+    away_record, away_record_source = resolve_record(away_key, away_team)
+    if not isinstance(home_record, dict) or not isinstance(away_record, dict):
+        return unchanged("team_not_in_historical_database")
+
+    home_record_league = _league_key(str(home_record.get("league") or ""))
+    away_record_league = _league_key(str(away_record.get("league") or ""))
+    home_historical_league_source = (
+        "historical_elo" if home_record_league else "current_domestic_override"
+    )
+    away_historical_league_source = (
+        "historical_elo" if away_record_league else "current_domestic_override"
+    )
+    # A fresh current division may fill a missing Elo league label. It does not
+    # pretend that the club had historical results in that division.
+    home_historical_league = home_record_league or current_overrides.get(home_key, "")
+    away_historical_league = away_record_league or current_overrides.get(away_key, "")
     if not home_historical_league or not away_historical_league:
         return unchanged("team_league_unresolved")
 
@@ -665,9 +734,6 @@ def apply_global_elo_lambda_adjustment(
 
     home_matches = max(0, int(home_record.get("matches") or 0))
     away_matches = max(0, int(away_record.get("matches") or 0))
-    if home_matches < MIN_TEAM_MATCHES or away_matches < MIN_TEAM_MATCHES:
-        return unchanged("insufficient_team_history")
-
     offsets = data.get("league_offsets") or {}
     pair_counts = data.get("league_pair_cross_games") or {}
     required_link_counts = []
@@ -746,6 +812,18 @@ def apply_global_elo_lambda_adjustment(
         abs(home_tier_info[1] - away_tier_info[1])
         if same_country_tier_pair else 0
     )
+    # A verified current cross-tier pair is useful even below the usual
+    # eight-match club-Elo minimum. Sparse club ratings are shrunk later; the
+    # fresh division hierarchy remains independent evidence.
+    if (
+        (home_matches < MIN_TEAM_MATCHES or away_matches < MIN_TEAM_MATCHES)
+        and not same_country_tier_pair
+    ):
+        return unchanged(
+            "insufficient_team_history",
+            home_matches=home_matches,
+            away_matches=away_matches,
+        )
 
     # A club's current division feed can be stale or unavailable. For cup
     # matchups, retain a separately validated historical cross-league bridge:
@@ -846,14 +924,21 @@ def apply_global_elo_lambda_adjustment(
             weakest_link_count / (weakest_link_count + 6.0),
         )
         if cross_confidence < 0.15:
-            return unchanged(
-                "cross_league_evidence_insufficient",
-                weakest_required_pair_matches=weakest_link_count,
-                required_pair_matches=required_link_counts,
-                home_current_league=home_current_league,
-                away_current_league=away_current_league,
-            )
-        cross_confidence_source = "direct_cup_bridge"
+            if same_country_tier_pair:
+                # One isolated cup result is not a reliable bridge. Fall back
+                # to the documented domestic hierarchy instead of disabling it.
+                cross_confidence = 0.55
+                cross_confidence_source = "same_country_tier_hierarchy_fallback"
+            else:
+                return unchanged(
+                    "cross_league_evidence_insufficient",
+                    weakest_required_pair_matches=weakest_link_count,
+                    required_pair_matches=required_link_counts,
+                    home_current_league=home_current_league,
+                    away_current_league=away_current_league,
+                )
+        else:
+            cross_confidence_source = "direct_cup_bridge"
     elif same_country_tier_pair:
         weakest_link_count = 0
         cross_confidence = 0.55
@@ -1003,7 +1088,24 @@ def apply_global_elo_lambda_adjustment(
         slope, intercept = CROSS_LEAGUE_ELO_GOAL_DIFF_PARAMS.get(
             country, CROSS_LEAGUE_ELO_GOAL_DIFF_PARAMS["default"]
         )
-        tier_goal_diff_prior = intercept + slope * gap
+        # If the two current divisions have no mature direct bridge, their
+        # documented tier gap supplies a bounded structural prior. Each direct
+        # cross-tier result gradually replaces this prior, avoiding double count.
+        bridge_evidence_count = max(
+            [matchup_pair_count, historical_pair_count, *transition_link_counts.values()],
+            default=0,
+        )
+        tier_gap_bridge_confidence = min(1.0, bridge_evidence_count / 8.0)
+        tier_gap_rating_adjustment = 0.0
+        if use_current_tier_prior:
+            signed_tier_gap = away_tier_info[1] - home_tier_info[1]
+            tier_gap_rating_adjustment = (
+                signed_tier_gap
+                * DOMESTIC_TIER_ELO_EQUIVALENT
+                * (1.0 - tier_gap_bridge_confidence)
+            )
+        effective_elo_gap_for_prior = gap + tier_gap_rating_adjustment
+        tier_goal_diff_prior = intercept + slope * effective_elo_gap_for_prior
         min_team_sample = min(home_matches, away_matches)
         sample_strength = min(1.0, min_team_sample / 120.0)
         calibrated_blend = blend_base + (blend_max - blend_base) * sample_strength
@@ -1084,6 +1186,19 @@ def apply_global_elo_lambda_adjustment(
         "home_historical_elo": round(float(home_record.get("rating") or DEFAULT_ELO), 1),
         "away_historical_elo": round(float(away_record.get("rating") or DEFAULT_ELO), 1),
         "elo_gap": round(gap, 1),
+        "effective_elo_gap_for_prior": round(
+            gap + (tier_gap_rating_adjustment if tier_goal_diff_prior is not None else 0.0), 1
+        ),
+        "tier_gap_rating_adjustment": round(
+            tier_gap_rating_adjustment if tier_goal_diff_prior is not None else 0.0, 1
+        ),
+        "tier_gap_bridge_confidence": round(
+            tier_gap_bridge_confidence if tier_goal_diff_prior is not None else 0.0, 4
+        ),
+        "home_elo_record_source": home_record_source,
+        "away_elo_record_source": away_record_source,
+        "home_historical_league_source": home_historical_league_source,
+        "away_historical_league_source": away_historical_league_source,
         "home_matches": home_matches,
         "away_matches": away_matches,
         "home_historical_league": home_historical_league,

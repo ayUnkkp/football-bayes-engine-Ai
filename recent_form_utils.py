@@ -69,6 +69,64 @@ def _normalise_label(value: Any) -> str:
     return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", " ", raw).strip()
 
 
+def resolve_espn_team_id_from_payload(payload: Any, team_name: str) -> str:
+    """Resolve a team ID across ESPN's nested leagues, groups and team lists.
+
+    ESPN can wrap team collections differently between competition namespaces.
+    Walk the complete payload instead of assuming sports[0].leagues[0].teams.
+    Exact normalized names are preferred; a conservative substring fallback
+    handles provider display-name suffixes without relying on team order.
+    """
+    target = _normalise_label(team_name)
+    if not target:
+        return ""
+
+    candidates = []
+    seen_ids = set()
+
+    def visit(node: Any) -> None:
+        if isinstance(node, dict):
+            team = node.get("team") if isinstance(node.get("team"), dict) else node
+            if isinstance(team, dict):
+                team_id = str(team.get("id") or "").strip()
+                display = str(team.get("displayName") or team.get("name") or "").strip()
+                if team_id and display and team_id not in seen_ids:
+                    seen_ids.add(team_id)
+                    names = {
+                        _normalise_label(display),
+                        _normalise_label(team.get("shortDisplayName")),
+                        _normalise_label(team.get("abbreviation")),
+                        _normalise_label(team.get("nickname")),
+                        _normalise_label(team.get("location")),
+                    }
+                    candidates.append((team_id, display, {x for x in names if x}))
+            for value in node.values():
+                visit(value)
+        elif isinstance(node, list):
+            for value in node:
+                visit(value)
+
+    visit(payload)
+    if not candidates:
+        return ""
+
+    for team_id, _, names in candidates:
+        if target in names:
+            return team_id
+
+    # Provider suffixes such as "CE Europa FC" are allowed, but choose the
+    # closest normalized display name rather than the first partial match.
+    partial = []
+    for team_id, display, names in candidates:
+        for candidate_name in names:
+            if len(target) >= 5 and (target in candidate_name or candidate_name in target):
+                partial.append((abs(len(candidate_name) - len(target)), len(candidate_name), team_id, display))
+    if not partial:
+        return ""
+    partial.sort()
+    return partial[0][2]
+
+
 def related_recent_schedule_slugs(target_slug: str) -> list[str]:
     """Return the target competition, its domestic tiers, and major UEFA cups."""
     target = str(target_slug or "").strip()
