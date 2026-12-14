@@ -6084,8 +6084,19 @@ async def load_global_elo_ratings(
             ):
                 raise ValueError("Normalized Elo source returned a non-list response")
 
+            # Parsed JSON lists own the row objects now. Release the HTTP
+            # response bodies before accumulating additional historical pages.
+            del first_resp, external_first_resp, history_first_resp
+            del teams_resp, competitions_resp, aliases_resp
+
             # Load both historical sources in bounded batches. This happens only
             # on a cold/expired Elo cache, never on every match calculation.
+            # Keep only the accumulated row lists after each response batch is parsed.
+            page_responses = []
+            external_page_responses = []
+            history_page_responses = []
+            response = None
+            batch = None
             offset = page_size
             while len(match_rows) >= page_size and offset < max_rows:
                 offsets = [offset, offset + page_size, offset + 2 * page_size]
@@ -6169,6 +6180,11 @@ async def load_global_elo_ratings(
                     if stop_after_batch:
                         break
 
+            # These responses retain raw JSON byte buffers even after their
+            # decoded rows have been appended. Release the final page batches.
+            del page_responses, external_page_responses, history_page_responses
+            del response, batch
+
             team_names = {
                 str(row.get("team_id") or ""): str(row.get("canonical_name") or "").strip()
                 for row in team_rows
@@ -6214,7 +6230,12 @@ async def load_global_elo_ratings(
                     "season": competition.get("season") or "",
                 })
 
+            # The normalized Elo rows contain everything needed from the
+            # canonical matches source; discard its wider raw records now.
+            del match_rows, team_rows, competition_rows, alias_rows, competitions
+
             history_elo_rows = normalize_history_elo_results(history_rows[:max_rows])
+            del history_rows
             elo_rows, history_merge_stats = merge_external_elo_results(
                 match_rows=elo_rows,
                 external_rows=history_elo_rows,
@@ -6222,6 +6243,8 @@ async def load_global_elo_ratings(
                 canonical_names=team_names.values(),
                 as_of=now_utc,
             )
+            del history_elo_rows
+
             elo_rows, external_merge_stats = merge_external_elo_results(
                 match_rows=elo_rows,
                 external_rows=external_rows[:max_rows],
@@ -6229,7 +6252,13 @@ async def load_global_elo_ratings(
                 canonical_names=team_names.values(),
                 as_of=now_utc,
             )
+            del external_rows, team_names
+
+            # Once the Elo snapshot has been built, its per-match snapshots and
+            # team aggregates are self-contained; release the replay input before
+            # caching the much smaller result structure.
             built = build_global_elo_ratings(elo_rows)
+            del elo_rows
             built["aliases"] = alias_map
             built["history_merge"] = history_merge_stats
             built["history_source_available"] = history_source_available

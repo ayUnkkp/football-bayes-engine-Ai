@@ -348,23 +348,13 @@ def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, 
             or away_score < 0
         ):
             continue
-        competition = _competition_name(row)
-        competition_type = _competition_type(row)
+        # Keep a reference to the source row instead of allocating another
+        # per-match dictionary. The replay below only reads these rows.
         ordered.append((
             kickoff,
             normalize_team_key(home),
             normalize_team_key(away),
-            {
-                "home_name": home,
-                "away_name": away,
-                "home_score": int(round(home_score)),
-                "away_score": int(round(away_score)),
-                "league": competition,
-                "league_key": _league_key(competition) if competition_type == "league" else "",
-                "competition_type": competition_type,
-                "season": str(row.get("season") or "").strip(),
-                "match_id": str(row.get("match_id") or row.get("source_key") or ""),
-            },
+            row,
         ))
 
     ordered.sort(key=lambda item: (item[0], item[1], item[2]))
@@ -385,22 +375,40 @@ def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, 
     # judge opponents as they were at that historical match, not as they are today.
     match_snapshots: Dict[str, Dict[str, Any]] = {}
 
-    for kickoff, home_key, away_key, row in ordered:
+    for kickoff, home_key, away_key, source_row in ordered:
+        # Derive the small set of fields needed for this replay step from the
+        # original row. This avoids holding a second dictionary for every match.
+        home_name = _team_name(source_row, "home")
+        away_name = _team_name(source_row, "away")
+        home_score_raw = _number(
+            source_row.get("home_score") if source_row.get("home_score") is not None
+            else source_row.get("hg")
+        )
+        away_score_raw = _number(
+            source_row.get("away_score") if source_row.get("away_score") is not None
+            else source_row.get("ag")
+        )
+        home_score = int(round(home_score_raw))
+        away_score = int(round(away_score_raw))
+        competition = _competition_name(source_row)
+        competition_type = _competition_type(source_row)
+        league_key = _league_key(competition) if competition_type == "league" else ""
+        season = str(source_row.get("season") or "").strip()
+
         team_neighbors.setdefault(home_key, set()).add(away_key)
         team_neighbors.setdefault(away_key, set()).add(home_key)
-        home_league = row["league_key"] if row["competition_type"] == "league" else team_league.get(home_key, "")
-        away_league = row["league_key"] if row["competition_type"] == "league" else team_league.get(away_key, "")
+        home_league = league_key if competition_type == "league" else team_league.get(home_key, "")
+        away_league = league_key if competition_type == "league" else team_league.get(away_key, "")
 
         # A returning club is gently pulled toward its division mean at a new
         # season. This prevents a three-year-old rating from dominating forever.
         for team_key, team_name, league_key in (
-            (home_key, row["home_name"], home_league),
-            (away_key, row["away_name"], away_league),
+            (home_key, home_name, home_league),
+            (away_key, away_name, away_league),
         ):
             names[team_key] = team_name
             ratings.setdefault(team_key, DEFAULT_ELO)
-            if row["competition_type"] == "league" and league_key:
-                season = row["season"]
+            if competition_type == "league" and league_key:
                 previous_season = team_season.get(team_key)
                 previous_league = team_league.get(team_key)
                 if season and previous_season and season != previous_season and previous_league == league_key:
@@ -418,7 +426,7 @@ def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, 
         home_league = team_league.get(home_key, home_league)
         away_league = team_league.get(away_key, away_league)
         cross_league = bool(
-            row["competition_type"] != "league"
+            competition_type != "league"
             and home_league
             and away_league
             and home_league != away_league
@@ -430,7 +438,7 @@ def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, 
         if snapshot_key:
             match_snapshots[snapshot_key] = {
                 "kickoff_at": kickoff.isoformat(),
-                "match_id": row.get("match_id") or "",
+                "match_id": str(source_row.get("match_id") or source_row.get("source_key") or ""),
                 "home": {
                     "rating": round(home_rating, 2),
                     "matches": matches_played.get(home_key, 0),
@@ -445,15 +453,15 @@ def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, 
         expected_home = 1.0 / (
             1.0 + math.pow(10.0, -((home_rating - away_rating + HOME_ADVANTAGE_ELO) / 400.0))
         )
-        if row["home_score"] > row["away_score"]:
+        if home_score > away_score:
             actual_home = 1.0
-        elif row["home_score"] < row["away_score"]:
+        elif home_score < away_score:
             actual_home = 0.0
         else:
             actual_home = 0.5
 
         residual = actual_home - expected_home
-        margin = _goal_margin_multiplier(abs(row["home_score"] - row["away_score"]))
+        margin = _goal_margin_multiplier(abs(home_score - away_score))
         # Faster adaptation for clubs with little history; mature clubs use K=12.
         sample_before = min(matches_played.get(home_key, 0), matches_played.get(away_key, 0))
         k_factor = 16.0 if sample_before < 8 else ELO_K
@@ -477,7 +485,7 @@ def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, 
         matches_played[away_key] = matches_played.get(away_key, 0) + 1
         last_match_at[home_key] = kickoff
         last_match_at[away_key] = kickoff
-        if row["competition_type"] == "league":
+        if competition_type == "league":
             if home_league:
                 league_last_match_at[home_key] = kickoff
             if away_league:
@@ -527,7 +535,9 @@ def merge_external_elo_results(
     Same-day and future external rows are excluded until the next UTC day.
     Duplicate fixtures already present in the canonical match table are skipped.
     """
-    combined = [dict(row) for row in (match_rows or []) if isinstance(row, dict)]
+    # Existing rows are read-only in this function. Keep references rather
+    # than cloning every dictionary; only genuinely new external rows are allocated.
+    combined = [row for row in (match_rows or []) if isinstance(row, dict)]
     alias_map = {
         normalize_team_key(key): normalize_team_key(value)
         for key, value in (aliases or {}).items()
