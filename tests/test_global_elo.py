@@ -957,3 +957,58 @@ class ConnectedCompetitionNetworkTests(unittest.TestCase):
         self.assertTrue(result["diagnostics"]["applied"])
         self.assertLess(result["diagnostics"]["home_reliability"], 0.20)
         self.assertGreater(result["diagnostics"]["club_strength_blend_weight"], 0.0)
+
+
+
+class ExpandedDomesticTierTests(unittest.TestCase):
+    def test_spanish_rfeF_lower_divisions_and_group_labels_are_recognized(self):
+        from global_elo import _league_tier_info
+
+        self.assertEqual(_league_tier_info("Segunda Federación"), ("esp", 4))
+        self.assertEqual(_league_tier_info("Segunda Federación - Group 3"), ("esp", 4))
+        self.assertEqual(_league_tier_info("Segunda RFEF Grupo 3"), ("esp", 4))
+        self.assertEqual(_league_tier_info("Tercera Federación - Grupo 5"), ("esp", 5))
+        self.assertEqual(_league_tier_info("Tercera RFEF"), ("esp", 5))
+
+    def test_common_lower_tiers_in_other_supported_pyramids_are_recognized(self):
+        from global_elo import _league_tier_info
+
+        self.assertEqual(_league_tier_info("Serie D Girone B"), ("ita", 4))
+        self.assertEqual(_league_tier_info("Regionalliga West"), ("ger", 4))
+        self.assertEqual(_league_tier_info("National 2"), ("fra", 4))
+        self.assertEqual(_league_tier_info("National League North"), ("eng", 6))
+
+    def test_spanish_fourth_tier_vs_second_tier_moves_lambda_toward_malaga(self):
+        data = {
+            "teams": {
+                "ce europa": {
+                    "name": "CE Europa", "rating": 1500.0, "team_rating": 1500.0,
+                    "league": "Segunda Federación", "matches": 30,
+                    "last_match_at": "2026-12-13T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-13T12:00:00+00:00",
+                },
+                "malaga": {
+                    "name": "Malaga", "rating": 1500.0, "team_rating": 1500.0,
+                    "league": "Segunda Division", "matches": 30,
+                    "last_match_at": "2026-12-13T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-13T12:00:00+00:00",
+                },
+            },
+            "league_offsets": {},
+            "league_pair_cross_games": {},
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.50, 1.20, "CE Europa", "Malaga", data,
+            target_date="2026-12-14T20:00:00+00:00",
+            current_league_overrides={
+                "CE Europa": "Segunda Federación - Group 3",
+                "Malaga": "Segunda División",
+            },
+        )
+
+        diag = result["diagnostics"]
+        self.assertTrue(diag["same_country_tier_pair"])
+        self.assertEqual(diag["domestic_tier_gap"], 2)
+        self.assertEqual(diag["tier_gap_rating_adjustment"], -180.0)
+        self.assertLess(result["lambda_home"], 1.50)
+        self.assertGreater(result["lambda_away"], 1.20)

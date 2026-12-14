@@ -38,7 +38,7 @@ def global_elo_cache_needs_refresh(
     return now_utc - dirty_at >= debounce
 
 
-ELO_VERSION = "DFIS-global-elo-v5-connected-match-network"
+ELO_VERSION = "DFIS-global-elo-v6-expanded-domestic-tiers"
 DEFAULT_ELO = 1500.0
 ELO_K = 12.0
 HOME_ADVANTAGE_ELO = 45.0
@@ -140,6 +140,14 @@ def _competition_type(row: Dict[str, Any]) -> str:
 
 def _league_key(value: str) -> str:
     key = normalize_team_key(value)
+    # Competition feeds often append a regional/group suffix to the same
+    # national division (e.g. "Segunda Federacion Group 3"). Remove only
+    # explicit group labels; do not collapse genuinely different divisions.
+    key = re.sub(
+        r"\s+(?:group|grupo|gruppo|groupe|girone)\s+(?:[a-z]+|[0-9]+)(?:\s+.*)?$",
+        "",
+        key,
+    ).strip()
     aliases = {
         "english premier league": "premier league",
         "england premier league": "premier league",
@@ -147,6 +155,15 @@ def _league_key(value: str) -> str:
         "italian serie a": "serie a",
         "german bundesliga": "bundesliga",
         "french ligue 1": "ligue 1",
+        "primera rfef": "primera federacion",
+        "primera division rfef": "primera federacion",
+        "segunda rfef": "segunda federacion",
+        "segunda division rfef": "segunda federacion",
+        "tercera rfef": "tercera federacion",
+        "tercera division rfef": "tercera federacion",
+        "championnat national 2": "national 2",
+        "championnat national 3": "national 3",
+        "championnat national": "national",
     }
     return aliases.get(key, key)
 
@@ -161,28 +178,55 @@ def _league_pair_key(first: str, second: str) -> str:
 # clubs have a fresh current domestic assignment; old historical labels alone
 # are never enough to activate the hierarchy fallback.
 _DOMESTIC_LEAGUE_TIERS = {
+    # Spain: Primera Division through the RFEF pyramid.
     "la liga": ("esp", 1),
     "segunda division": ("esp", 2),
     "primera federacion": ("esp", 3),
+    "segunda federacion": ("esp", 4),
+    "tercera federacion": ("esp", 5),
+    # England: include the National League regional divisions.
     "premier league": ("eng", 1),
     "championship": ("eng", 2),
     "league one": ("eng", 3),
     "league two": ("eng", 4),
     "national league": ("eng", 5),
+    "national league north": ("eng", 6),
+    "national league south": ("eng", 6),
+    # Italy.
     "serie a": ("ita", 1),
     "serie b": ("ita", 2),
     "serie c": ("ita", 3),
+    "serie d": ("ita", 4),
+    "eccellenza": ("ita", 5),
+    # Germany.
     "bundesliga": ("ger", 1),
     "2 bundesliga": ("ger", 2),
     "3 liga": ("ger", 3),
+    "regionalliga": ("ger", 4),
+    "oberliga": ("ger", 5),
+    # France.
     "ligue 1": ("fra", 1),
     "ligue 2": ("fra", 2),
     "national": ("fra", 3),
+    "national 2": ("fra", 4),
+    "national 3": ("fra", 5),
 }
 
 
 def _league_tier_info(value: str) -> Optional[tuple[str, int]]:
-    return _DOMESTIC_LEAGUE_TIERS.get(_league_key(str(value or "")))
+    key = _league_key(str(value or ""))
+    exact = _DOMESTIC_LEAGUE_TIERS.get(key)
+    if exact:
+        return exact
+    # Regional names are sometimes supplied as "Regionalliga West" or
+    # "Oberliga Bayern"; they remain within one national tier.
+    if key.startswith("regionalliga "):
+        return ("ger", 4)
+    if key.startswith("oberliga "):
+        return ("ger", 5)
+    if key.startswith("eccellenza "):
+        return ("ita", 5)
+    return None
 
 
 def _same_country_tier_pair(first: str, second: str) -> bool:
