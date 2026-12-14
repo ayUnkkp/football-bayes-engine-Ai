@@ -309,6 +309,19 @@ def apply_global_elo_lambda_adjustment(
         no_change["diagnostics"]["reason"] = "team_not_in_historical_database"
         return no_change
 
+    # Never use a team's later results to score a historical prediction.
+    # This matters for forced re-runs and chronological backtests; ordinary
+    # future fixtures pass because their target kickoff follows both last games.
+    target = _parse_datetime(target_date)
+    home_last = _parse_datetime(home_record.get("last_match_at"))
+    away_last = _parse_datetime(away_record.get("last_match_at"))
+    if target is not None and (
+        (home_last is not None and home_last >= target)
+        or (away_last is not None and away_last >= target)
+    ):
+        no_change["diagnostics"]["reason"] = "historical_target_would_use_future_elo_data"
+        return no_change
+
     home_matches = int(home_record.get("matches") or 0)
     away_matches = int(away_record.get("matches") or 0)
     if home_matches < MIN_TEAM_MATCHES or away_matches < MIN_TEAM_MATCHES:

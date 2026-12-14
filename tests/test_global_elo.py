@@ -55,6 +55,19 @@ class GlobalEloTests(unittest.TestCase):
         self.assertEqual(result["lambda_home"], 1.50)
         self.assertEqual(result["lambda_away"], 1.20)
 
+    def test_historical_target_does_not_use_future_elo_results(self):
+        result = apply_global_elo_lambda_adjustment(
+            1.50, 1.20, "Alpha FC", "Beta FC", self.elo,
+            target_date="2024-08-05T00:00:00+00:00",
+        )
+        self.assertFalse(result["diagnostics"]["applied"])
+        self.assertEqual(
+            result["diagnostics"]["reason"],
+            "historical_target_would_use_future_elo_data",
+        )
+        self.assertEqual(result["lambda_home"], 1.50)
+        self.assertEqual(result["lambda_away"], 1.20)
+
     def test_existing_local_rating_shrinks_duplicate_elo_signal(self):
         unshrunk = apply_global_elo_lambda_adjustment(
             1.50, 1.20, "Alpha FC", "Beta FC", self.elo,
