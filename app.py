@@ -3572,24 +3572,34 @@ async def fetch_team_recent_form(
     completed: List[Dict[str, Any]] = []
     latest_domestic: Optional[Tuple[datetime, str, str]] = None
 
-    async def _fetch_schedule_events(slg: str) -> Tuple[str, List[Dict[str, Any]]]:
-        cache_key = f"{slg}:{resolved_id}"
+    async def _fetch_schedule_events(slg: str) -> Tuple[str, List[Dict[str, Any]], str]:
+        # ESPN can expose a club under a competition-specific team ID. The ID
+        # from a cup fixture is therefore not assumed to be valid in every
+        # domestic-tier namespace (notably esp.3). Resolve the club inside each
+        # schedule namespace before requesting its recent results.
+        schedule_team_id = resolved_id
+        if slg != league_slug:
+            league_specific_id = await _resolve_espn_team_id(client, slg, team_name)
+            if league_specific_id:
+                schedule_team_id = league_specific_id
+
+        cache_key = f"{slg}:{schedule_team_id}"
         now_utc = datetime.now(timezone.utc)
         cached = _TEAM_SCHEDULE_CACHE.get(cache_key)
         if cached and now_utc - cached[0] < _TEAM_SCHEDULE_CACHE_TTL:
-            return slg, cached[1]
+            return slg, cached[1], schedule_team_id
 
         cache_lock = _TEAM_SCHEDULE_CACHE_LOCKS.setdefault(cache_key, asyncio.Lock())
         async with cache_lock:
             now_utc = datetime.now(timezone.utc)
             cached = _TEAM_SCHEDULE_CACHE.get(cache_key)
             if cached and now_utc - cached[0] < _TEAM_SCHEDULE_CACHE_TTL:
-                return slg, cached[1]
+                return slg, cached[1], schedule_team_id
             try:
-                url = f"{ESPN_BASE}/{slg}/teams/{resolved_id}/schedule"
+                url = f"{ESPN_BASE}/{slg}/teams/{schedule_team_id}/schedule"
                 resp = await client.get(url, timeout=6.0, headers=ESPN_HEADERS)
                 if resp.status_code != 200:
-                    return slg, []
+                    return slg, [], schedule_team_id
                 payload = resp.json()
                 events = payload.get("events") or []
                 _TEAM_SCHEDULE_CACHE[cache_key] = (now_utc, events)
@@ -3601,9 +3611,9 @@ async def fetch_team_recent_form(
                     for stale_key in stale_keys:
                         _TEAM_SCHEDULE_CACHE.pop(stale_key, None)
                         _TEAM_SCHEDULE_CACHE_LOCKS.pop(stale_key, None)
-                return slg, events
+                return slg, events, schedule_team_id
             except Exception:
-                return slg, []
+                return slg, [], schedule_team_id
 
     schedule_payloads = await asyncio.gather(
         *(_fetch_schedule_events(slg) for slg in slugs_to_check)
@@ -3618,7 +3628,7 @@ async def fetch_team_recent_form(
         "uefa.champions": "欧冠", "uefa.europa": "欧联",
     }
 
-    for slg, events in schedule_payloads:
+    for slg, events, schedule_team_id in schedule_payloads:
         for ev in events:
             ev_id = str(ev.get("id") or "")
             if not ev_id or ev_id in seen_ids:
@@ -3643,8 +3653,29 @@ async def fetch_team_recent_form(
             if len(competitors) < 2:
                 continue
 
-            my_c = next((x for x in competitors if str((x.get("team") or {}).get("id") or "") == resolved_id), None)
-            opp_c = next((x for x in competitors if str((x.get("team") or {}).get("id") or "") != resolved_id), None)
+            my_c = next(
+                (x for x in competitors
+                 if str((x.get("team") or {}).get("id") or "") == schedule_team_id),
+                None,
+            )
+            # Some ESPN feeds omit the ID on an individual competitor object;
+            # use an exact normalized display-name fallback, never fuzzy matching.
+            if my_c is None:
+                target_team_key = normalize_team_key(team_name)
+                my_c = next(
+                    (x for x in competitors
+                     if normalize_team_key((x.get("team") or {}).get("displayName") or "")
+                     == target_team_key),
+                    None,
+                )
+            if my_c is None:
+                continue
+            my_team_id = str((my_c.get("team") or {}).get("id") or schedule_team_id)
+            opp_c = next(
+                (x for x in competitors
+                 if x is not my_c and str((x.get("team") or {}).get("id") or "") != my_team_id),
+                None,
+            )
             if not my_c or not opp_c:
                 continue
 
