@@ -3660,6 +3660,7 @@ async def fetch_team_recent_form(
                 "slug": slg,
                 "is_home": is_home,
                 "opp_name": opp_name,
+                "match_id": str((db_m or {}).get("match_id") or f"espn_{ev_id}"),
                 "rotated_count": rot_cnt,
                 "has_red": has_red,
             })
@@ -3677,6 +3678,9 @@ async def fetch_team_recent_form(
     seen_fixtures = {
         recent_fixture_key(x["dt"], x.get("opp_name"), x["gf"], x["ga"])
         for x in completed
+    }
+    seen_match_ids = {
+        str(x.get("match_id")) for x in completed if x.get("match_id")
     }
     for db_id, row in (existing_matches or {}).items():
         if str(row.get("status") or "").upper() != "FINISHED":
@@ -3698,13 +3702,14 @@ async def fetch_team_recent_form(
         if gf is None or ga is None:
             continue
         opp_name = away_name if is_home else home_name
+        row_match_id = str(row.get("match_id") or db_id)
         fixture_key = recent_fixture_key(row_dt, opp_name, gf, ga)
-        if fixture_key in seen_fixtures:
+        if row_match_id in seen_match_ids or fixture_key in seen_fixtures:
             continue
         seen_fixtures.add(fixture_key)
+        seen_match_ids.add(row_match_id)
         has_red = False
         rot_cnt = None
-        row_match_id = str(row.get("match_id") or db_id)
         for snap in (existing_snaps or {}).get(row_match_id, []):
             meta = (snap.get("top_scores") or {}).get("_dfis_meta") or {}
             if int(meta.get("red_h") or 0) > 0 or int(meta.get("red_a") or 0) > 0:
