@@ -30,6 +30,7 @@ from global_elo import (build_global_elo_ratings, apply_global_elo_lambda_adjust
                         normalize_team_key, global_elo_cache_needs_refresh,
                         team_strength_factor_from_elo)
 from opponent_learning import build_opponent_strength_context, condition_process_evidence
+from tactical_matchup import build_tactical_matchup_context, build_tactical_matchup_learning_record
 from recent_form_utils import (
     related_recent_schedule_slugs, elo_league_for_schedule_slug,
     competition_slug_from_label, recent_fixture_key, recent_competition_weight,
@@ -5090,8 +5091,17 @@ async def persist_match_feature_archive(
         or {}
     )
     player_performances = final_meta.get("player_match_performances") or {}
+    tactical_learning_record = build_tactical_matchup_learning_record(
+        matchup_context=matchup_context,
+        goals_home=match_row.get("home_score"),
+        goals_away=match_row.get("away_score"),
+        lambda_home=prematch_expected[0] if prematch_expected else None,
+        lambda_away=prematch_expected[1] if prematch_expected else None,
+        red_card_events=_red_card_events_from_snaps(snaps),
+    )
     feature_data = {
         "opponent_matchup": matchup_context,
+        "tactical_matchup_learning": tactical_learning_record,
         "player_performances": player_performances,
         "player_performance_count": len(player_performances),
         "player_performance_source": final_meta.get("player_performance_source"),
@@ -5736,9 +5746,21 @@ def estimate_base_lambdas(
     else:
         h2h_reliability = 0.0
 
+    # Build diagnostic-only, as-of-kickoff tactical features. These are archived
+    # for future rolling validation and do not modify either production lambda.
+    tactical_matchup = build_tactical_matchup_context(
+        home_team=home_team,
+        away_team=away_team,
+        league=league_cn or league_slug,
+        target_date=(match_context or {}).get("match_date"),
+        archive_rows=archive_rows,
+        target_match_id=match_id,
+    )
+
     # Store the exact pre-match matchup context for the immutable match archive.
     matchup_context = {
         "model_version": "DFIS-opponent-matchup-v4-h2h-history",
+        "tactical_matchup": tactical_matchup,
         "head_to_head_matches_used": h2h_n,
         "head_to_head_reliability": round(h2h_reliability, 4),
         "head_to_head_home_signal": round(h2h_home_signal, 4),
