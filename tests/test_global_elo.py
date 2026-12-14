@@ -6,6 +6,7 @@ from global_elo import (
     build_team_record_lookup,
     merge_external_elo_results,
     normalize_history_elo_results,
+    global_elo_cache_needs_refresh,
 )
 
 
@@ -20,6 +21,50 @@ def make_match(day, home, away, hg, ag, league, competition_type="league", seaso
         "competition_type": competition_type,
         "season": season,
     }
+
+
+class GlobalEloCachePolicyTests(unittest.TestCase):
+    def setUp(self):
+        from datetime import datetime, timedelta, timezone
+        self.now = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+        self.ttl = timedelta(hours=3)
+        self.debounce = timedelta(minutes=10)
+
+    def test_cold_cache_builds_immediately(self):
+        self.assertTrue(global_elo_cache_needs_refresh(
+            self.now, None, None, None, self.ttl, self.debounce,
+        ))
+
+    def test_fresh_clean_cache_is_reused(self):
+        self.assertFalse(global_elo_cache_needs_refresh(
+            self.now, self.now - self.debounce, None, None,
+            self.ttl, self.debounce,
+        ))
+
+    def test_dirty_cache_is_reused_during_debounce(self):
+        self.assertFalse(global_elo_cache_needs_refresh(
+            self.now, self.now - self.debounce, self.now - self.debounce,
+            None, self.ttl, self.debounce,
+        ))
+
+    def test_dirty_cache_refreshes_after_debounce(self):
+        self.assertTrue(global_elo_cache_needs_refresh(
+            self.now, self.now - self.debounce, self.now - self.debounce * 2,
+            None, self.ttl, self.debounce,
+        ))
+
+    def test_expired_cache_refreshes_even_without_invalidation(self):
+        self.assertTrue(global_elo_cache_needs_refresh(
+            self.now, self.now - self.ttl, None, None,
+            self.ttl, self.debounce,
+        ))
+
+    def test_failed_refresh_backoff_prevents_repeated_rebuilds(self):
+        from datetime import timedelta
+        self.assertFalse(global_elo_cache_needs_refresh(
+            self.now, self.now - self.ttl * 2, self.now - self.debounce * 2,
+            self.now + timedelta(minutes=2), self.ttl, self.debounce,
+        ))
 
 
 class GlobalEloTests(unittest.TestCase):

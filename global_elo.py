@@ -13,6 +13,31 @@ import unicodedata
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, Optional
 
+def global_elo_cache_needs_refresh(
+    now_utc: datetime,
+    cache_at: Optional[datetime],
+    dirty_at: Optional[datetime],
+    retry_at: Optional[datetime],
+    ttl: Any,
+    debounce: Any,
+) -> bool:
+    """Return whether the process-local Elo cache should be rebuilt now.
+
+    A fresh cache is retained while a recently-written finished match is
+    inside the debounce window. The oldest-cache TTL remains a hard refresh
+    boundary, except during the short retry backoff after a failed rebuild.
+    """
+    if retry_at is not None and now_utc < retry_at:
+        return False
+    if cache_at is None:
+        return True
+    if now_utc - cache_at >= ttl:
+        return True
+    if dirty_at is None:
+        return False
+    return now_utc - dirty_at >= debounce
+
+
 ELO_VERSION = "DFIS-global-elo-v4-same-league-goaldiff"
 DEFAULT_ELO = 1500.0
 ELO_K = 12.0

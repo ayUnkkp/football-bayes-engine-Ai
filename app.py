@@ -26,7 +26,8 @@ from lead_fragility import lead_fragility_features
 from snapshot_persistence import ensure_successful_writes
 from player_performance import extract_player_match_performances, build_archived_player_profiles
 from global_elo import (build_global_elo_ratings, apply_global_elo_lambda_adjustment,
-                        build_team_record_lookup, merge_external_elo_results, normalize_history_elo_results, normalize_team_key)
+                        build_team_record_lookup, merge_external_elo_results, normalize_history_elo_results,
+                        normalize_team_key, global_elo_cache_needs_refresh)
 from recent_form_utils import (
     related_recent_schedule_slugs, elo_league_for_schedule_slug,
     competition_slug_from_label, recent_fixture_key, recent_competition_weight,
@@ -99,8 +100,15 @@ _TEAM_SCHEDULE_CACHE_LOCKS: Dict[str, asyncio.Lock] = {}
 # It is intentionally process-cached and never writes to the existing learning tables.
 _GLOBAL_ELO_CACHE: Optional[Dict[str, Any]] = None
 _GLOBAL_ELO_CACHE_AT: Optional[datetime] = None
+_GLOBAL_ELO_CACHE_DIRTY_AT: Optional[datetime] = None
+_GLOBAL_ELO_CACHE_RETRY_AT: Optional[datetime] = None
 _GLOBAL_ELO_CACHE_LOCK = asyncio.Lock()
 _GLOBAL_ELO_CACHE_TTL = timedelta(hours=3)
+# Coalesce bursts of finished-match writes into one Elo rebuild. Existing
+# ratings remain available while the short debounce window is active.
+_GLOBAL_ELO_CACHE_REFRESH_DEBOUNCE = timedelta(minutes=10)
+# Avoid hammering Supabase on every prediction if a cache rebuild temporarily fails.
+_GLOBAL_ELO_CACHE_RETRY_DELAY = timedelta(minutes=5)
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 GEMINI_PRIMARY_MODEL = "gemini-3.8-flash"
@@ -248,7 +256,7 @@ async def sync_finished_match_to_canonical_table(
     This is deliberately separate from team/player learning: a mirror failure
     must never block either learning pipeline or change its idempotency state.
     """
-    global _GLOBAL_ELO_CACHE, _GLOBAL_ELO_CACHE_AT
+    global _GLOBAL_ELO_CACHE_DIRTY_AT
     legacy_id = str(match_row.get("match_id") or "")
     provider_match_id = legacy_id[len("espn_"):] if legacy_id.startswith("espn_") else legacy_id
     if not provider_match_id:
@@ -297,12 +305,14 @@ async def sync_finished_match_to_canonical_table(
                 "canonical_match_id": canonical_id,
                 "provider_match_id": provider_match_id,
             }
-        # The normalized finished result is an Elo training input. Invalidate
-        # the worker cache only after the database confirms this write, so the
-        # next prediction cycle replays the newly completed match.
+        # The normalized finished result is an Elo training input. Mark the
+        # process cache dirty only after the database confirms this write.
+        # Keep the previous ratings available during a short debounce window:
+        # several matches finishing together then cause one rebuild, not one
+        # full historical replay per completed match.
         async with _GLOBAL_ELO_CACHE_LOCK:
-            _GLOBAL_ELO_CACHE = None
-            _GLOBAL_ELO_CACHE_AT = None
+            if _GLOBAL_ELO_CACHE is not None:
+                _GLOBAL_ELO_CACHE_DIRTY_AT = datetime.now(timezone.utc)
         return {
             "status": "synced",
             "canonical_match_id": canonical_id,
@@ -5685,23 +5695,30 @@ async def load_global_elo_ratings(
     alter team_ratings, the learning ledger, snapshots, or the ML training window.
     """
     global _GLOBAL_ELO_CACHE, _GLOBAL_ELO_CACHE_AT
+    global _GLOBAL_ELO_CACHE_DIRTY_AT, _GLOBAL_ELO_CACHE_RETRY_AT
 
     now_utc = datetime.now(timezone.utc)
-    if (
-        _GLOBAL_ELO_CACHE is not None
-        and _GLOBAL_ELO_CACHE_AT is not None
-        and now_utc - _GLOBAL_ELO_CACHE_AT < _GLOBAL_ELO_CACHE_TTL
+    if not global_elo_cache_needs_refresh(
+        now_utc,
+        _GLOBAL_ELO_CACHE_AT,
+        _GLOBAL_ELO_CACHE_DIRTY_AT,
+        _GLOBAL_ELO_CACHE_RETRY_AT,
+        _GLOBAL_ELO_CACHE_TTL,
+        _GLOBAL_ELO_CACHE_REFRESH_DEBOUNCE,
     ):
-        return _GLOBAL_ELO_CACHE
+        return _GLOBAL_ELO_CACHE or {}
 
     async with _GLOBAL_ELO_CACHE_LOCK:
         now_utc = datetime.now(timezone.utc)
-        if (
-            _GLOBAL_ELO_CACHE is not None
-            and _GLOBAL_ELO_CACHE_AT is not None
-            and now_utc - _GLOBAL_ELO_CACHE_AT < _GLOBAL_ELO_CACHE_TTL
+        if not global_elo_cache_needs_refresh(
+            now_utc,
+            _GLOBAL_ELO_CACHE_AT,
+            _GLOBAL_ELO_CACHE_DIRTY_AT,
+            _GLOBAL_ELO_CACHE_RETRY_AT,
+            _GLOBAL_ELO_CACHE_TTL,
+            _GLOBAL_ELO_CACHE_REFRESH_DEBOUNCE,
         ):
-            return _GLOBAL_ELO_CACHE
+            return _GLOBAL_ELO_CACHE or {}
 
         if not SUPABASE_URL.startswith("http"):
             return _GLOBAL_ELO_CACHE or {}
@@ -5974,6 +5991,8 @@ async def load_global_elo_ratings(
             if int(built.get("matches_used") or 0) > 0:
                 _GLOBAL_ELO_CACHE = built
                 _GLOBAL_ELO_CACHE_AT = now_utc
+                _GLOBAL_ELO_CACHE_DIRTY_AT = None
+                _GLOBAL_ELO_CACHE_RETRY_AT = None
                 print("DFIS_GLOBAL_ELO_READY", {
                     "matches": built.get("matches_used"),
                     "teams": built.get("rated_teams"),
@@ -5986,8 +6005,10 @@ async def load_global_elo_ratings(
             return _GLOBAL_ELO_CACHE or built
 
         except Exception as exc:
-            # The original λ formula remains fully available if the optional
-            # historical prior cannot be refreshed.
+            # Keep the last known-good ratings and apply a short retry backoff.
+            # This protects Supabase and prediction latency during a transient
+            # source/API failure without dropping the Elo contribution.
+            _GLOBAL_ELO_CACHE_RETRY_AT = datetime.now(timezone.utc) + _GLOBAL_ELO_CACHE_RETRY_DELAY
             print("DFIS_GLOBAL_ELO_UNAVAILABLE", type(exc).__name__, flush=True)
             return _GLOBAL_ELO_CACHE or {}
 
