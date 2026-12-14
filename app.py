@@ -7825,6 +7825,17 @@ async def execute_single_match_update(
     )
     ensure_successful_writes((("matches_history patch", match_response),), match_id)
 
+    prev_match.update(patch_body)
+    prev_match.update({
+        "match_date": match_date,
+        "status": norm_status,
+        "home_score": home_score,
+        "away_score": away_score,
+        "home_team": home_team,
+        "away_team": away_team,
+        "league": league_cn,
+    })
+
     if match_id not in existing_snaps:
         existing_snaps[match_id] = []
     existing_snaps[match_id].append(snap_row)
@@ -8250,14 +8261,12 @@ async def ml_status():
     }
 
 
-@app.get("/learn-bootstrap")
-@app.post("/learn-bootstrap")
-async def learn_bootstrap():
+async def _learn_bootstrap_impl():
     if not SUPABASE_URL or not SUPABASE_KEY:
         return {"status": "error", "error": "Missing SUPABASE_URL or SUPABASE_SERVICE_KEY"}
 
     async with httpx.AsyncClient(timeout=90.0) as client:
-        existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client)
+        existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client, use_cache=True)
 
         learning_start_at = ratings_map.get("_rating_learning_started_at")
         epoch_dt = _parse_iso_utc(learning_start_at) if learning_start_at else None
@@ -8305,6 +8314,15 @@ async def learn_bootstrap():
     }
 
 
+@app.get("/learn-bootstrap")
+@app.post("/learn-bootstrap")
+async def learn_bootstrap():
+    if _match_update_lock.locked():
+        return {"status": "busy", "reason": "another DFIS update is running; retry shortly"}
+    async with _match_update_lock:
+        return await _learn_bootstrap_impl()
+
+
 async def _force_match_update_impl(
     match_id: str,
     mode: Optional[str] = Query(
@@ -8320,7 +8338,7 @@ async def _force_match_update_impl(
     raw_target_id = clean_req_id.replace("espn_", "").strip()
 
     async with httpx.AsyncClient(timeout=90.0) as client:
-        existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client)
+        existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client, use_cache=True)
 
         db_row: Optional[Dict[str, Any]] = None
         for candidate_id in dict.fromkeys([clean_req_id, f"espn_{raw_target_id}", raw_target_id]):
@@ -8495,9 +8513,7 @@ async def force_match_update(
         return await _force_match_update_impl(match_id, mode)
 
 
-@app.get("/force-player-backfill/{match_id}")
-@app.post("/force-player-backfill/{match_id}")
-async def force_player_backfill(match_id: str):
+async def _force_player_backfill_impl(match_id: str):
     """Refresh player match statistics for one existing match only.
 
     Reuses the existing final snapshot and upserts the existing feature archive;
@@ -8510,7 +8526,7 @@ async def force_player_backfill(match_id: str):
     raw_id = clean_id.replace("espn_", "").strip()
     target_id = clean_id if clean_id.startswith("espn_") else f"espn_{raw_id}"
     async with httpx.AsyncClient(timeout=90.0) as client:
-        existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client)
+        existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client, use_cache=True)
         match_row = existing_matches.get(target_id)
         if not match_row:
             return {"status": "not_found", "match_id": target_id}
@@ -8528,6 +8544,15 @@ async def force_player_backfill(match_id: str):
         )
         return {"status": "ok", "duplicate_match_created": False, "team_learning_rerun": False, **result}
 
+
+
+@app.get("/force-player-backfill/{match_id}")
+@app.post("/force-player-backfill/{match_id}")
+async def force_player_backfill(match_id: str):
+    if _match_update_lock.locked():
+        return {"status": "busy", "reason": "another DFIS update is running; retry shortly"}
+    async with _match_update_lock:
+        return await _force_player_backfill_impl(match_id)
 
 
 def _minimal_scoreboard_state(ev: Dict[str, Any], league_cn: str, now_utc: datetime) -> Optional[Dict[str, Any]]:
@@ -8783,6 +8808,7 @@ async def _run_tick_impl():
                 json=lightweight_rows,
             )
             light_resp.raise_for_status()
+            update_cached_match_rows(lightweight_rows)
 
         if not full_due_ids:
             tick_summary = {
@@ -8800,7 +8826,7 @@ async def _run_tick_impl():
 
         # Phase 3: only when a prematch six-hour window, lineup poll, live match or
         # post-match retry is due do we load the prediction/learning datasets.
-        existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client)
+        existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client, use_cache=True)
         print(
             "DFIS_TICK_LOADED",
             {
@@ -8872,6 +8898,9 @@ async def _run_tick_impl():
                         headers=supa_headers(),
                         json={"last_pred_at": now_utc.isoformat()},
                     )
+                    cached_match = existing_matches.get(match_id)
+                    if cached_match is not None:
+                        cached_match["last_pred_at"] = now_utc.isoformat()
             except Exception as exc:
                 errors.append(f"event {match_id} err: {type(exc).__name__}: {exc}")
 
