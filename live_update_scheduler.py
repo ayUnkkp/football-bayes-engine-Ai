@@ -16,17 +16,19 @@ def select_automatic_live_update(
     clock_label: str,
     late_game_tick: bool,
 ) -> Optional[Tuple[str, str]]:
-    """Choose one update reason, giving the one-time halftime report priority.
+    """Choose one update reason without letting the halftime report swallow events.
 
-    The halftime snapshot also records all currently observed event UIDs and
-    completes the 45-minute checkpoint, so first-half events are not replayed
-    as a separate 45' update during the same pause.
+    When the first poll after a quiet period observes both the halftime state
+    and previously unseen first-half events, persist the event-triggered update
+    first. The next poll can then emit the one-time halftime report. This keeps
+    the event observation visible without fabricating historical probabilities.
     """
+    if new_event_reason:
+        return new_event_reason, "LIVE_TICK"
+
     if norm_status == "PAUSED" and not halftime_completed:
         return "中场复盘与下半场预测", "HALFTIME"
 
-    if new_event_reason:
-        return new_event_reason, "LIVE_TICK"
     if score_changed:
         return "比分变化战况更新", "LIVE_TICK"
     if kickoff_tick:
