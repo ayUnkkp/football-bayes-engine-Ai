@@ -3935,16 +3935,20 @@ async def fetch_team_recent_form(
             latest_domestic_source = "stored_domestic_fixture"
 
     if not completed:
-        return empty_res
-
-    completed.sort(key=lambda x: x["dt"], reverse=True)
-    result = compute_context_weighted_form_stats(
-        completed_matches=completed[:5],
-        target_league_slug=league_slug,
-        target_is_home=target_is_home,
-        target_dt=cutoff_dt,
-        ratings_map=ratings_map,
-    )
+        if latest_domestic is None:
+            return empty_res
+        # Keep verified current-division roster evidence even when the provider
+        # has no completed match rows for this club yet.
+        result = dict(empty_res)
+    else:
+        completed.sort(key=lambda x: x["dt"], reverse=True)
+        result = compute_context_weighted_form_stats(
+            completed_matches=completed[:5],
+            target_league_slug=league_slug,
+            target_is_home=target_is_home,
+            target_dt=cutoff_dt,
+            ratings_map=ratings_map,
+        )
     result["matches_used"] = min(5, len(completed))
     has_espn_rows = any(x.get("source") == "espn" for x in completed)
     result["source"] = (
