@@ -6603,6 +6603,11 @@ async def execute_single_match_update(
             except (TypeError, ValueError):
                 pass
 
+    # A previously persisted halftime report already represents the 45' checkpoint.
+    # This also repairs matches whose halftime snapshot predates the new scheduler.
+    if "HALFTIME" in completed_auto_modes:
+        completed_periodic_nodes.add(45)
+
     # 统一计算距离开赛分钟数（时区安全）
     ko_dt = _parse_iso_utc(str(match_date), now_utc + timedelta(hours=24))
     mins_to_ko = (ko_dt - now_utc).total_seconds() / 60.0
