@@ -96,6 +96,41 @@ def competition_slug_from_label(label: Any) -> Optional[str]:
     return None
 
 
+
+def schedule_event_competition_slug(
+    event: Any,
+    fallback_slug: str = "",
+) -> Tuple[str, str]:
+    """Resolve the actual competition for an event in ESPN's all-team schedule.
+
+    ESPN's /soccer/all/teams/{id}/schedule endpoint places the event's
+    competition in season.name. Unknown labels remain explicitly unclassified
+    and fall back to the requested schedule namespace.
+    """
+    if not isinstance(event, dict):
+        return str(fallback_slug or ""), ""
+    season = event.get("season")
+    candidates = []
+    if isinstance(season, dict):
+        candidates.extend((
+            season.get("name"),
+            season.get("displayName"),
+            season.get("shortName"),
+        ))
+    candidates.extend((
+        event.get("seasonName"),
+        event.get("competitionName"),
+    ))
+    for raw in candidates:
+        label = str(raw or "").strip()
+        if not label:
+            continue
+        slug = competition_slug_from_label(label)
+        if slug:
+            return slug, label
+    return str(fallback_slug or ""), ""
+
+
 def recent_fixture_key(
     match_dt: datetime,
     opponent_name: Any,

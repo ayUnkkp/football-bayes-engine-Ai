@@ -30,7 +30,7 @@ from global_elo import (build_global_elo_ratings, apply_global_elo_lambda_adjust
 from recent_form_utils import (
     related_recent_schedule_slugs, elo_league_for_schedule_slug,
     competition_slug_from_label, recent_fixture_key, recent_competition_weight,
-    is_recent_domestic_assignment_fresh,
+    is_recent_domestic_assignment_fresh, schedule_event_competition_slug,
 )
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -3567,7 +3567,14 @@ async def fetch_team_recent_form(
 
     # Query the target competition plus all configured domestic tiers for the
     # country. A cup fixture must not hide a team's recent league form.
-    slugs_to_check = related_recent_schedule_slugs(league_slug) if use_espn else []
+    # ESPN's "all" team schedule returns the club's cross-competition record,
+    # including domestic tiers that may not be individually exposed by ESPN.
+    # Process it first so each event is classified from season.name; the
+    # competition-specific feeds below remain as fallbacks for missing events.
+    slugs_to_check = (
+        list(dict.fromkeys(["all", *related_recent_schedule_slugs(league_slug)]))
+        if use_espn else []
+    )
     seen_ids = set()
     completed: List[Dict[str, Any]] = []
     latest_domestic: Optional[Tuple[datetime, str, str]] = None
@@ -3692,7 +3699,15 @@ async def fetch_team_recent_form(
             is_home = my_c.get("homeAway") == "home"
             venue_cn = "主场" if is_home else "客场"
             date_short = ev_dt.strftime("%m-%d")
-            lg_label = schedule_labels.get(slg, "本线赛事")
+            event_slug, event_competition_label = (
+                schedule_event_competition_slug(ev, fallback_slug=slg)
+                if slg == "all" else (slg, "")
+            )
+            lg_label = (
+                schedule_labels.get(event_slug)
+                or event_competition_label
+                or "本线赛事"
+            )
 
             if gf > ga:
                 verdict = f"{team_name}{venue_cn}赢球（{team_name}进{gf}球，{opp_name}进{ga}球，{team_name} {gf}:{ga} 击败 {opp_name}）"
@@ -3719,7 +3734,7 @@ async def fetch_team_recent_form(
                 "line": f"[{date_short} {lg_label}] {verdict}",
                 "gf": gf,
                 "ga": ga,
-                "slug": slg,
+                "slug": event_slug,
                 "is_home": is_home,
                 "opp_name": opp_name,
                 "match_id": str((db_m or {}).get("match_id") or f"espn_{ev_id}"),
@@ -3727,7 +3742,7 @@ async def fetch_team_recent_form(
                 "rotated_count": rot_cnt,
                 "has_red": has_red,
             })
-            current_elo_league = elo_league_for_schedule_slug(slg)
+            current_elo_league = elo_league_for_schedule_slug(event_slug)
             if current_elo_league and (
                 latest_domestic is None or ev_dt > latest_domestic[0]
             ):

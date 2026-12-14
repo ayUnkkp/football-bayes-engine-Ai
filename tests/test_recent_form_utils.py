@@ -7,6 +7,7 @@ from recent_form_utils import (
     recent_fixture_key,
     related_recent_schedule_slugs,
     is_recent_domestic_assignment_fresh,
+    schedule_event_competition_slug,
 )
 from datetime import datetime, timezone
 
@@ -67,3 +68,26 @@ class RecentFormUtilityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AllCompetitionsScheduleTests(unittest.TestCase):
+    def test_schedule_event_uses_its_actual_league_not_the_all_namespace(self):
+        slug, label = schedule_event_competition_slug({
+            "season": {"name": "Primera Federación", "year": 2026}
+        }, fallback_slug="all")
+        self.assertEqual(slug, "esp.3")
+        self.assertEqual(label, "Primera Federación")
+
+    def test_schedule_event_cup_is_not_mistaken_for_domestic_league(self):
+        slug, label = schedule_event_competition_slug({
+            "season": {"name": "Copa del Rey"}
+        }, fallback_slug="all")
+        self.assertEqual(slug, "esp.copa_del_rey")
+        self.assertEqual(elo_league_for_schedule_slug(slug), None)
+
+    def test_unknown_all_schedule_event_remains_unclassified(self):
+        slug, label = schedule_event_competition_slug({
+            "season": {"name": "Unknown Tournament"}
+        }, fallback_slug="all")
+        self.assertEqual(slug, "all")
+        self.assertEqual(label, "")
