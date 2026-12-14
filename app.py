@@ -56,6 +56,15 @@ app.add_middleware(
 # A database unique index on auto_dedupe_key provides cross-worker write protection.
 _match_update_lock = asyncio.Lock()
 
+# Keep one complete mutable working set for the serialized update paths.
+# This is an internal server cache only: the browser's one-shot UI loading and
+# Supabase response payloads are unchanged. Updates made by the tick/force/
+# bootstrap/backfill paths are written through into these same dictionaries.
+_DFIS_LIVE_DATA_CACHE: Optional[Tuple[Dict[str, dict], Dict[str, List[dict]], Dict[str, dict]]] = None
+_DFIS_LIVE_DATA_CACHE_AT: Optional[datetime] = None
+_DFIS_LIVE_DATA_CACHE_LOCK = asyncio.Lock()
+_DFIS_LIVE_DATA_CACHE_TTL = timedelta(seconds=120)
+
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_KEY") or os.getenv("SUPABASE_KEY", "")
 PREMATCH_ENV_MIXTURE_ENABLED = os.getenv("DFIS_PREMATCH_ENV_MIXTURE", "true").strip().lower() not in {"0", "false", "no", "off"}
@@ -6290,16 +6299,15 @@ async def load_global_elo_ratings(
             return _GLOBAL_ELO_CACHE or {}
 
 
-async def fetch_existing_data(
+async def _load_existing_data_uncached(
     client: httpx.AsyncClient,
 ) -> Tuple[Dict[str, dict], Dict[str, List[dict]], Dict[str, dict]]:
-    m_res, s_res, r_res, f_res, c_res, epoch_res, ledger_res, archive_res = await asyncio.gather(
+    # Fetch compact/control tables together. The three largest JSON datasets
+    # (snapshots, learning ledger, feature archive) are fetched and decoded one
+    # at a time so their raw HTTP bodies never coexist in memory.
+    m_res, r_res, f_res, c_res, epoch_res = await asyncio.gather(
         client.get(
             f"{SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=300",
-            headers=supa_headers(),
-        ),
-        client.get(
-            f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.desc&limit=3000",
             headers=supa_headers(),
         ),
         client.get(
@@ -6318,37 +6326,28 @@ async def fetch_existing_data(
             f"{SUPABASE_URL}/rest/v1/dfis_learning_control?select=*&singleton=eq.true&limit=1",
             headers=supa_headers(),
         ),
-        client.get(
-            f"{SUPABASE_URL}/rest/v1/match_learning_ledger?select=home_team,away_team,home_rating_after,away_rating_after,learned_at&order=learned_at.desc&limit=5000",
-            headers=supa_headers(),
-        ),
-        client.get(
-            f"{SUPABASE_URL}/rest/v1/match_feature_archive?select=match_id,match_date,league,home_team,away_team,feature_data&order=match_date.desc&limit=5000",
-            headers=supa_headers(),
-        ),
     )
+
     matches_map: Dict[str, dict] = {}
     if m_res.status_code == 200:
-        for row in m_res.json():
+        match_rows = m_res.json()
+        for row in match_rows:
             matches_map[row["match_id"]] = row
-
-    snaps_map: Dict[str, List[dict]] = {}
-    if s_res.status_code == 200:
-        # Fetch the newest global window, then restore chronological order per match.
-        # Downstream consumers intentionally use reversed(snaps) to find the newest.
-        for row in reversed(s_res.json()):
-            snaps_map.setdefault(row["match_id"], []).append(row)
+        del match_rows
+    del m_res
 
     ratings_map: Dict[str, dict] = {}
     if r_res.status_code == 200:
-        for row in r_res.json():
+        rating_rows = r_res.json()
+        for row in rating_rows:
             ratings_map[row["team_name"]] = row
+        del rating_rows
+    del r_res
 
-    # Read database-aggregated team profiles; raw match archives stay in storage
-    # and are not downloaded on every tick.
     feature_profiles: Dict[str, Dict[str, Any]] = {}
     if f_res.status_code == 200:
-        for row in f_res.json():
+        feature_profile_rows = f_res.json()
+        for row in feature_profile_rows:
             team = str(row.get("team_name") or "").strip()
             if team:
                 feature_profiles[team] = {
@@ -6362,26 +6361,14 @@ async def fetch_existing_data(
                     "avg_possession": row.get("avg_possession"),
                     "avg_corners": row.get("avg_corners"),
                 }
+        del feature_profile_rows
+    del f_res
     ratings_map["_feature_profiles"] = feature_profiles
-
-    # team_ratings stores the compact live ratings; the atomic learning ledger
-    # stores the richer JSONB rating snapshots. Restore the latest per-team
-    # process profile so every new match continues the cumulative history.
-    if ledger_res.status_code == 200:
-        seen_profiles = set()
-        for ledger_row in ledger_res.json():
-            for team_key, rating_key in (("home_team", "home_rating_after"), ("away_team", "away_rating_after")):
-                team_name = str(ledger_row.get(team_key) or "").strip()
-                rating_data = ledger_row.get(rating_key) or {}
-                profile = rating_data.get("process_profile") if isinstance(rating_data, dict) else None
-                if team_name and team_name not in seen_profiles and isinstance(profile, dict):
-                    if team_name in ratings_map:
-                        ratings_map[team_name]["process_profile"] = profile
-                    seen_profiles.add(team_name)
 
     calibration_profiles: Dict[str, Dict[str, Any]] = {}
     if c_res.status_code == 200:
-        for row in c_res.json():
+        calibration_rows = c_res.json()
+        for row in calibration_rows:
             league_key = str(row.get("league_key") or "__GLOBAL__")
             profile = {
                 "sample_count": int(row.get("sample_count") or 0),
@@ -6392,22 +6379,66 @@ async def fetch_existing_data(
             mapped_slug = LEAGUE_CN_TO_SLUG.get(league_key)
             if mapped_slug:
                 calibration_profiles[mapped_slug] = profile
+        del calibration_rows
+    del c_res
     ratings_map["_scoreline_calibration"] = calibration_profiles
-    # Keep one canonical in-memory copy of the latest archive window.
-    # The same rows also feed ML training below, avoiding a second 5,000-row
-    # JSON response and a second set of decoded feature_data objects.
+
+    # Process snapshots immediately into the per-match chronological index,
+    # then release the response and temporary list before reading other large tables.
+    snaps_map: Dict[str, List[dict]] = {}
+    s_res = await client.get(
+        f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.desc&limit=3000",
+        headers=supa_headers(),
+    )
+    if s_res.status_code == 200:
+        snapshot_rows = s_res.json()
+        del s_res
+        # The API returns newest first; downstream consumers intentionally use
+        # reversed(snaps) to obtain the newest row.
+        for row in reversed(snapshot_rows):
+            snaps_map.setdefault(row["match_id"], []).append(row)
+        del snapshot_rows
+    else:
+        del s_res
+
+    # Restore the latest per-team process profile from the compact learning ledger.
+    ledger_res = await client.get(
+        f"{SUPABASE_URL}/rest/v1/match_learning_ledger?select=home_team,away_team,home_rating_after,away_rating_after,learned_at&order=learned_at.desc&limit=5000",
+        headers=supa_headers(),
+    )
+    if ledger_res.status_code == 200:
+        ledger_rows = ledger_res.json()
+        del ledger_res
+        seen_profiles = set()
+        for ledger_row in ledger_rows:
+            for team_key, rating_key in (("home_team", "home_rating_after"), ("away_team", "away_rating_after")):
+                team_name = str(ledger_row.get(team_key) or "").strip()
+                rating_data = ledger_row.get(rating_key) or {}
+                profile = rating_data.get("process_profile") if isinstance(rating_data, dict) else None
+                if team_name and team_name not in seen_profiles and isinstance(profile, dict):
+                    if team_name in ratings_map:
+                        ratings_map[team_name]["process_profile"] = profile
+                    seen_profiles.add(team_name)
+        del ledger_rows
+    else:
+        del ledger_res
+
+    # This complete rolling feature archive is used by opponent-aware matchup
+    # context as well as ML training; keep the same 5,000-row coverage.
+    archive_res = await client.get(
+        f"{SUPABASE_URL}/rest/v1/match_feature_archive?select=match_id,match_date,league,home_team,away_team,feature_data&order=match_date.desc&limit=5000",
+        headers=supa_headers(),
+    )
     archive_rows = archive_res.json() if archive_res.status_code == 200 else []
+    del archive_res
     ratings_map["_match_feature_archive"] = archive_rows
     ratings_map["_global_elo"] = await load_global_elo_ratings(client)
 
     # Rating continuation and ML training have independent time windows.
-    # Existing team ratings are always retained; a missing control row must
-    # never silently erase the in-memory rating map.
-    control_row = (
-        epoch_res.json()[0]
-        if epoch_res.status_code == 200 and epoch_res.json()
-        else {}
-    )
+    control_rows = epoch_res.json() if epoch_res.status_code == 200 else []
+    del epoch_res
+    control_row = control_rows[0] if control_rows else {}
+    del control_rows
     rating_learning_started_at = (
         control_row.get("rating_learning_started_at")
         or control_row.get("learning_started_at")
@@ -6435,6 +6466,7 @@ async def fetch_existing_data(
             ratings_map["_ml_model"] = ml_model
             ratings_map["_probability_calibrator"] = probability_calibrator
             ratings_map["_ml_training_cache_hit"] = cache_hit
+            del archived_training_rows
         except Exception as exc:
             ratings_map["_ml_model"] = {
                 "enabled": False, "reason": f"training_data_unavailable:{type(exc).__name__}"
@@ -6446,6 +6478,69 @@ async def fetch_existing_data(
         }
 
     return matches_map, snaps_map, ratings_map
+
+
+async def fetch_existing_data(
+    client: httpx.AsyncClient,
+    *,
+    use_cache: bool = False,
+) -> Tuple[Dict[str, dict], Dict[str, List[dict]], Dict[str, dict]]:
+    """Load complete DFIS data, optionally reusing the serialized live-update working set.
+
+    Read-only diagnostics use the default uncached path. Mutating update paths
+    opt into the shared cache and are serialized by _match_update_lock. The cache
+    holds the full data model, not a reduced/partial variant.
+    """
+    global _DFIS_LIVE_DATA_CACHE, _DFIS_LIVE_DATA_CACHE_AT
+    if not use_cache:
+        return await _load_existing_data_uncached(client)
+
+    now_utc = datetime.now(timezone.utc)
+    if (
+        _DFIS_LIVE_DATA_CACHE is not None
+        and _DFIS_LIVE_DATA_CACHE_AT is not None
+        and now_utc - _DFIS_LIVE_DATA_CACHE_AT < _DFIS_LIVE_DATA_CACHE_TTL
+    ):
+        return _DFIS_LIVE_DATA_CACHE
+
+    async with _DFIS_LIVE_DATA_CACHE_LOCK:
+        now_utc = datetime.now(timezone.utc)
+        if (
+            _DFIS_LIVE_DATA_CACHE is not None
+            and _DFIS_LIVE_DATA_CACHE_AT is not None
+            and now_utc - _DFIS_LIVE_DATA_CACHE_AT < _DFIS_LIVE_DATA_CACHE_TTL
+        ):
+            return _DFIS_LIVE_DATA_CACHE
+
+        loaded = await _load_existing_data_uncached(client)
+        _DFIS_LIVE_DATA_CACHE = loaded
+        _DFIS_LIVE_DATA_CACHE_AT = datetime.now(timezone.utc)
+        print(
+            "DFIS_LIVE_DATA_CACHE",
+            {"status": "miss_loaded_full_dataset", "matches": len(loaded[0]),
+             "snapshots_matches": len(loaded[1]),
+             "snapshots_total": sum(len(rows) for rows in loaded[1].values()),
+             "ratings": max(0, len(loaded[2]) - 2),
+             "ttl_seconds": int(_DFIS_LIVE_DATA_CACHE_TTL.total_seconds())},
+            flush=True,
+        )
+        return loaded
+
+
+def update_cached_match_rows(rows: List[Dict[str, Any]]) -> None:
+    """Write through scheduler-only match/status changes into the cached dataset."""
+    if not rows or _DFIS_LIVE_DATA_CACHE is None:
+        return
+    matches_map = _DFIS_LIVE_DATA_CACHE[0]
+    for row in rows:
+        match_id = str(row.get("match_id") or "")
+        if not match_id:
+            continue
+        current = matches_map.get(match_id)
+        if current is None:
+            matches_map[match_id] = dict(row)
+        else:
+            current.update(row)
 
 
 async def execute_single_match_update(
