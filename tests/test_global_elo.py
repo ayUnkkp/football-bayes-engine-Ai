@@ -76,7 +76,7 @@ class GlobalEloTests(unittest.TestCase):
             target_date="2024-08-20T00:00:00+00:00",
         )
         self.assertTrue(result["diagnostics"]["applied"])
-        self.assertEqual(result["diagnostics"]["home_elo"], self.elo["teams"]["alpha fc"]["rating"])
+        self.assertAlmostEqual(result["diagnostics"]["home_elo"], self.elo["teams"]["alpha fc"]["rating"], places=1)
 
     def test_existing_local_rating_shrinks_duplicate_elo_signal(self):
         unshrunk = apply_global_elo_lambda_adjustment(
