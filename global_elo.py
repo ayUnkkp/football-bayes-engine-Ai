@@ -513,6 +513,15 @@ def apply_global_elo_lambda_adjustment(
             else:
                 away_league_freshness = freshness
         cross_confidence *= min(home_league_freshness, away_league_freshness)
+        if cross_confidence < 0.15:
+            no_change["diagnostics"].update({
+                "reason": "cross_league_pair_stale_or_low_freshness",
+                "league_pair_cross_games": pair_link_count,
+                "cross_league_confidence": round(cross_confidence, 4),
+                "home_league_freshness": round(home_league_freshness, 4),
+                "away_league_freshness": round(away_league_freshness, 4),
+            })
+            return no_change
     elif not home_league or not away_league:
         no_change["diagnostics"]["reason"] = "team_league_unresolved"
         return no_change
