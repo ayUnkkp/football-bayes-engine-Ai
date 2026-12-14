@@ -253,6 +253,19 @@ class GlobalEloTests(unittest.TestCase):
 
 
 class ExternalEloMergeTests(unittest.TestCase):
+    def test_existing_rows_are_reused_without_mutation(self):
+        existing = [
+            make_match("2024-08-01", "Alpha FC", "Beta FC", 1, 0, "Premier League")
+        ]
+        original = dict(existing[0])
+
+        merged, _ = merge_external_elo_results(
+            existing, [], as_of="2024-08-10T00:00:00+00:00",
+        )
+
+        self.assertIs(merged[0], existing[0])
+        self.assertEqual(existing[0], original)
+
     def test_external_rows_are_canonicalized_and_use_end_of_day(self):
         existing = [make_match("2024-08-01", "Alpha FC", "Beta FC", 1, 0, "Premier League")]
         external = [{
