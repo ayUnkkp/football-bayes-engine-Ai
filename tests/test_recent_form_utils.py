@@ -78,6 +78,23 @@ class AllCompetitionsScheduleTests(unittest.TestCase):
         self.assertEqual(slug, "esp.3")
         self.assertEqual(label, "Primera Federación")
 
+    def test_spanish_provider_competition_name_variants_are_classified(self):
+        cases = {
+            "Primera División RFEF - Group 2": "esp.3",
+            "Primera RFEF - Group 2": "esp.3",
+            "Primera Federación - Grupo 2": "esp.3",
+            "LaLiga": "esp.1",
+            "LaLiga EA Sports": "esp.1",
+            "LaLiga Hypermotion": "esp.2",
+        }
+        for label, expected_slug in cases.items():
+            with self.subTest(label=label):
+                slug, resolved_label = schedule_event_competition_slug({
+                    "season": {"name": label}
+                }, fallback_slug="all")
+                self.assertEqual(slug, expected_slug)
+                self.assertEqual(resolved_label, label)
+
     def test_schedule_event_cup_is_not_mistaken_for_domestic_league(self):
         slug, label = schedule_event_competition_slug({
             "season": {"name": "Copa del Rey"}

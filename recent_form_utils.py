@@ -40,9 +40,14 @@ SCHEDULE_SLUG_TO_ELO_LEAGUE = {
 }
 
 _COMPETITION_LABELS = {
-    "la liga": "esp.1", "spanish la liga": "esp.1", "primera division": "esp.1", "西甲": "esp.1",
-    "segunda division": "esp.2", "西乙": "esp.2",
-    "primera federacion": "esp.3", "primera rfef": "esp.3", "西班牙第三级": "esp.3",
+    "la liga": "esp.1", "spanish la liga": "esp.1", "primera division": "esp.1",
+    "laliga": "esp.1", "laliga ea sports": "esp.1", "laliga santander": "esp.1",
+    "spanish laliga": "esp.1", "西甲": "esp.1",
+    "segunda division": "esp.2", "la liga 2": "esp.2", "laliga 2": "esp.2",
+    "laliga hypermotion": "esp.2", "西乙": "esp.2",
+    "primera federacion": "esp.3", "primera rfef": "esp.3",
+    "primera division rfef": "esp.3", "primera division rfef group": "esp.3",
+    "西班牙第三级": "esp.3",
     "copa del rey": "esp.copa_del_rey", "国王杯": "esp.copa_del_rey",
     "premier league": "eng.1", "english premier league": "eng.1",
     "championship": "eng.2", "league one": "eng.3", "league two": "eng.4",
