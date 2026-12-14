@@ -65,7 +65,11 @@ _match_update_lock = asyncio.Lock()
 _DFIS_LIVE_DATA_CACHE: Optional[Tuple[Dict[str, dict], Dict[str, List[dict]], Dict[str, dict]]] = None
 _DFIS_LIVE_DATA_CACHE_AT: Optional[datetime] = None
 _DFIS_LIVE_DATA_CACHE_LOCK = asyncio.Lock()
-_DFIS_LIVE_DATA_CACHE_TTL = timedelta(seconds=120)
+# The complete mutable working set is refreshed in the Europe/Rome nightly window.
+# Per-match writes are applied to this cache during the day; live polling should
+# not repeatedly decode the 5,000-row archive and historical snapshots.
+_DFIS_LIVE_DATA_CACHE_TTL = timedelta(hours=26)
+_DFIS_NIGHTLY_REFRESH_DATE: Optional[str] = None
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_KEY") or os.getenv("SUPABASE_KEY", "")
@@ -5938,12 +5942,14 @@ def estimate_base_lambdas(
 
 async def load_global_elo_ratings(
     client: httpx.AsyncClient,
+    *,
+    force_refresh: bool = False,
 ) -> Dict[str, Any]:
-    """Load historical results and rebuild the global Elo prior once per local day.
+    """Load historical results on cold start or during the explicit nightly refresh.
 
-    New finished results are deliberately deferred to the next Europe/Rome day
-    boundary. This matches the daily Elo cadence and avoids repeated large
-    historical replays during active polling.
+    During the active day, retain the last known-good Elo prior in memory.
+    The midnight refresh picks up the previous day's results without making a
+    full historical replay a side effect of ordinary live polling.
     """
     global _GLOBAL_ELO_CACHE, _GLOBAL_ELO_CACHE_AT, _GLOBAL_ELO_CACHE_RETRY_AT
 
@@ -5952,6 +5958,8 @@ async def load_global_elo_ratings(
             return False
         if _GLOBAL_ELO_CACHE is None or _GLOBAL_ELO_CACHE_AT is None:
             return True
+        if not force_refresh:
+            return False
         today_local = now.astimezone(_GLOBAL_ELO_TIMEZONE).date()
         cached_day_local = _GLOBAL_ELO_CACHE_AT.astimezone(_GLOBAL_ELO_TIMEZONE).date()
         return today_local > cached_day_local
@@ -6288,6 +6296,8 @@ async def load_global_elo_ratings(
 
 async def _load_existing_data_uncached(
     client: httpx.AsyncClient,
+    *,
+    refresh_elo: bool = False,
 ) -> Tuple[Dict[str, dict], Dict[str, List[dict]], Dict[str, dict]]:
     # Fetch compact/control tables together. The three largest JSON datasets
     # (snapshots, learning ledger, feature archive) are fetched and decoded one
@@ -6412,7 +6422,10 @@ async def _load_existing_data_uncached(
 
     # Build/refresh Elo before decoding the large JSONB feature archive. This
     # prevents historical replay temporaries from overlapping the 5,000-row archive.
-    ratings_map["_global_elo"] = await load_global_elo_ratings(client)
+    ratings_map["_global_elo"] = (
+        await load_global_elo_ratings(client, force_refresh=True)
+        if refresh_elo else await load_global_elo_ratings(client)
+    )
 
     # This complete rolling feature archive is used by opponent-aware matchup
     # context as well as ML training; keep the same 5,000-row coverage.
@@ -6470,24 +6483,50 @@ async def _load_existing_data_uncached(
     return matches_map, snaps_map, ratings_map
 
 
+def _should_run_nightly_maintenance(
+    now_utc: datetime,
+    *,
+    scoreboard_complete: bool,
+    has_live_matches: bool,
+    completed_local_date: Optional[str],
+) -> bool:
+    """Run the full historical refresh once during the Rome 00:00-02:59 window.
+
+    Never infer that there are no live matches when one or more scoreboard
+    sources failed; the nightly task requires a complete scoreboard scan.
+    """
+    if not scoreboard_complete or has_live_matches:
+        return False
+    current = now_utc
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    local_now = current.astimezone(_GLOBAL_ELO_TIMEZONE)
+    return 0 <= local_now.hour < 3 and completed_local_date != local_now.date().isoformat()
+
+
 async def fetch_existing_data(
     client: httpx.AsyncClient,
     *,
     use_cache: bool = False,
+    force_refresh: bool = False,
+    refresh_elo: bool = False,
 ) -> Tuple[Dict[str, dict], Dict[str, List[dict]], Dict[str, dict]]:
-    """Load complete DFIS data, optionally reusing the serialized live-update working set.
+    """Load the complete working set, normally reusing its daily mutable cache.
 
-    Read-only diagnostics use the default uncached path. Mutating update paths
-    opt into the shared cache and are serialized by _match_update_lock. The cache
-    holds the full data model, not a reduced/partial variant.
+    Per-match predictions, snapshots, learned ratings and feature archives are
+    written through to the shared cache. Full historical reads are reserved for
+    cold start, the explicit nightly refresh, or the safety TTL expiry.
     """
     global _DFIS_LIVE_DATA_CACHE, _DFIS_LIVE_DATA_CACHE_AT
     if not use_cache:
+        if refresh_elo:
+            return await _load_existing_data_uncached(client, refresh_elo=True)
         return await _load_existing_data_uncached(client)
 
     now_utc = datetime.now(timezone.utc)
     if (
-        _DFIS_LIVE_DATA_CACHE is not None
+        not force_refresh
+        and _DFIS_LIVE_DATA_CACHE is not None
         and _DFIS_LIVE_DATA_CACHE_AT is not None
         and now_utc - _DFIS_LIVE_DATA_CACHE_AT < _DFIS_LIVE_DATA_CACHE_TTL
     ):
@@ -6496,7 +6535,8 @@ async def fetch_existing_data(
     async with _DFIS_LIVE_DATA_CACHE_LOCK:
         now_utc = datetime.now(timezone.utc)
         if (
-            _DFIS_LIVE_DATA_CACHE is not None
+            not force_refresh
+            and _DFIS_LIVE_DATA_CACHE is not None
             and _DFIS_LIVE_DATA_CACHE_AT is not None
             and now_utc - _DFIS_LIVE_DATA_CACHE_AT < _DFIS_LIVE_DATA_CACHE_TTL
         ):
@@ -6507,7 +6547,10 @@ async def fetch_existing_data(
         _DFIS_LIVE_DATA_CACHE = None
         _DFIS_LIVE_DATA_CACHE_AT = None
         gc.collect()
-        loaded = await _load_existing_data_uncached(client)
+        loaded = (
+            await _load_existing_data_uncached(client, refresh_elo=True)
+            if refresh_elo else await _load_existing_data_uncached(client)
+        )
         _DFIS_LIVE_DATA_CACHE = loaded
         _DFIS_LIVE_DATA_CACHE_AT = datetime.now(timezone.utc)
         print(
@@ -8627,6 +8670,7 @@ def _minimal_scoreboard_state(ev: Dict[str, Any], league_cn: str, now_utc: datet
 
 
 async def _run_tick_impl():
+    global _DFIS_NIGHTLY_REFRESH_DATE
     now_utc = datetime.now(timezone.utc)
     if not SUPABASE_URL or not SUPABASE_KEY:
         return {
@@ -8706,6 +8750,56 @@ async def _run_tick_impl():
                     }
 
         scanned_count = len(event_records)
+
+        # The large historical refresh runs once in the Rome midnight window,
+        # only after every scoreboard source succeeded and no live match is active.
+        # Ordinary match updates reuse the same complete, write-through cache.
+        nightly_maintenance_result: Optional[Dict[str, Any]] = None
+        scoreboard_complete = (
+            len(league_results) == len(SCHEDULED_LEAGUES)
+            and all(bool(result[2]) for result in league_results)
+        )
+        has_live_matches = any(
+            item["state"].get("status") in ("IN_PLAY", "PAUSED")
+            for item in event_records.values()
+        )
+        if _should_run_nightly_maintenance(
+            now_utc,
+            scoreboard_complete=scoreboard_complete,
+            has_live_matches=has_live_matches,
+            completed_local_date=_DFIS_NIGHTLY_REFRESH_DATE,
+        ):
+            local_refresh_date = now_utc.astimezone(_GLOBAL_ELO_TIMEZONE).date().isoformat()
+            try:
+                _, _, refreshed_ratings = await fetch_existing_data(
+                    client,
+                    use_cache=True,
+                    force_refresh=True,
+                    refresh_elo=True,
+                )
+                _DFIS_NIGHTLY_REFRESH_DATE = local_refresh_date
+                elo_data = refreshed_ratings.get("_global_elo") or {}
+                elo_cache_local_date = (
+                    _GLOBAL_ELO_CACHE_AT.astimezone(_GLOBAL_ELO_TIMEZONE).date().isoformat()
+                    if _GLOBAL_ELO_CACHE_AT else None
+                )
+                nightly_maintenance_result = {
+                    "status": "completed",
+                    "local_date": local_refresh_date,
+                    "archive_rows_loaded": len(refreshed_ratings.get("_match_feature_archive") or []),
+                    "global_elo_matches": int(elo_data.get("matches_used") or 0),
+                    "elo_cache_local_date": elo_cache_local_date,
+                    "ml_training_cache_hit": bool(refreshed_ratings.get("_ml_training_cache_hit")),
+                }
+                print("DFIS_NIGHTLY_MAINTENANCE", nightly_maintenance_result, flush=True)
+            except Exception as exc:
+                nightly_maintenance_result = {
+                    "status": "failed",
+                    "local_date": local_refresh_date,
+                    "error": f"{type(exc).__name__}: {exc}"[:240],
+                }
+                errors.append(f"nightly maintenance failed: {type(exc).__name__}: {exc}")
+                print("DFIS_NIGHTLY_MAINTENANCE", nightly_maintenance_result, flush=True)
 
         # Only compact match-control columns are fetched on ordinary scheduler ticks.
         state_resp = await client.get(
@@ -8810,7 +8904,11 @@ async def _run_tick_impl():
                 "status": "ok" if not errors else "completed_with_errors",
                 "time": now_utc.isoformat(),
                 "scheduler_only": True,
-                "heavy_data_loaded": False,
+                "heavy_data_loaded": bool(
+                    nightly_maintenance_result
+                    and nightly_maintenance_result.get("status") == "completed"
+                ),
+                "nightly_maintenance": nightly_maintenance_result,
                 "matches_scanned": scanned_count,
                 "triggered_count": 0,
                 "error_count": len(errors),
@@ -8923,6 +9021,7 @@ async def _run_tick_impl():
             "time": now_utc.isoformat(),
             "scheduler_only": False,
             "heavy_data_loaded": True,
+            "nightly_maintenance": nightly_maintenance_result,
             "matches_scanned": scanned_count,
             "due_matches": len(full_due_ids),
             "triggered_count": len(triggered_events),
