@@ -4982,9 +4982,17 @@ async def backfill_recent_player_performances(
             or feature_data.get("player_performance_collected_at")
         )
         if attempted and not forced_refresh:
+            # Preserve the legacy v3 six-hour retry cadence for non-Man-City archives.
+            # The one-time Man City parser upgrade and v4 empty/failure retries must
+            # remain responsive so later fixtures can receive complete player profiles.
+            retry_cooldown = (
+                timedelta(hours=6)
+                if parser_version == "espn-rosters-v3" and not is_manchester_city
+                else timedelta(minutes=15)
+            )
             try:
                 attempted_at = _parse_iso_utc(str(attempted))
-                if attempted_at and now_utc - attempted_at < timedelta(hours=6):
+                if attempted_at and now_utc - attempted_at < retry_cooldown:
                     continue
             except Exception:
                 pass
