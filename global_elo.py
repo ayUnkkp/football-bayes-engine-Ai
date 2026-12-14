@@ -985,6 +985,41 @@ def apply_global_elo_lambda_adjustment(
         log_shift = 0.5 * (lo_shift + hi_shift)
         adjusted_home = max(0.20, home_lambda * math.exp(log_shift))
         adjusted_away = max(0.20, away_lambda * math.exp(-log_shift))
+
+        # Product-level high-mismatch guard requested for strongly evidenced
+        # cross-division pairings. It is target-competition independent and is
+        # deliberately narrow: >=300 Elo gap, >=100 matches per club, plus
+        # either >=8 direct historical bridge matches or a verified 2-tier gap.
+        high_mismatch_evidence = (
+            (historical_cross_league_pair and historical_pair_count >= 8)
+            or (
+                same_country_tier_pair
+                and both_current_assignments_fresh
+                and tier_gap >= 2
+            )
+        )
+        strong_favorite_lambda_floor = (
+            3.0
+            if abs(gap) >= 300.0
+            and min(home_matches, away_matches) >= 100
+            and high_mismatch_evidence
+            else None
+        )
+        club_strength_floor_applied = False
+        if strong_favorite_lambda_floor is not None:
+            if gap >= 0.0 and adjusted_home < strong_favorite_lambda_floor:
+                adjusted_home = strong_favorite_lambda_floor
+                club_strength_floor_applied = True
+            elif gap < 0.0 and adjusted_away < strong_favorite_lambda_floor:
+                adjusted_away = strong_favorite_lambda_floor
+                club_strength_floor_applied = True
+            if club_strength_floor_applied:
+                target_goal_diff = adjusted_home - adjusted_away
+                log_shift = 0.5 * (
+                    math.log(max(1e-9, adjusted_home) / max(1e-9, adjusted_away))
+                    - math.log(max(1e-9, home_lambda) / max(1e-9, away_lambda))
+                )
+
         adjustment_method = (
             "global_elo_tier_goal_difference"
             if use_current_tier_prior
@@ -1044,6 +1079,8 @@ def apply_global_elo_lambda_adjustment(
             "fresh_current_tier_pair" if use_current_tier_prior
             else ("historical_cross_league_bridge" if use_historical_cross_league_prior else None)
         ),
+        "high_mismatch_favorite_lambda_floor": strong_favorite_lambda_floor,
+        "club_strength_floor_applied": club_strength_floor_applied,
         "cup_goal_diff_prior_source": (
             "fresh_current_tier_pair" if use_current_tier_prior
             else ("historical_cross_league_bridge" if use_historical_cross_league_prior else None)

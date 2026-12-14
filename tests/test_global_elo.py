@@ -531,7 +531,9 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
         # favourite's scoring mean up, reduce the underdog's, and may increase
         # the total expected-goals budget for a large mismatch.
         self.assertLess(result["lambda_home"], 0.80)
-        self.assertGreater(result["lambda_away"], 2.40)
+        self.assertGreaterEqual(result["lambda_away"], 3.00)
+        self.assertTrue(diag["club_strength_floor_applied"])
+        self.assertEqual(diag["high_mismatch_favorite_lambda_floor"], 3.0)
         self.assertGreater(
             result["lambda_home"] + result["lambda_away"], 2.67
         )
