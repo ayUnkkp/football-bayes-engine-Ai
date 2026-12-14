@@ -7207,8 +7207,8 @@ async def execute_single_match_update(
     current_seen_uids = sorted(prev_seen_uids | {e["uid"] for e in all_events})
 
     # Poll lightweight state promptly, but select exactly one scheduled update.
-    # A pending halftime report takes priority over the 45' checkpoint and any
-    # first-half events observed in the same feed response.
+    # Newly observed key events are persisted before the one-time halftime report;
+    # the halftime report is emitted on the next poll if still pending.
     automatic_live_update = None
     if not is_manual_force and norm_status in ("IN_PLAY", "PAUSED"):
         prev_score_pair = (
