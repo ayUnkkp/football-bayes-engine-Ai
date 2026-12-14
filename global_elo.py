@@ -20,7 +20,7 @@ HOME_ADVANTAGE_ELO = 45.0
 LEAGUE_SHIFT_K = 1.5
 MIN_TEAM_MATCHES = 8
 ELO_LOG_GOAL_COEFFICIENT = 0.60
-ELO_BASE_WEIGHT = 0.50
+ELO_BASE_WEIGHT = 0.90
 MAX_LOG_LAMBDA_SHIFT = 0.14
 
 
@@ -303,8 +303,11 @@ def apply_global_elo_lambda_adjustment(
     if not isinstance(teams, dict) or base_total <= 0.0:
         return no_change
 
-    home_record = teams.get(normalize_team_key(home_team))
-    away_record = teams.get(normalize_team_key(away_team))
+    aliases = data.get("aliases") or {}
+    home_key = normalize_team_key(home_team)
+    away_key = normalize_team_key(away_team)
+    home_record = teams.get(home_key) or teams.get(str(aliases.get(home_key) or ""))
+    away_record = teams.get(away_key) or teams.get(str(aliases.get(away_key) or ""))
     if not isinstance(home_record, dict) or not isinstance(away_record, dict):
         no_change["diagnostics"]["reason"] = "team_not_in_historical_database"
         return no_change

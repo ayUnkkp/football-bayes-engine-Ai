@@ -25,7 +25,7 @@ from comeback_momentum import comeback_features
 from lead_fragility import lead_fragility_features
 from snapshot_persistence import ensure_successful_writes
 from player_performance import extract_player_match_performances, build_archived_player_profiles
-from global_elo import build_global_elo_ratings, apply_global_elo_lambda_adjustment
+from global_elo import build_global_elo_ratings, apply_global_elo_lambda_adjustment, normalize_team_key
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -5556,7 +5556,7 @@ async def load_global_elo_ratings(
             }
 
         try:
-            first_resp, teams_resp, competitions_resp = await asyncio.gather(
+            first_resp, teams_resp, competitions_resp, aliases_resp = await asyncio.gather(
                 client.get(
                     matches_url,
                     params=match_params(0),
@@ -5575,15 +5575,27 @@ async def load_global_elo_ratings(
                     },
                     headers=supa_headers(),
                 ),
+                client.get(
+                    f"{SUPABASE_URL}/rest/v1/team_aliases",
+                    params={"select": "team_id,alias,normalized_alias", "limit": "2000"},
+                    headers=supa_headers(),
+                ),
             )
             first_resp.raise_for_status()
             teams_resp.raise_for_status()
             competitions_resp.raise_for_status()
+            aliases_resp.raise_for_status()
 
             match_rows = first_resp.json()
             team_rows = teams_resp.json()
             competition_rows = competitions_resp.json()
-            if not isinstance(match_rows, list) or not isinstance(team_rows, list) or not isinstance(competition_rows, list):
+            alias_rows = aliases_resp.json()
+            if (
+                not isinstance(match_rows, list)
+                or not isinstance(team_rows, list)
+                or not isinstance(competition_rows, list)
+                or not isinstance(alias_rows, list)
+            ):
                 raise ValueError("Normalized Elo source returned a non-list response")
 
             # Fetch the remaining historical pages in bounded groups. This is a
@@ -5643,6 +5655,22 @@ async def load_global_elo_ratings(
                 })
 
             built = build_global_elo_ratings(elo_rows)
+            # Resolve ESPN/source name variants through the existing canonical
+            # team registry. Aliases point to a team_id; they never create ratings.
+            alias_map: Dict[str, str] = {}
+            for alias_row in alias_rows:
+                canonical_name = team_names.get(str(alias_row.get("team_id") or ""), "")
+                if not canonical_name:
+                    continue
+                canonical_key = normalize_team_key(canonical_name)
+                for alias_value in (
+                    alias_row.get("alias"),
+                    alias_row.get("normalized_alias"),
+                ):
+                    alias_key = normalize_team_key(alias_value)
+                    if alias_key and alias_key != canonical_key:
+                        alias_map[alias_key] = canonical_key
+            built["aliases"] = alias_map
             if int(built.get("matches_used") or 0) > 0:
                 _GLOBAL_ELO_CACHE = built
                 _GLOBAL_ELO_CACHE_AT = now_utc

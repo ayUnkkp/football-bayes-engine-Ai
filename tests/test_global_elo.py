@@ -68,6 +68,16 @@ class GlobalEloTests(unittest.TestCase):
         self.assertEqual(result["lambda_home"], 1.50)
         self.assertEqual(result["lambda_away"], 1.20)
 
+    def test_alias_resolves_to_existing_canonical_rating(self):
+        data = dict(self.elo)
+        data["aliases"] = {"alpha united": "alpha fc"}
+        result = apply_global_elo_lambda_adjustment(
+            1.50, 1.20, "Alpha United", "Beta FC", data,
+            target_date="2024-08-20T00:00:00+00:00",
+        )
+        self.assertTrue(result["diagnostics"]["applied"])
+        self.assertEqual(result["diagnostics"]["home_elo"], self.elo["teams"]["alpha fc"]["rating"])
+
     def test_existing_local_rating_shrinks_duplicate_elo_signal(self):
         unshrunk = apply_global_elo_lambda_adjustment(
             1.50, 1.20, "Alpha FC", "Beta FC", self.elo,
