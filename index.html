@@ -2995,7 +2995,15 @@
             else if (meta.narrative_mode === "FULLTIME") addMarker(sourceIdx, { icon: "🏁", color: "#059669" });
             else if (meta.narrative_mode === "LINEUP") addMarker(sourceIdx, { icon: "📋", color: "#6366f1" });
             else if (meta.narrative_mode === "PREMATCH_INTEL") addMarker(sourceIdx, { icon: "📡", color: "#0891b2" });
-            if (probChartDataContext.ev && probChartDataContext.ev.maxSwingIdx === sourceIdx) addMarker(sourceIdx, { icon: "⭐", color: "#d97706" });
+
+            // Show important probability turning points on the X-axis even when
+            // the snapshot has no explicit goal/card/substitution metadata.
+            if (probChartDataContext.ev?.turningIndices?.has(sourceIdx)) {
+              addMarker(sourceIdx, { icon: "↗", color: "#38bdf8" });
+            }
+            if (probChartDataContext.ev && probChartDataContext.ev.maxSwingIdx === sourceIdx) {
+              addMarker(sourceIdx, { icon: "⭐", color: "#d97706" });
+            }
           });
 
           ctx.save();
