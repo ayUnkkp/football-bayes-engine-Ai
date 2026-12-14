@@ -13,7 +13,7 @@ import unicodedata
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, Optional
 
-ELO_VERSION = "DFIS-global-elo-v3-universal-club-strength"
+ELO_VERSION = "DFIS-global-elo-v4-same-league-goaldiff"
 DEFAULT_ELO = 1500.0
 ELO_K = 12.0
 HOME_ADVANTAGE_ELO = 45.0
@@ -35,6 +35,9 @@ CROSS_LEAGUE_ELO_GOAL_DIFF_BLEND_BASE = 0.70
 CROSS_LEAGUE_ELO_GOAL_DIFF_BLEND_MAX = 0.85
 CROSS_LEAGUE_ELO_GOAL_DIFF_MAX_ABS = 2.60
 CROSS_LEAGUE_LOCAL_OVERLAP_DISCOUNT = 0.35
+# Same-division fixtures use a more conservative blend than validated cross-tier bridges.
+SAME_LEAGUE_ELO_GOAL_DIFF_BLEND_BASE = 0.50
+SAME_LEAGUE_ELO_GOAL_DIFF_BLEND_MAX = 0.70
 LEAGUE_ASSIGNMENT_GRACE_DAYS = 180.0
 LEAGUE_ASSIGNMENT_HALF_LIFE_DAYS = 180.0
 MIN_LEAGUE_ASSIGNMENT_CONFIDENCE = 0.05
@@ -914,7 +917,16 @@ def apply_global_elo_lambda_adjustment(
     use_historical_cross_league_prior = (
         not use_current_tier_prior and historical_cross_league_pair
     )
-    if use_current_tier_prior or use_historical_cross_league_prior:
+    # Apply the club-strength prior to ordinary same-league fixtures too.
+    # Previously those matches fell through to a capped share-only Elo shift,
+    # so a large favourite gap could not raise the favourite's scoring mean
+    # or the total expected-goals budget.
+    use_same_league_prior = (
+        not use_current_tier_prior
+        and not use_historical_cross_league_prior
+        and home_current_league == away_current_league
+    )
+    if use_current_tier_prior or use_historical_cross_league_prior or use_same_league_prior:
         if use_current_tier_prior:
             country = home_tier_info[0]
             blend_confidence = min(
@@ -922,7 +934,9 @@ def apply_global_elo_lambda_adjustment(
                 league_assignment_confidence["away"],
             )
             prior_source = "fresh_current_tier_pair"
-        else:
+            blend_base = CROSS_LEAGUE_ELO_GOAL_DIFF_BLEND_BASE
+            blend_max = CROSS_LEAGUE_ELO_GOAL_DIFF_BLEND_MAX
+        elif use_historical_cross_league_prior:
             # Use a country-specific fit only when both historical league
             # labels belong to that same domestic pyramid; otherwise use the
             # globally validated cross-league cup fit.
@@ -944,6 +958,22 @@ def apply_global_elo_lambda_adjustment(
             )
             blend_confidence = 1.0 if mature_bridge else team_pair_confidence
             prior_source = "historical_cross_league_bridge"
+            blend_base = CROSS_LEAGUE_ELO_GOAL_DIFF_BLEND_BASE
+            blend_max = CROSS_LEAGUE_ELO_GOAL_DIFF_BLEND_MAX
+        else:
+            # Same-division clubs share a common historical rating scale.
+            # Keep this less aggressive than a verified cross-tier bridge and
+            # shrink it further when the current-division labels are stale.
+            country = (
+                home_tier_info[0]
+                if home_tier_info and away_tier_info
+                and home_tier_info[0] == away_tier_info[0]
+                else "default"
+            )
+            blend_confidence = pair_confidence
+            prior_source = "same_league_intrinsic_strength"
+            blend_base = SAME_LEAGUE_ELO_GOAL_DIFF_BLEND_BASE
+            blend_max = SAME_LEAGUE_ELO_GOAL_DIFF_BLEND_MAX
 
         slope, intercept = CROSS_LEAGUE_ELO_GOAL_DIFF_PARAMS.get(
             country, CROSS_LEAGUE_ELO_GOAL_DIFF_PARAMS["default"]
@@ -951,14 +981,9 @@ def apply_global_elo_lambda_adjustment(
         tier_goal_diff_prior = intercept + slope * gap
         min_team_sample = min(home_matches, away_matches)
         sample_strength = min(1.0, min_team_sample / 120.0)
-        calibrated_blend = (
-            CROSS_LEAGUE_ELO_GOAL_DIFF_BLEND_BASE
-            + (CROSS_LEAGUE_ELO_GOAL_DIFF_BLEND_MAX - CROSS_LEAGUE_ELO_GOAL_DIFF_BLEND_BASE)
-            * sample_strength
-        )
-        # The tier prior and local ratings both learn from historical club
-        # results. Discount the bridge blend as the in-DFIS local rating matures,
-        # while retaining at least 65% of the independent cross-tier signal.
+        calibrated_blend = blend_base + (blend_max - blend_base) * sample_strength
+        # Global Elo and local ratings partly learn the same match outcomes.
+        # Shrink, but never erase, the independent prior as local ratings mature.
         tier_overlap_discount = max(
             0.65,
             1.0 - CROSS_LEAGUE_LOCAL_OVERLAP_DISCOUNT * local_confidence,
@@ -1000,7 +1025,11 @@ def apply_global_elo_lambda_adjustment(
         adjustment_method = (
             "global_elo_tier_goal_difference"
             if use_current_tier_prior
-            else "global_elo_cross_league_goal_difference_direct_bridge"
+            else (
+                "global_elo_cross_league_goal_difference_direct_bridge"
+                if use_historical_cross_league_prior
+                else "global_elo_same_league_goal_difference"
+            )
         )
     else:
         log_shift = (
@@ -1053,8 +1082,12 @@ def apply_global_elo_lambda_adjustment(
         "historical_domestic_tier_gap": historical_tier_gap,
         "club_strength_prior_source": (
             "fresh_current_tier_pair" if use_current_tier_prior
-            else ("historical_cross_league_bridge" if use_historical_cross_league_prior else None)
+            else (
+                "historical_cross_league_bridge" if use_historical_cross_league_prior
+                else ("same_league_intrinsic_strength" if use_same_league_prior else None)
+            )
         ),
+        "same_league_strength_prior": use_same_league_prior,
         "cup_goal_diff_prior_source": (
             "fresh_current_tier_pair" if use_current_tier_prior
             else ("historical_cross_league_bridge" if use_historical_cross_league_prior else None)
@@ -1085,6 +1118,7 @@ def apply_global_elo_lambda_adjustment(
         "home_league_assignment_source": league_assignment_source["home"],
         "away_league_assignment_source": league_assignment_source["away"],
         "tier_local_overlap_discount": round(tier_overlap_discount, 4),
+        "club_strength_local_overlap_discount": round(tier_overlap_discount, 4),
         "local_rating_reliability": round(local_confidence, 4),
         "prior_weight": round(prior_weight, 4),
         "lambda_log_shift": round(log_shift, 5),

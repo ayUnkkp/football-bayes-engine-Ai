@@ -248,6 +248,7 @@ async def sync_finished_match_to_canonical_table(
     This is deliberately separate from team/player learning: a mirror failure
     must never block either learning pipeline or change its idempotency state.
     """
+    global _GLOBAL_ELO_CACHE, _GLOBAL_ELO_CACHE_AT
     legacy_id = str(match_row.get("match_id") or "")
     provider_match_id = legacy_id[len("espn_"):] if legacy_id.startswith("espn_") else legacy_id
     if not provider_match_id:
@@ -296,6 +297,12 @@ async def sync_finished_match_to_canonical_table(
                 "canonical_match_id": canonical_id,
                 "provider_match_id": provider_match_id,
             }
+        # The normalized finished result is an Elo training input. Invalidate
+        # the worker cache only after the database confirms this write, so the
+        # next prediction cycle replays the newly completed match.
+        async with _GLOBAL_ELO_CACHE_LOCK:
+            _GLOBAL_ELO_CACHE = None
+            _GLOBAL_ELO_CACHE_AT = None
         return {
             "status": "synced",
             "canonical_match_id": canonical_id,
@@ -5624,9 +5631,10 @@ def estimate_base_lambdas(
         "matchup_rating_weight": round(w_learn, 4),
     }
 
-    # Global Elo is a slow, sample-shrunk strength prior. It only redistributes
-    # the existing expected-goal total between the two sides; it does not add
-    # goals, change the competition baseline, or modify any learning pipeline.
+    # Global Elo is a slow, sample-shrunk club-strength prior. For validated
+    # cross-tier bridges and same-league matchups it can adjust both scoring
+    # means (and therefore the total); unlinked cross-country pairs retain the
+    # conservative share-only fallback. It does not write into local ratings.
     current_league_overrides = {
         team: form.get("latest_domestic_elo_league")
         for team, form in ((home_team, hf), (away_team, af))

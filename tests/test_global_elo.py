@@ -39,15 +39,85 @@ class GlobalEloTests(unittest.TestCase):
         self.assertEqual(alpha["matches"], 12)
         self.assertEqual(self.elo["matches_used"], 12)
 
-    def test_elo_redistributes_but_does_not_inflate_total_lambda(self):
+    def test_same_league_elo_prior_can_raise_favorite_goal_expectation(self):
         result = apply_global_elo_lambda_adjustment(
             1.50, 1.20, "Alpha FC", "Beta FC", self.elo,
             target_date="2024-08-20T00:00:00+00:00",
         )
         self.assertTrue(result["diagnostics"]["applied"])
+        self.assertEqual(
+            result["diagnostics"]["adjustment_method"],
+            "global_elo_same_league_goal_difference",
+        )
+        self.assertTrue(result["diagnostics"]["same_league_strength_prior"])
         self.assertGreater(result["lambda_home"], 1.50)
         self.assertLess(result["lambda_away"], 1.20)
-        self.assertAlmostEqual(result["lambda_home"] + result["lambda_away"], 2.70, places=8)
+        self.assertGreater(result["diagnostics"]["total_goals_change"], 0.0)
+        self.assertLess(result["diagnostics"]["total_goals_change"], 0.10)
+
+    def test_same_league_large_elo_gap_moves_both_goal_means(self):
+        data = {
+            "teams": {
+                "elite": {
+                    "name": "Elite", "rating": 1840.0, "team_rating": 1840.0,
+                    "league": "la liga", "matches": 180,
+                    "last_match_at": "2026-12-12T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-12T12:00:00+00:00",
+                },
+                "underdog": {
+                    "name": "Underdog", "rating": 1500.0, "team_rating": 1500.0,
+                    "league": "la liga", "matches": 180,
+                    "last_match_at": "2026-12-12T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-12T12:00:00+00:00",
+                },
+            },
+            "league_offsets": {},
+            "league_pair_cross_games": {},
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.50, 1.20, "Elite", "Underdog", data,
+            target_date="2026-12-14T20:00:00+00:00",
+            current_league_overrides={"Elite": "la liga", "Underdog": "la liga"},
+        )
+        self.assertEqual(
+            result["diagnostics"]["adjustment_method"],
+            "global_elo_same_league_goal_difference",
+        )
+        self.assertGreater(result["lambda_home"], 1.80)
+        self.assertLess(result["lambda_away"], 1.00)
+        self.assertGreater(result["lambda_home"] + result["lambda_away"], 2.70)
+
+    def test_same_league_close_strong_teams_are_not_treated_as_a_mismatch(self):
+        data = {
+            "teams": {
+                "team a": {
+                    "name": "Team A", "rating": 1720.0, "team_rating": 1720.0,
+                    "league": "la liga", "matches": 180,
+                    "last_match_at": "2026-12-12T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-12T12:00:00+00:00",
+                },
+                "team b": {
+                    "name": "Team B", "rating": 1650.0, "team_rating": 1650.0,
+                    "league": "la liga", "matches": 180,
+                    "last_match_at": "2026-12-12T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-12T12:00:00+00:00",
+                },
+            },
+            "league_offsets": {},
+            "league_pair_cross_games": {},
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.50, 1.30, "Team A", "Team B", data,
+            target_date="2026-12-14T20:00:00+00:00",
+            current_league_overrides={"Team A": "la liga", "Team B": "la liga"},
+        )
+        self.assertEqual(
+            result["diagnostics"]["adjustment_method"],
+            "global_elo_same_league_goal_difference",
+        )
+        self.assertGreater(result["lambda_home"], 1.50)
+        self.assertLess(result["lambda_away"], 1.30)
+        self.assertLess(result["diagnostics"]["total_goals_change"], 0.05)
 
     def test_unknown_team_does_not_receive_a_fabricated_rating(self):
         result = apply_global_elo_lambda_adjustment(
