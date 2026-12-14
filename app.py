@@ -3,6 +3,7 @@ import re
 import html
 import math
 import json
+import gc
 import asyncio
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -10,6 +11,7 @@ from dataclasses import dataclass, field, asdict, replace
 from datetime import datetime, timezone, timedelta
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 import httpx
 from ml_engine import (apply_residual_model, train_residual_model,
@@ -28,7 +30,7 @@ from live_update_scheduler import select_automatic_live_update
 from player_performance import extract_player_match_performances, build_archived_player_profiles
 from global_elo import (build_global_elo_ratings, apply_global_elo_lambda_adjustment,
                         build_team_record_lookup, merge_external_elo_results, normalize_history_elo_results,
-                        normalize_team_key, global_elo_cache_needs_refresh,
+                        normalize_team_key,
                         team_strength_factor_from_elo, historical_match_snapshot_key)
 from opponent_learning import build_opponent_strength_context, condition_process_evidence
 from tactical_matchup import build_tactical_matchup_context, build_tactical_matchup_learning_record
@@ -118,13 +120,9 @@ _TEAM_ID_CACHE_NEGATIVE_TTL = timedelta(minutes=10)
 # It is intentionally process-cached and never writes to the existing learning tables.
 _GLOBAL_ELO_CACHE: Optional[Dict[str, Any]] = None
 _GLOBAL_ELO_CACHE_AT: Optional[datetime] = None
-_GLOBAL_ELO_CACHE_DIRTY_AT: Optional[datetime] = None
 _GLOBAL_ELO_CACHE_RETRY_AT: Optional[datetime] = None
 _GLOBAL_ELO_CACHE_LOCK = asyncio.Lock()
-_GLOBAL_ELO_CACHE_TTL = timedelta(hours=3)
-# Coalesce bursts of finished-match writes into one Elo rebuild. Existing
-# ratings remain available while the short debounce window is active.
-_GLOBAL_ELO_CACHE_REFRESH_DEBOUNCE = timedelta(minutes=10)
+_GLOBAL_ELO_TIMEZONE = ZoneInfo("Europe/Rome")
 # Avoid hammering Supabase on every prediction if a cache rebuild temporarily fails.
 _GLOBAL_ELO_CACHE_RETRY_DELAY = timedelta(minutes=5)
 
@@ -274,7 +272,6 @@ async def sync_finished_match_to_canonical_table(
     This is deliberately separate from team/player learning: a mirror failure
     must never block either learning pipeline or change its idempotency state.
     """
-    global _GLOBAL_ELO_CACHE_DIRTY_AT
     legacy_id = str(match_row.get("match_id") or "")
     provider_match_id = legacy_id[len("espn_"):] if legacy_id.startswith("espn_") else legacy_id
     if not provider_match_id:
@@ -325,12 +322,8 @@ async def sync_finished_match_to_canonical_table(
             }
         # The normalized finished result is an Elo training input. Mark the
         # process cache dirty only after the database confirms this write.
-        # Keep the previous ratings available during a short debounce window:
-        # several matches finishing together then cause one rebuild, not one
-        # full historical replay per completed match.
-        async with _GLOBAL_ELO_CACHE_LOCK:
-            if _GLOBAL_ELO_CACHE is not None:
-                _GLOBAL_ELO_CACHE_DIRTY_AT = datetime.now(timezone.utc)
+        # New canonical results are picked up by the next daily Elo refresh;
+        # do not replay the full historical dataset during active match polling.
         return {
             "status": "synced",
             "canonical_match_id": canonical_id,
@@ -5946,35 +5939,30 @@ def estimate_base_lambdas(
 async def load_global_elo_ratings(
     client: httpx.AsyncClient,
 ) -> Dict[str, Any]:
-    """Load a compact historical result window and build a cached global Elo prior.
+    """Load historical results and rebuild the global Elo prior once per local day.
 
-    This reads only the normalized matches/teams/competitions tables. It does not
-    alter team_ratings, the learning ledger, snapshots, or the ML training window.
+    New finished results are deliberately deferred to the next Europe/Rome day
+    boundary. This matches the daily Elo cadence and avoids repeated large
+    historical replays during active polling.
     """
-    global _GLOBAL_ELO_CACHE, _GLOBAL_ELO_CACHE_AT
-    global _GLOBAL_ELO_CACHE_DIRTY_AT, _GLOBAL_ELO_CACHE_RETRY_AT
+    global _GLOBAL_ELO_CACHE, _GLOBAL_ELO_CACHE_AT, _GLOBAL_ELO_CACHE_RETRY_AT
+
+    def refresh_due(now: datetime) -> bool:
+        if _GLOBAL_ELO_CACHE_RETRY_AT is not None and now < _GLOBAL_ELO_CACHE_RETRY_AT:
+            return False
+        if _GLOBAL_ELO_CACHE is None or _GLOBAL_ELO_CACHE_AT is None:
+            return True
+        today_local = now.astimezone(_GLOBAL_ELO_TIMEZONE).date()
+        cached_day_local = _GLOBAL_ELO_CACHE_AT.astimezone(_GLOBAL_ELO_TIMEZONE).date()
+        return today_local > cached_day_local
 
     now_utc = datetime.now(timezone.utc)
-    if not global_elo_cache_needs_refresh(
-        now_utc,
-        _GLOBAL_ELO_CACHE_AT,
-        _GLOBAL_ELO_CACHE_DIRTY_AT,
-        _GLOBAL_ELO_CACHE_RETRY_AT,
-        _GLOBAL_ELO_CACHE_TTL,
-        _GLOBAL_ELO_CACHE_REFRESH_DEBOUNCE,
-    ):
+    if not refresh_due(now_utc):
         return _GLOBAL_ELO_CACHE or {}
 
     async with _GLOBAL_ELO_CACHE_LOCK:
         now_utc = datetime.now(timezone.utc)
-        if not global_elo_cache_needs_refresh(
-            now_utc,
-            _GLOBAL_ELO_CACHE_AT,
-            _GLOBAL_ELO_CACHE_DIRTY_AT,
-            _GLOBAL_ELO_CACHE_RETRY_AT,
-            _GLOBAL_ELO_CACHE_TTL,
-            _GLOBAL_ELO_CACHE_REFRESH_DEBOUNCE,
-        ):
+        if not refresh_due(now_utc):
             return _GLOBAL_ELO_CACHE or {}
 
         if not SUPABASE_URL.startswith("http"):
@@ -6276,8 +6264,7 @@ async def load_global_elo_ratings(
             built["external_merge"] = external_merge_stats
             if int(built.get("matches_used") or 0) > 0:
                 _GLOBAL_ELO_CACHE = built
-                _GLOBAL_ELO_CACHE_AT = now_utc
-                _GLOBAL_ELO_CACHE_DIRTY_AT = None
+                _GLOBAL_ELO_CACHE_AT = datetime.now(timezone.utc)
                 _GLOBAL_ELO_CACHE_RETRY_AT = None
                 print("DFIS_GLOBAL_ELO_READY", {
                     "matches": built.get("matches_used"),
@@ -6423,6 +6410,10 @@ async def _load_existing_data_uncached(
     else:
         del ledger_res
 
+    # Build/refresh Elo before decoding the large JSONB feature archive. This
+    # prevents historical replay temporaries from overlapping the 5,000-row archive.
+    ratings_map["_global_elo"] = await load_global_elo_ratings(client)
+
     # This complete rolling feature archive is used by opponent-aware matchup
     # context as well as ML training; keep the same 5,000-row coverage.
     archive_res = await client.get(
@@ -6432,7 +6423,6 @@ async def _load_existing_data_uncached(
     archive_rows = archive_res.json() if archive_res.status_code == 200 else []
     del archive_res
     ratings_map["_match_feature_archive"] = archive_rows
-    ratings_map["_global_elo"] = await load_global_elo_ratings(client)
 
     # Rating continuation and ML training have independent time windows.
     control_rows = epoch_res.json() if epoch_res.status_code == 200 else []
@@ -6512,6 +6502,11 @@ async def fetch_existing_data(
         ):
             return _DFIS_LIVE_DATA_CACHE
 
+        # Release the expired working set, including its full JSONB archive,
+        # before decoding the replacement. Avoid old/new cache overlap at peak.
+        _DFIS_LIVE_DATA_CACHE = None
+        _DFIS_LIVE_DATA_CACHE_AT = None
+        gc.collect()
         loaded = await _load_existing_data_uncached(client)
         _DFIS_LIVE_DATA_CACHE = loaded
         _DFIS_LIVE_DATA_CACHE_AT = datetime.now(timezone.utc)
