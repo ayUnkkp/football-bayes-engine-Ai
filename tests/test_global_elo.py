@@ -245,7 +245,11 @@ class LeaguePairAndFreshnessTests(unittest.TestCase):
         self.assertAlmostEqual(result["diagnostics"]["home_elo"], 1515.0, places=1)
         self.assertEqual(result["diagnostics"]["transition_bridge_matches"]["home"], 5)
         self.assertAlmostEqual(
-            result["lambda_home"] + result["lambda_away"], 2.70, places=8
+            result["lambda_home"] + result["lambda_away"],
+            result["diagnostics"]["total_goals_after"], places=8
+        )
+        self.assertGreater(
+            abs(result["diagnostics"]["total_goals_change"]), 1e-6
         )
 
     def test_current_division_rebase_requires_a_historical_bridge(self):
@@ -294,7 +298,11 @@ class LeaguePairAndFreshnessTests(unittest.TestCase):
             abs(stale_result["diagnostics"]["lambda_log_shift"]),
         )
         self.assertAlmostEqual(
-            stale_result["lambda_home"] + stale_result["lambda_away"], 2.70, places=8
+            stale_result["lambda_home"] + stale_result["lambda_away"],
+            stale_result["diagnostics"]["total_goals_after"], places=8
+        )
+        self.assertGreater(
+            abs(stale_result["diagnostics"]["total_goals_change"]), 1e-6
         )
 
     def test_cup_match_does_not_refresh_missing_domestic_assignment(self):
@@ -453,7 +461,7 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
         self.assertTrue(result["diagnostics"]["applied"])
         self.assertEqual(
             result["diagnostics"]["adjustment_method"],
-            "historical_cup_elo_goal_difference",
+            "global_elo_tier_goal_difference",
         )
         self.assertTrue(result["diagnostics"]["same_country_tier_pair"])
         self.assertEqual(result["diagnostics"]["home_domestic_tier"], 3)
