@@ -16,10 +16,15 @@ class RecentFormUtilityTests(unittest.TestCase):
         self.assertEqual(
             related_recent_schedule_slugs("esp.copa_del_rey"),
             [
-                "esp.copa_del_rey", "esp.1", "esp.2", "esp.3",
+                "esp.copa_del_rey", "esp.1", "esp.2",
                 "uefa.champions", "uefa.europa",
             ],
         )
+
+
+    def test_only_documented_espn_tiers_are_requested(self):
+        self.assertNotIn("esp.3", related_recent_schedule_slugs("esp.copa_del_rey"))
+        self.assertIn("eng.5", related_recent_schedule_slugs("eng.fa"))
 
     def test_domestic_tier_current_league_mapping(self):
         self.assertEqual(elo_league_for_schedule_slug("esp.3"), "primera federacion")
