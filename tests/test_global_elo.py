@@ -908,8 +908,9 @@ class ConnectedCompetitionNetworkTests(unittest.TestCase):
             result["diagnostics"]["club_strength_prior_source"],
             "historical_cross_league_bridge",
         )
-        self.assertLess(result["lambda_home"], 1.45)
-        self.assertGreater(result["lambda_away"], 1.25)
+        # Club A is 130 Elo points stronger, so its expected-goal mean rises.
+        self.assertGreater(result["lambda_home"], 1.45)
+        self.assertLess(result["lambda_away"], 1.25)
 
     def test_match_network_allows_comparison_without_league_labels(self):
         rows = [
