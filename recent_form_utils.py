@@ -17,6 +17,8 @@ DOMESTIC_SCHEDULE_SLUGS = {
     "fra": ("fra.1", "fra.2"),
 }
 
+MAJOR_DOMESTIC_TOP_FLIGHTS = ("eng.1", "esp.1", "ita.1", "ger.1", "fra.1")
+
 SCHEDULE_SLUG_TO_ELO_LEAGUE = {
     "esp.1": "la liga",
     "esp.2": "segunda division",
@@ -68,7 +70,12 @@ def related_recent_schedule_slugs(target_slug: str) -> list[str]:
     if not target or target == "db_fallback":
         return []
     country = target.split(".", 1)[0]
-    domestic = DOMESTIC_SCHEDULE_SLUGS.get(country, ())
+    if country == "uefa":
+        # European fixtures can involve clubs from several domestic leagues.
+        # Check the major top flights without sweeping every global competition.
+        domestic = MAJOR_DOMESTIC_TOP_FLIGHTS
+    else:
+        domestic = DOMESTIC_SCHEDULE_SLUGS.get(country, ())
     ordered = [target, *domestic, "uefa.champions", "uefa.europa"]
     return list(dict.fromkeys(x for x in ordered if x))
 
