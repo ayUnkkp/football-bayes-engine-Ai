@@ -805,7 +805,7 @@ def apply_global_elo_lambda_adjustment(
         return {
             "name": display_name,
             "rating": rating,
-            "team_rating": rating - _number((data.get("league_offsets") or {}).get(league)) if league else rating,
+            "team_rating": rating - (_number((data.get("league_offsets") or {}).get(league)) or 0.0) if league else rating,
             "league": league,
             "matches": matches,
             "last_match_at": updated_at,
@@ -826,7 +826,7 @@ def apply_global_elo_lambda_adjustment(
             part for key in (data.get("league_pair_cross_games") or {})
             for part in str(key).split("|", 1)
         )
-        if override and (_league_tier_info(override) or override in known_leagues):
+        if override:
             return {
                 "name": display_name,
                 "rating": DEFAULT_ELO,
@@ -997,7 +997,7 @@ def apply_global_elo_lambda_adjustment(
         home_historical_league
         and away_historical_league
         and home_historical_league != away_historical_league
-        and (historical_bridge_support > 0 or network_connected)
+        and historical_bridge_support > 0
     )
     transition_prior_sources: Dict[str, str] = {}
 
@@ -1127,9 +1127,9 @@ def apply_global_elo_lambda_adjustment(
             raw_team_rating = published_rating - (historical_offset or 0.0)
         current_offset = _number(offsets.get(current))
         if current != historical and current_offset is None:
-            if both_current_assignments_fresh and _same_country_tier_pair(
-                historical, current
-            ):
+            if (
+                both_current_assignments_fresh and _same_country_tier_pair(historical, current)
+            ) or network_connected:
                 current_offset = 0.0
             else:
                 return None
