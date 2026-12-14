@@ -94,6 +94,16 @@ def _parse_datetime(value: Any) -> Optional[datetime]:
     return current.astimezone(timezone.utc)
 
 
+def historical_match_snapshot_key(kickoff_at: Any, home_team: Any, away_team: Any) -> str:
+    """Stable day/team key for looking up each fixture's pre-kickoff Elo snapshot."""
+    kickoff = _parse_datetime(kickoff_at)
+    home_key = normalize_team_key(home_team)
+    away_key = normalize_team_key(away_team)
+    if kickoff is None or not home_key or not away_key:
+        return ""
+    return f"{kickoff.date().isoformat()}|{home_key}|{away_key}"
+
+
 def _number(value: Any) -> Optional[float]:
     try:
         result = float(value)
@@ -309,6 +319,7 @@ def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, 
                 "league_key": _league_key(competition) if competition_type == "league" else "",
                 "competition_type": competition_type,
                 "season": str(row.get("season") or "").strip(),
+                "match_id": str(row.get("match_id") or row.get("source_key") or ""),
             },
         ))
 
@@ -326,6 +337,9 @@ def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, 
     last_match_at: Dict[str, datetime] = {}
     league_last_match_at: Dict[str, datetime] = {}
     cross_league_match_count = 0
+    # Compact fixture-level pre-kickoff ratings let recent-form evaluation
+    # judge opponents as they were at that historical match, not as they are today.
+    match_snapshots: Dict[str, Dict[str, Any]] = {}
 
     for kickoff, home_key, away_key, row in ordered:
         team_neighbors.setdefault(home_key, set()).add(away_key)
@@ -368,6 +382,22 @@ def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, 
 
         home_rating = ratings[home_key] + league_offsets.get(home_league, 0.0)
         away_rating = ratings[away_key] + league_offsets.get(away_league, 0.0)
+        snapshot_key = historical_match_snapshot_key(kickoff, home_key, away_key)
+        if snapshot_key:
+            match_snapshots[snapshot_key] = {
+                "kickoff_at": kickoff.isoformat(),
+                "match_id": row.get("match_id") or "",
+                "home": {
+                    "rating": round(home_rating, 2),
+                    "matches": matches_played.get(home_key, 0),
+                    "last_match_at": last_match_at[home_key].isoformat() if home_key in last_match_at else None,
+                },
+                "away": {
+                    "rating": round(away_rating, 2),
+                    "matches": matches_played.get(away_key, 0),
+                    "last_match_at": last_match_at[away_key].isoformat() if away_key in last_match_at else None,
+                },
+            }
         expected_home = 1.0 / (
             1.0 + math.pow(10.0, -((home_rating - away_rating + HOME_ADVANTAGE_ELO) / 400.0))
         )
@@ -429,6 +459,7 @@ def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, 
         "rated_teams": len(teams),
         "cross_league_matches": cross_league_match_count,
         "teams": teams,
+        "match_snapshots": match_snapshots,
         "team_network": _build_team_match_network(team_neighbors),
         "league_offsets": {key: round(value, 3) for key, value in league_offsets.items()},
         "league_cross_games": league_cross_games,

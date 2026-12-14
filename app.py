@@ -28,7 +28,7 @@ from player_performance import extract_player_match_performances, build_archived
 from global_elo import (build_global_elo_ratings, apply_global_elo_lambda_adjustment,
                         build_team_record_lookup, merge_external_elo_results, normalize_history_elo_results,
                         normalize_team_key, global_elo_cache_needs_refresh,
-                        team_strength_factor_from_elo)
+                        team_strength_factor_from_elo, historical_match_snapshot_key)
 from opponent_learning import build_opponent_strength_context, condition_process_evidence
 from tactical_matchup import build_tactical_matchup_context, build_tactical_matchup_learning_record
 from recent_form_utils import (
@@ -3523,20 +3523,22 @@ def compute_context_weighted_form_stats(
         ratings_map,
         aliases=elo_aliases,
     )
-    elo_teams = elo_meta.get("teams") or {}
-    opponent_elo_lookup = {
-        normalize_team_key(name): record
-        for name, record in elo_teams.items()
-        if isinstance(record, dict)
+    elo_match_snapshots = elo_meta.get("match_snapshots") or {}
+    alias_lookup = {
+        normalize_team_key(alias): normalize_team_key(canonical)
+        for alias, canonical in elo_aliases.items()
+        if normalize_team_key(alias) and normalize_team_key(canonical)
     }
-    for alias, canonical in elo_aliases.items():
-        alias_key = normalize_team_key(alias)
-        canonical_key = normalize_team_key(canonical)
-        if alias_key and canonical_key and canonical_key in opponent_elo_lookup:
-            opponent_elo_lookup[alias_key] = opponent_elo_lookup[canonical_key]
+
+    def _canonical_elo_team_key(value: Any) -> str:
+        key = normalize_team_key(value)
+        return alias_lookup.get(key) or key
 
     opponent_strength_coverage = 0
     global_elo_opponents_used = 0
+    global_elo_snapshot_matches_used = 0
+    global_elo_snapshot_matches_missing = 0
+    global_elo_snapshot_details: List[Dict[str, Any]] = []
 
     for m in completed_matches[:5]:
         gf = float(m["gf"])
@@ -3551,15 +3553,39 @@ def compute_context_weighted_form_stats(
         comp_w = recent_competition_weight(target_league_slug, ev_slug)
 
         opp_rec = opponent_rating_lookup.get(normalize_team_key(opp_name)) or {}
-        opp_elo_rec = opponent_elo_lookup.get(normalize_team_key(opp_name)) or {}
         local_matches = max(0, int(opp_rec.get("matches_learned") or 0))
         local_reliability = local_matches / (local_matches + 5.0) if local_matches else 0.0
+
+        # Resolve the fixture's exact pre-kickoff Elo snapshot. Never substitute
+        # the opponent's current Elo: that would leak later results into history.
+        own_name = str(m.get("team_name") or "")
+        if ev_is_home:
+            historical_home = _canonical_elo_team_key(own_name)
+            historical_away = _canonical_elo_team_key(opp_name)
+        else:
+            historical_home = _canonical_elo_team_key(opp_name)
+            historical_away = _canonical_elo_team_key(own_name)
+        snapshot_key = historical_match_snapshot_key(
+            ev_dt, historical_home, historical_away
+        )
+        historical_snapshot = elo_match_snapshots.get(snapshot_key) if snapshot_key else None
+        opp_elo_rec = {}
+        if isinstance(historical_snapshot, dict):
+            global_elo_snapshot_matches_used += 1
+            opp_elo_rec = (
+                historical_snapshot.get("away") if ev_is_home
+                else historical_snapshot.get("home")
+            ) or {}
+        else:
+            global_elo_snapshot_matches_missing += 1
+
         elo_strength, elo_reliability = team_strength_factor_from_elo(
-            opp_elo_rec, target_date=target_dt
+            opp_elo_rec if historical_snapshot else None, target_date=ev_dt
         )
-        use_global_elo = (
-            elo_reliability > 0.0 and elo_reliability > local_reliability
-        )
+        # A dated pre-match Elo snapshot takes precedence when it has evidence.
+        # Local attack/defence ratings remain the fallback when the fixture cannot
+        # be matched to the historical Elo replay.
+        use_global_elo = bool(historical_snapshot) and elo_reliability > 0.0
 
         if use_global_elo:
             # Overall Elo is a safe fallback when no mature local attack/defence
@@ -3581,6 +3607,16 @@ def compute_context_weighted_form_stats(
 
         if local_reliability > 0.0 or elo_reliability > 0.0:
             opponent_strength_coverage += 1
+        if historical_snapshot:
+            global_elo_snapshot_details.append({
+                "match_date": ev_dt.isoformat(),
+                "opponent": opp_name,
+                "opponent_pre_match_elo": opp_elo_rec.get("rating"),
+                "opponent_matches_before_fixture": int(opp_elo_rec.get("matches") or 0),
+                "elo_reliability": round(elo_reliability, 4),
+                "used_for_adjustment": bool(use_global_elo),
+                "adjustment_source": "historical_elo" if use_global_elo else "local_profile_fallback",
+            })
         opp_w = clamp(0.80 + 0.20 * opp_strength, 0.75, 1.15)
 
         venue_w = 1.08 if (ev_is_home == target_is_home) else 0.92
@@ -3609,6 +3645,9 @@ def compute_context_weighted_form_stats(
         "win_rate": round(pts_w_sum / w_sum, 3),
         "opponent_strength_coverage": opponent_strength_coverage,
         "global_elo_opponents_used": global_elo_opponents_used,
+        "global_elo_snapshot_matches_used": global_elo_snapshot_matches_used,
+        "global_elo_snapshot_matches_missing": global_elo_snapshot_matches_missing,
+        "global_elo_snapshot_details": global_elo_snapshot_details,
     }
 
 
@@ -3850,6 +3889,7 @@ async def fetch_team_recent_form(
                 "slug": event_slug,
                 "is_home": is_home,
                 "opp_name": opp_name,
+                "team_name": team_name,
                 "match_id": str((db_m or {}).get("match_id") or f"espn_{ev_id}"),
                 "source": "espn",
                 "rotated_count": rot_cnt,
@@ -3924,6 +3964,7 @@ async def fetch_team_recent_form(
             "line": f"[DFIS历史·{stored_competition or '已存档赛事'}] {team_name}{venue_cn} {gf}:{ga} {opp_name}",
             "gf": gf, "ga": ga, "slug": stored_slug,
             "is_home": is_home, "opp_name": opp_name,
+            "team_name": team_name,
             "match_id": row_match_id, "source": "dfis_history",
             "rotated_count": rot_cnt, "has_red": has_red,
         })
@@ -5797,6 +5838,12 @@ def estimate_base_lambdas(
         "away_recent_opponent_strength_coverage": int(af.get("opponent_strength_coverage") or 0),
         "home_recent_global_elo_opponents_used": int(hf.get("global_elo_opponents_used") or 0),
         "away_recent_global_elo_opponents_used": int(af.get("global_elo_opponents_used") or 0),
+        "home_recent_elo_snapshots_used": int(hf.get("global_elo_snapshot_matches_used") or 0),
+        "away_recent_elo_snapshots_used": int(af.get("global_elo_snapshot_matches_used") or 0),
+        "home_recent_elo_snapshots_missing": int(hf.get("global_elo_snapshot_matches_missing") or 0),
+        "away_recent_elo_snapshots_missing": int(af.get("global_elo_snapshot_matches_missing") or 0),
+        "home_recent_elo_snapshot_details": hf.get("global_elo_snapshot_details") or [],
+        "away_recent_elo_snapshot_details": af.get("global_elo_snapshot_details") or [],
         "home_recent_form_source_competitions": hf.get("source_competitions") or [],
         "away_recent_form_source_competitions": af.get("source_competitions") or [],
         "home_current_domestic_elo_league": hf.get("latest_domestic_elo_league"),
