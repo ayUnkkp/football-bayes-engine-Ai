@@ -30,6 +30,7 @@ from global_elo import (build_global_elo_ratings, apply_global_elo_lambda_adjust
 from recent_form_utils import (
     related_recent_schedule_slugs, elo_league_for_schedule_slug,
     competition_slug_from_label, recent_fixture_key, recent_competition_weight,
+    is_recent_domestic_assignment_fresh,
 )
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -3751,9 +3752,13 @@ async def fetch_team_recent_form(
     })
     result["candidate_matches_before_top5"] = len(completed)
     if latest_domestic is not None:
-        result["latest_domestic_elo_league"] = latest_domestic[1]
         result["latest_domestic_league_slug"] = latest_domestic[2]
         result["latest_domestic_match_date"] = latest_domestic[0].isoformat()
+        result["current_league_assignment_fresh"] = is_recent_domestic_assignment_fresh(
+            latest_domestic[0], cutoff_dt, max_age_days=180
+        )
+        if result["current_league_assignment_fresh"]:
+            result["latest_domestic_elo_league"] = latest_domestic[1]
     return result
 
 
