@@ -348,8 +348,6 @@ def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, 
             or away_score < 0
         ):
             continue
-        competition = _competition_name(row)
-        competition_type = _competition_type(row)
         # Keep a reference to the source row instead of allocating another
         # per-match dictionary. The replay below only reads these rows.
         ordered.append((
@@ -411,7 +409,6 @@ def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, 
             names[team_key] = team_name
             ratings.setdefault(team_key, DEFAULT_ELO)
             if competition_type == "league" and league_key:
-                season = season
                 previous_season = team_season.get(team_key)
                 previous_league = team_league.get(team_key)
                 if season and previous_season and season != previous_season and previous_league == league_key:
