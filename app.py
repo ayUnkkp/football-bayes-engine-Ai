@@ -8693,6 +8693,7 @@ async def _run_tick_impl():
             async with sem:
                 events_by_id: Dict[str, Dict[str, Any]] = {}
                 league_ok = False
+                all_day_queries_ok = True
                 last_err = ""
                 for day_str in day_tokens:
                     try:
@@ -8705,8 +8706,10 @@ async def _run_tick_impl():
                                 if event_id:
                                     events_by_id[event_id] = ev
                         else:
+                            all_day_queries_ok = False
                             last_err = f"{league_slug} scoreboard({day_str}) HTTP {resp.status_code}"
                     except Exception as exc:
+                        all_day_queries_ok = False
                         last_err = f"{league_slug} scoreboard({day_str}) err: {type(exc).__name__}: {exc}"
                     await asyncio.sleep(0.08)
 
@@ -8726,14 +8729,14 @@ async def _run_tick_impl():
                             last_err = f"{league_slug} scoreboard HTTP {resp.status_code}"
                     except Exception as exc:
                         last_err = f"{league_slug} scoreboard err: {type(exc).__name__}: {exc}"
-                return league_slug, league_cn, league_ok, events_by_id, last_err
+                return league_slug, league_cn, league_ok, events_by_id, last_err, all_day_queries_ok
 
         league_results = await asyncio.gather(
             *[fetch_league_events(slug, cn) for slug, cn in SCHEDULED_LEAGUES]
         )
 
         event_records: Dict[str, Dict[str, Any]] = {}
-        for league_slug, league_cn, league_ok, events_by_id, last_err in league_results:
+        for league_slug, league_cn, league_ok, events_by_id, last_err, _day_window_complete in league_results:
             if not league_ok:
                 errors.append(last_err or f"{league_slug} scoreboard failed")
                 continue
@@ -8755,7 +8758,7 @@ async def _run_tick_impl():
         nightly_maintenance_result: Optional[Dict[str, Any]] = None
         scoreboard_complete = (
             len(league_results) == len(SCHEDULED_LEAGUES)
-            and all(bool(result[2]) for result in league_results)
+            and all(bool(result[5]) for result in league_results)
         )
         has_live_matches = any(
             item["state"].get("status") in ("IN_PLAY", "PAUSED")
