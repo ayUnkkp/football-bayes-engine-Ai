@@ -5958,11 +5958,9 @@ async def load_global_elo_ratings(
             return False
         if _GLOBAL_ELO_CACHE is None or _GLOBAL_ELO_CACHE_AT is None:
             return True
-        if not force_refresh:
-            return False
-        today_local = now.astimezone(_GLOBAL_ELO_TIMEZONE).date()
-        cached_day_local = _GLOBAL_ELO_CACHE_AT.astimezone(_GLOBAL_ELO_TIMEZONE).date()
-        return today_local > cached_day_local
+        # The nightly job itself is the once-per-day gate. A forced refresh
+        # must also rebuild when the process cache was warmed earlier that day.
+        return bool(force_refresh)
 
     now_utc = datetime.now(timezone.utc)
     if not refresh_due(now_utc):
