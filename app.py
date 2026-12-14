@@ -8640,7 +8640,11 @@ async def _run_tick_impl():
                     full_due_ids.add(match_id)
                     if mins_to_ko <= 95 and not bool(prev.get("lineup_confirmed")):
                         lineup_poll_ids.add(match_id)
-                elif mins_to_ko <= 95 and not bool(prev.get("lineup_confirmed")) and age >= timedelta(minutes=15):
+                elif mins_to_ko <= 95 and not bool(prev.get("lineup_confirmed")) and age >= timedelta(minutes=5):
+                    # Official XI monitoring uses a 5-minute retry cadence in the
+                    # final 95-minute window so a published lineup is not left stale
+                    # for another full quarter-hour. This only changes polling cadence;
+                    # model inputs and prediction calculations remain untouched.
                     full_due_ids.add(match_id)
                     lineup_poll_ids.add(match_id)
 
