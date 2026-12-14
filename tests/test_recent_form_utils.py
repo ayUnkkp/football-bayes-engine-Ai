@@ -1,0 +1,69 @@
+import unittest
+
+from recent_form_utils import (
+    competition_slug_from_label,
+    elo_league_for_schedule_slug,
+    recent_competition_weight,
+    recent_fixture_key,
+    related_recent_schedule_slugs,
+    is_recent_domestic_assignment_fresh,
+)
+from datetime import datetime, timezone
+
+
+class RecentFormUtilityTests(unittest.TestCase):
+    def test_spanish_cup_checks_all_domestic_tiers_and_europe(self):
+        self.assertEqual(
+            related_recent_schedule_slugs("esp.copa_del_rey"),
+            [
+                "esp.copa_del_rey", "esp.1", "esp.2",
+                "uefa.champions", "uefa.europa",
+            ],
+        )
+
+
+
+    def test_european_fixture_checks_relevant_domestic_top_flights(self):
+        self.assertEqual(
+            related_recent_schedule_slugs("uefa.champions"),
+            [
+                "uefa.champions", "eng.1", "esp.1", "ita.1", "ger.1",
+                "fra.1", "uefa.europa",
+            ],
+        )
+
+    def test_only_documented_espn_tiers_are_requested(self):
+        self.assertNotIn("esp.3", related_recent_schedule_slugs("esp.copa_del_rey"))
+        self.assertIn("eng.5", related_recent_schedule_slugs("eng.fa"))
+
+    def test_domestic_tier_current_league_mapping(self):
+        self.assertEqual(elo_league_for_schedule_slug("esp.3"), "primera federacion")
+        self.assertEqual(competition_slug_from_label("La Liga"), "esp.1")
+        self.assertEqual(competition_slug_from_label("Primera Federación"), "esp.3")
+        self.assertEqual(competition_slug_from_label("国王杯"), "esp.copa_del_rey")
+
+    def test_domestic_cross_tier_form_is_not_treated_like_foreign_competition(self):
+        self.assertEqual(recent_competition_weight("esp.copa_del_rey", "esp.1"), 1.0)
+        self.assertEqual(recent_competition_weight("esp.copa_del_rey", "esp.3"), 1.0)
+        self.assertEqual(recent_competition_weight("esp.copa_del_rey", "uefa.champions"), 0.88)
+        self.assertEqual(recent_competition_weight("esp.copa_del_rey", "esp.copa_del_rey"), 1.18)
+
+
+    def test_old_domestic_fixture_does_not_claim_current_division(self):
+        target = datetime(2026, 12, 15, tzinfo=timezone.utc)
+        self.assertTrue(is_recent_domestic_assignment_fresh(
+            datetime(2026, 12, 12, tzinfo=timezone.utc), target
+        ))
+        self.assertFalse(is_recent_domestic_assignment_fresh(
+            datetime(2026, 5, 1, tzinfo=timezone.utc), target
+        ))
+
+    def test_fixture_identity_normalizes_accents_and_case(self):
+        kickoff = datetime(2026, 12, 12, 17, 30, tzinfo=timezone.utc)
+        first = recent_fixture_key(kickoff, "Málaga", 6, 0)
+        second = recent_fixture_key(kickoff, "malaga", 6, 0)
+        self.assertEqual(first, second)
+
+
+if __name__ == "__main__":
+    unittest.main()

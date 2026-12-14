@@ -1,0 +1,136 @@
+"""Helpers for building complete, competition-aware pre-match form windows."""
+from __future__ import annotations
+
+import re
+import unicodedata
+from datetime import datetime
+from typing import Any, Optional, Tuple
+
+
+# Only list domestic competitions whose ESPN schedule namespaces are documented.
+# Some third-tier leagues are not exposed by ESPN; do not probe guessed slugs.
+DOMESTIC_SCHEDULE_SLUGS = {
+    "esp": ("esp.1", "esp.2"),
+    "eng": ("eng.1", "eng.2", "eng.3", "eng.4", "eng.5"),
+    "ita": ("ita.1", "ita.2"),
+    "ger": ("ger.1", "ger.2"),
+    "fra": ("fra.1", "fra.2"),
+}
+
+MAJOR_DOMESTIC_TOP_FLIGHTS = ("eng.1", "esp.1", "ita.1", "ger.1", "fra.1")
+
+SCHEDULE_SLUG_TO_ELO_LEAGUE = {
+    "esp.1": "la liga",
+    "esp.2": "segunda division",
+    "esp.3": "primera federacion",
+    "eng.1": "premier league",
+    "eng.2": "championship",
+    "eng.3": "league one",
+    "eng.4": "league two",
+    "eng.5": "national league",
+    "ita.1": "serie a",
+    "ita.2": "serie b",
+    "ita.3": "serie c",
+    "ger.1": "bundesliga",
+    "ger.2": "2 bundesliga",
+    "ger.3": "3 liga",
+    "fra.1": "ligue 1",
+    "fra.2": "ligue 2",
+    "fra.3": "national",
+}
+
+_COMPETITION_LABELS = {
+    "la liga": "esp.1", "spanish la liga": "esp.1", "primera division": "esp.1", "西甲": "esp.1",
+    "segunda division": "esp.2", "西乙": "esp.2",
+    "primera federacion": "esp.3", "primera rfef": "esp.3", "西班牙第三级": "esp.3",
+    "copa del rey": "esp.copa_del_rey", "国王杯": "esp.copa_del_rey",
+    "premier league": "eng.1", "english premier league": "eng.1",
+    "championship": "eng.2", "league one": "eng.3", "league two": "eng.4",
+    "fa cup": "eng.fa", "english fa cup": "eng.fa",
+    "serie a": "ita.1", "serie b": "ita.2", "serie c": "ita.3",
+    "coppa italia": "ita.coppa_italia", "意大利杯": "ita.coppa_italia",
+    "bundesliga": "ger.1", "2 bundesliga": "ger.2", "3 liga": "ger.3",
+    "dfb pokal": "ger.dfb_pokal",
+    "ligue 1": "fra.1", "ligue 2": "fra.2", "national": "fra.3",
+    "coupe de france": "fra.coupe_de_france",
+    "champions league": "uefa.champions", "uefa champions league": "uefa.champions", "欧冠": "uefa.champions",
+    "europa league": "uefa.europa", "uefa europa league": "uefa.europa", "欧联": "uefa.europa",
+}
+
+
+def _normalise_label(value: Any) -> str:
+    raw = unicodedata.normalize("NFKD", str(value or "").strip().casefold())
+    raw = "".join(ch for ch in raw if not unicodedata.combining(ch))
+    return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", " ", raw).strip()
+
+
+def related_recent_schedule_slugs(target_slug: str) -> list[str]:
+    """Return the target competition, its domestic tiers, and major UEFA cups."""
+    target = str(target_slug or "").strip()
+    if not target or target == "db_fallback":
+        return []
+    country = target.split(".", 1)[0]
+    if country == "uefa":
+        # European fixtures can involve clubs from several domestic leagues.
+        # Check the major top flights without sweeping every global competition.
+        domestic = MAJOR_DOMESTIC_TOP_FLIGHTS
+    else:
+        domestic = DOMESTIC_SCHEDULE_SLUGS.get(country, ())
+    ordered = [target, *domestic, "uefa.champions", "uefa.europa"]
+    return list(dict.fromkeys(x for x in ordered if x))
+
+
+def elo_league_for_schedule_slug(slug: str) -> Optional[str]:
+    return SCHEDULE_SLUG_TO_ELO_LEAGUE.get(str(slug or "").strip())
+
+
+def competition_slug_from_label(label: Any) -> Optional[str]:
+    """Map known provider competition labels; unknown labels remain unclassified."""
+    key = _normalise_label(label)
+    if key in _COMPETITION_LABELS:
+        return _COMPETITION_LABELS[key]
+    # Provider variants often add a country prefix or season suffix.
+    for phrase, slug in sorted(_COMPETITION_LABELS.items(), key=lambda item: len(item[0]), reverse=True):
+        if len(phrase) >= 5 and phrase in key:
+            return slug
+    return None
+
+
+def recent_fixture_key(
+    match_dt: datetime,
+    opponent_name: Any,
+    goals_for: Any,
+    goals_against: Any,
+) -> Tuple[str, str, int, int]:
+    """Stable identity for the same team fixture from different data providers."""
+    from global_elo import normalize_team_key
+
+    return (
+        match_dt.date().isoformat(),
+        normalize_team_key(opponent_name),
+        int(goals_for),
+        int(goals_against),
+    )
+
+
+def recent_competition_weight(target_slug: str, event_slug: str) -> float:
+    """Keep same-competition form strongest; retain domestic cross-tier evidence."""
+    target = str(target_slug or "")
+    event = str(event_slug or "")
+    if event and event == target:
+        return 1.18
+    target_country = target.split(".", 1)[0] if "." in target else ""
+    event_country = event.split(".", 1)[0] if "." in event else ""
+    if target_country and event_country and target_country == event_country:
+        return 1.0
+    return 0.88
+
+
+def is_recent_domestic_assignment_fresh(
+    match_dt: datetime,
+    target_dt: datetime,
+    max_age_days: int = 180,
+) -> bool:
+    """Only treat a schedule's last domestic competition as current when recent."""
+    age_days = (target_dt - match_dt).total_seconds() / 86400.0
+    return 0.0 <= age_days <= max(1, int(max_age_days))

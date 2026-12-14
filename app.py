@@ -27,6 +27,11 @@ from snapshot_persistence import ensure_successful_writes
 from player_performance import extract_player_match_performances, build_archived_player_profiles
 from global_elo import (build_global_elo_ratings, apply_global_elo_lambda_adjustment,
                         merge_external_elo_results, normalize_team_key)
+from recent_form_utils import (
+    related_recent_schedule_slugs, elo_league_for_schedule_slug,
+    competition_slug_from_label, recent_fixture_key, recent_competition_weight,
+    is_recent_domestic_assignment_fresh,
+)
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -86,6 +91,9 @@ ESPN_HEADERS = {
 _PLAYER_PROFILE_CACHE: Dict[str, Tuple[datetime, Dict[str, Any]]] = {}
 _PLAYER_PROFILE_CACHE_TTL = timedelta(hours=18)
 _TEAM_ROSTER_CACHE: Dict[str, Tuple[datetime, Dict[str, str]]] = {}
+_TEAM_SCHEDULE_CACHE: Dict[str, Tuple[datetime, List[Dict[str, Any]]]] = {}
+_TEAM_SCHEDULE_CACHE_TTL = timedelta(minutes=20)
+_TEAM_SCHEDULE_CACHE_LOCKS: Dict[str, asyncio.Lock] = {}
 
 # The Elo layer is a slow pre-match prior rebuilt from normalized historical results.
 # It is intentionally process-cached and never writes to the existing learning tables.
@@ -3470,7 +3478,7 @@ def compute_context_weighted_form_stats(
         rot_cnt: Optional[int] = m.get("rotated_count")
         has_red: bool = bool(m.get("has_red"))
 
-        comp_w = 1.18 if ev_slug == target_league_slug else 0.88
+        comp_w = recent_competition_weight(target_league_slug, ev_slug)
 
         opp_rec = (ratings_map or {}).get(opp_name) or {}
         opp_atk = clamp(float(opp_rec.get("attack_strength") or 1.0), 0.70, 1.45)
@@ -3552,157 +3560,214 @@ async def fetch_team_recent_form(
         except ValueError:
             return None
 
-    slugs_to_check = (
-        list(dict.fromkeys([league_slug, "uefa.champions", "uefa.europa"]))
-        if use_espn else []
-    )
+    # Query the target competition plus all configured domestic tiers for the
+    # country. A cup fixture must not hide a team's recent league form.
+    slugs_to_check = related_recent_schedule_slugs(league_slug) if use_espn else []
     seen_ids = set()
     completed: List[Dict[str, Any]] = []
+    latest_domestic: Optional[Tuple[datetime, str, str]] = None
 
-    for slg in slugs_to_check:
-        try:
-            url = f"{ESPN_BASE}/{slg}/teams/{resolved_id}/schedule"
-            resp = await client.get(url, timeout=6.0, headers=ESPN_HEADERS)
-            if resp.status_code != 200:
-                await asyncio.sleep(0.12)
+    async def _fetch_schedule_events(slg: str) -> Tuple[str, List[Dict[str, Any]]]:
+        cache_key = f"{slg}:{resolved_id}"
+        now_utc = datetime.now(timezone.utc)
+        cached = _TEAM_SCHEDULE_CACHE.get(cache_key)
+        if cached and now_utc - cached[0] < _TEAM_SCHEDULE_CACHE_TTL:
+            return slg, cached[1]
+
+        cache_lock = _TEAM_SCHEDULE_CACHE_LOCKS.setdefault(cache_key, asyncio.Lock())
+        async with cache_lock:
+            now_utc = datetime.now(timezone.utc)
+            cached = _TEAM_SCHEDULE_CACHE.get(cache_key)
+            if cached and now_utc - cached[0] < _TEAM_SCHEDULE_CACHE_TTL:
+                return slg, cached[1]
+            try:
+                url = f"{ESPN_BASE}/{slg}/teams/{resolved_id}/schedule"
+                resp = await client.get(url, timeout=6.0, headers=ESPN_HEADERS)
+                if resp.status_code != 200:
+                    return slg, []
+                payload = resp.json()
+                events = payload.get("events") or []
+                _TEAM_SCHEDULE_CACHE[cache_key] = (now_utc, events)
+                if len(_TEAM_SCHEDULE_CACHE) > 2000:
+                    stale_keys = [
+                        key for key, (cached_at, _) in _TEAM_SCHEDULE_CACHE.items()
+                        if now_utc - cached_at >= _TEAM_SCHEDULE_CACHE_TTL
+                    ]
+                    for stale_key in stale_keys:
+                        _TEAM_SCHEDULE_CACHE.pop(stale_key, None)
+                        _TEAM_SCHEDULE_CACHE_LOCKS.pop(stale_key, None)
+                return slg, events
+            except Exception:
+                return slg, []
+
+    schedule_payloads = await asyncio.gather(
+        *(_fetch_schedule_events(slg) for slg in slugs_to_check)
+    )
+    schedule_labels = {
+        "esp.1": "西甲", "esp.2": "西乙",
+        "eng.1": "英超", "eng.2": "英冠", "eng.3": "英甲",
+        "eng.4": "英乙", "eng.5": "英格兰全国联赛",
+        "ita.1": "意甲", "ita.2": "意乙",
+        "ger.1": "德甲", "ger.2": "德乙",
+        "fra.1": "法甲", "fra.2": "法乙",
+        "uefa.champions": "欧冠", "uefa.europa": "欧联",
+    }
+
+    for slg, events in schedule_payloads:
+        for ev in events:
+            ev_id = str(ev.get("id") or "")
+            if not ev_id or ev_id in seen_ids:
                 continue
-            for ev in resp.json().get("events") or []:
-                ev_id = str(ev.get("id") or "")
-                if not ev_id or ev_id in seen_ids:
-                    continue
-                seen_ids.add(ev_id)
+            seen_ids.add(ev_id)
 
-                comps = ev.get("competitions") or []
-                if not comps:
-                    continue
-                comp = comps[0]
-                st_state = str(((comp.get("status") or {}).get("type") or {}).get("state") or "").lower()
-                if st_state != "post":
-                    continue
-
-                ev_date_str = str(ev.get("date") or comp.get("date") or "")
-                if not ev_date_str:
-                    continue
-                ev_dt = _parse_iso_utc(ev_date_str)
-                if ev_dt >= cutoff_dt:
-                    continue
-                competitors = comp.get("competitors") or []
-                if len(competitors) < 2:
-                    continue
-
-                my_c = next((c for c in competitors if str((c.get("team") or {}).get("id") or "") == resolved_id), None)
-                opp_c = next((c for c in competitors if str((c.get("team") or {}).get("id") or "") != resolved_id), None)
-                if not my_c or not opp_c:
-                    continue
-
-                gf = _parse_score(my_c.get("score"))
-                ga = _parse_score(opp_c.get("score"))
-                if gf is None or ga is None:
-                    continue
-
-                if my_c.get("winner") is True and gf < ga:
-                    gf, ga = ga, gf
-                elif opp_c.get("winner") is True and gf > ga:
-                    gf, ga = ga, gf
-
-                opp_name = str((opp_c.get("team") or {}).get("displayName") or "对手")
-                is_home = (my_c.get("homeAway") == "home")
-                venue_cn = "主场" if is_home else "客场"
-                date_short = ev_dt.strftime("%m-%d")
-                lg_label = "欧冠" if slg == "uefa.champions" else ("欧联" if slg == "uefa.europa" else "本线赛事")
-
-                if gf > ga:
-                    verdict = f"{team_name}{venue_cn}赢球（{team_name}进{gf}球，{opp_name}进{ga}球，{team_name} {gf}:{ga} 击败 {opp_name}）"
-                elif gf < ga:
-                    verdict = f"{team_name}{venue_cn}输球（{team_name}进{gf}球，{opp_name}进{ga}球，{team_name} {gf}:{ga} 不敌 {opp_name}）"
-                else:
-                    verdict = f"{team_name}{venue_cn}战平（双方各进{gf}球，{team_name} {gf}:{ga} 战平 {opp_name}）"
-
-                has_red = False
-                rot_cnt = None
-                db_m = (existing_matches or {}).get(f"espn_{ev_id}") or (existing_matches or {}).get(ev_id)
-                if db_m:
-                    snaps = (existing_snaps or {}).get(db_m["match_id"]) or []
-                    for s in snaps:
-                        meta = (s.get("top_scores") or {}).get("_dfis_meta") or {}
-                        if int(meta.get("red_h") or 0) > 0 or int(meta.get("red_a") or 0) > 0:
-                            has_red = True
-                        rc = meta.get("home_rotation_count") if is_home else meta.get("away_rotation_count")
-                        if rc is not None:
-                            rot_cnt = rc
-
-                completed.append({
-                    "dt": ev_dt,
-                    "line": f"[{date_short} {lg_label}] {verdict}",
-                    "gf": gf,
-                    "ga": ga,
-                    "slug": slg,
-                    "is_home": is_home,
-                    "opp_name": opp_name,
-                    "rotated_count": rot_cnt,
-                    "has_red": has_red,
-                })
-        except Exception:
-            pass
-        await asyncio.sleep(0.12)
-
-    # ESPN schedule data is preferred, but it can be incomplete or temporarily
-    # unavailable. In that case, recover recent finished fixtures from DFIS'
-    # already-stored match history instead of silently returning league-average
-    # lambdas for every team.
-    db_rows_used = 0
-    if len(completed) < 5:
-        seen_fixtures = {
-            (x["dt"].date().isoformat(), str(x.get("opp_name") or "").strip().casefold(),
-             int(x["gf"]), int(x["ga"]))
-            for x in completed
-        }
-        target_name = str(team_name or "").strip().casefold()
-        for db_id, row in (existing_matches or {}).items():
-            if len(completed) >= 5:
-                break
-            if str(row.get("status") or "").upper() != "FINISHED":
+            comps = ev.get("competitions") or []
+            if not comps:
                 continue
-            row_date = row.get("match_date")
-            if not row_date:
+            comp = comps[0]
+            st_state = str(((comp.get("status") or {}).get("type") or {}).get("state") or "").lower()
+            if st_state != "post":
                 continue
-            row_dt = _parse_iso_utc(str(row_date))
-            if row_dt >= cutoff_dt:
+
+            ev_date_str = str(ev.get("date") or comp.get("date") or "")
+            if not ev_date_str:
                 continue
-            home_name = str(row.get("home_team") or "").strip()
-            away_name = str(row.get("away_team") or "").strip()
-            is_home = home_name.casefold() == target_name
-            is_away = away_name.casefold() == target_name
-            if not is_home and not is_away:
+            ev_dt = _parse_iso_utc(ev_date_str)
+            if ev_dt >= cutoff_dt:
                 continue
-            gf = _parse_score(row.get("home_score") if is_home else row.get("away_score"))
-            ga = _parse_score(row.get("away_score") if is_home else row.get("home_score"))
+            competitors = comp.get("competitors") or []
+            if len(competitors) < 2:
+                continue
+
+            my_c = next((x for x in competitors if str((x.get("team") or {}).get("id") or "") == resolved_id), None)
+            opp_c = next((x for x in competitors if str((x.get("team") or {}).get("id") or "") != resolved_id), None)
+            if not my_c or not opp_c:
+                continue
+
+            gf = _parse_score(my_c.get("score"))
+            ga = _parse_score(opp_c.get("score"))
             if gf is None or ga is None:
                 continue
-            opp_name = away_name if is_home else home_name
-            fixture_key = (row_dt.date().isoformat(), opp_name.casefold(), gf, ga)
-            if fixture_key in seen_fixtures:
-                continue
-            seen_fixtures.add(fixture_key)
+            if my_c.get("winner") is True and gf < ga:
+                gf, ga = ga, gf
+            elif opp_c.get("winner") is True and gf > ga:
+                gf, ga = ga, gf
+
+            opp_name = str((opp_c.get("team") or {}).get("displayName") or "对手")
+            is_home = my_c.get("homeAway") == "home"
+            venue_cn = "主场" if is_home else "客场"
+            date_short = ev_dt.strftime("%m-%d")
+            lg_label = schedule_labels.get(slg, "本线赛事")
+
+            if gf > ga:
+                verdict = f"{team_name}{venue_cn}赢球（{team_name}进{gf}球，{opp_name}进{ga}球，{team_name} {gf}:{ga} 击败 {opp_name}）"
+            elif gf < ga:
+                verdict = f"{team_name}{venue_cn}输球（{team_name}进{gf}球，{opp_name}进{ga}球，{team_name} {gf}:{ga} 不敌 {opp_name}）"
+            else:
+                verdict = f"{team_name}{venue_cn}战平（双方各进{gf}球，{team_name} {gf}:{ga} 战平 {opp_name}）"
+
             has_red = False
             rot_cnt = None
-            row_match_id = str(row.get("match_id") or db_id)
-            for snap in (existing_snaps or {}).get(row_match_id, []):
-                meta = (snap.get("top_scores") or {}).get("_dfis_meta") or {}
-                if int(meta.get("red_h") or 0) > 0 or int(meta.get("red_a") or 0) > 0:
-                    has_red = True
-                rc = meta.get("home_rotation_count") if is_home else meta.get("away_rotation_count")
-                if rc is not None:
-                    rot_cnt = rc
-            venue_cn = "主场" if is_home else "客场"
+            db_m = (existing_matches or {}).get(f"espn_{ev_id}") or (existing_matches or {}).get(ev_id)
+            if db_m:
+                snaps = (existing_snaps or {}).get(db_m["match_id"]) or []
+                for snap in snaps:
+                    meta = (snap.get("top_scores") or {}).get("_dfis_meta") or {}
+                    if int(meta.get("red_h") or 0) > 0 or int(meta.get("red_a") or 0) > 0:
+                        has_red = True
+                    rc = meta.get("home_rotation_count") if is_home else meta.get("away_rotation_count")
+                    if rc is not None:
+                        rot_cnt = rc
+
             completed.append({
-                "dt": row_dt,
-                "line": f"[DFIS历史] {team_name}{venue_cn} {gf}:{ga} {opp_name}",
-                "gf": gf, "ga": ga, "slug": "db_history",
-                "is_home": is_home, "opp_name": opp_name,
-                "rotated_count": rot_cnt, "has_red": has_red,
+                "dt": ev_dt,
+                "line": f"[{date_short} {lg_label}] {verdict}",
+                "gf": gf,
+                "ga": ga,
+                "slug": slg,
+                "is_home": is_home,
+                "opp_name": opp_name,
+                "match_id": str((db_m or {}).get("match_id") or f"espn_{ev_id}"),
+                "source": "espn",
+                "rotated_count": rot_cnt,
+                "has_red": has_red,
             })
-            db_rows_used += 1
+            current_elo_league = elo_league_for_schedule_slug(slg)
+            if current_elo_league and (
+                latest_domestic is None or ev_dt > latest_domestic[0]
+            ):
+                latest_domestic = (ev_dt, current_elo_league, slg)
+
+    # Always merge the stored DFIS result window, even when ESPN already
+    # returned five matches. Otherwise a newer domestic result may be omitted
+    # merely because five older continental fixtures were available.
+    db_rows_used = 0
+    alias_map = ((ratings_map or {}).get("_global_elo") or {}).get("aliases") or {}
+
+    def _recent_team_key(value: Any) -> str:
+        key = normalize_team_key(value)
+        return normalize_team_key(alias_map.get(key) or key)
+
+    target_name = _recent_team_key(team_name)
+    seen_fixtures = {
+        recent_fixture_key(x["dt"], x.get("opp_name"), x["gf"], x["ga"])
+        for x in completed
+    }
+    seen_match_ids = {
+        str(x.get("match_id")) for x in completed if x.get("match_id")
+    }
+    for db_id, row in (existing_matches or {}).items():
+        if str(row.get("status") or "").upper() != "FINISHED":
+            continue
+        row_date = row.get("match_date")
+        if not row_date:
+            continue
+        row_dt = _parse_iso_utc(str(row_date))
+        if row_dt >= cutoff_dt:
+            continue
+        home_name = str(row.get("home_team") or "").strip()
+        away_name = str(row.get("away_team") or "").strip()
+        is_home = _recent_team_key(home_name) == target_name
+        is_away = _recent_team_key(away_name) == target_name
+        if not is_home and not is_away:
+            continue
+        gf = _parse_score(row.get("home_score") if is_home else row.get("away_score"))
+        ga = _parse_score(row.get("away_score") if is_home else row.get("home_score"))
+        if gf is None or ga is None:
+            continue
+        opp_name = away_name if is_home else home_name
+        row_match_id = str(row.get("match_id") or db_id)
+        fixture_key = recent_fixture_key(row_dt, opp_name, gf, ga)
+        if row_match_id in seen_match_ids or fixture_key in seen_fixtures:
+            continue
+        seen_fixtures.add(fixture_key)
+        seen_match_ids.add(row_match_id)
+        has_red = False
+        rot_cnt = None
+        for snap in (existing_snaps or {}).get(row_match_id, []):
+            meta = (snap.get("top_scores") or {}).get("_dfis_meta") or {}
+            if int(meta.get("red_h") or 0) > 0 or int(meta.get("red_a") or 0) > 0:
+                has_red = True
+            rc = meta.get("home_rotation_count") if is_home else meta.get("away_rotation_count")
+            if rc is not None:
+                rot_cnt = rc
+
+        stored_competition = str(row.get("league") or "")
+        stored_slug = competition_slug_from_label(stored_competition) or "db_history"
+        venue_cn = "主场" if is_home else "客场"
+        completed.append({
+            "dt": row_dt,
+            "line": f"[DFIS历史·{stored_competition or '已存档赛事'}] {team_name}{venue_cn} {gf}:{ga} {opp_name}",
+            "gf": gf, "ga": ga, "slug": stored_slug,
+            "is_home": is_home, "opp_name": opp_name,
+            "match_id": row_match_id, "source": "dfis_history",
+            "rotated_count": rot_cnt, "has_red": has_red,
+        })
+        db_rows_used += 1
+        current_elo_league = elo_league_for_schedule_slug(stored_slug)
+        if current_elo_league and (
+            latest_domestic is None or row_dt > latest_domestic[0]
+        ):
+            latest_domestic = (row_dt, current_elo_league, stored_slug)
 
     if not completed:
         return empty_res
@@ -3716,11 +3781,24 @@ async def fetch_team_recent_form(
         ratings_map=ratings_map,
     )
     result["matches_used"] = min(5, len(completed))
+    has_espn_rows = any(x.get("source") == "espn" for x in completed)
     result["source"] = (
-        "espn+dfis_history" if db_rows_used and any(x.get("slug") != "db_history" for x in completed)
+        "espn+dfis_history" if db_rows_used and has_espn_rows
         else ("dfis_history" if db_rows_used else "espn")
     )
     result["db_history_matches_used"] = db_rows_used
+    result["source_competitions"] = sorted({
+        str(row.get("slug") or "") for row in completed if row.get("slug")
+    })
+    result["candidate_matches_before_top5"] = len(completed)
+    if latest_domestic is not None:
+        result["latest_domestic_league_slug"] = latest_domestic[2]
+        result["latest_domestic_match_date"] = latest_domestic[0].isoformat()
+        result["current_league_assignment_fresh"] = is_recent_domestic_assignment_fresh(
+            latest_domestic[0], cutoff_dt, max_age_days=180
+        )
+        if result["current_league_assignment_fresh"]:
+            result["latest_domestic_elo_league"] = latest_domestic[1]
     return result
 
 
@@ -5450,6 +5528,10 @@ def estimate_base_lambdas(
         "away_recent_defence_factor": round(form_a_def, 4),
         "home_recent_matches_used": int(form_result["home_matches_used"]),
         "away_recent_matches_used": int(form_result["away_matches_used"]),
+        "home_recent_form_source_competitions": hf.get("source_competitions") or [],
+        "away_recent_form_source_competitions": af.get("source_competitions") or [],
+        "home_current_domestic_elo_league": hf.get("latest_domestic_elo_league"),
+        "away_current_domestic_elo_league": af.get("latest_domestic_elo_league"),
         "home_recent_form_reliability": form_result["home_form_reliability"],
         "home_recent_defence_reliability": form_result["home_defence_reliability"],
         "away_recent_form_reliability": form_result["away_form_reliability"],
@@ -5473,6 +5555,11 @@ def estimate_base_lambdas(
     # Global Elo is a slow, sample-shrunk strength prior. It only redistributes
     # the existing expected-goal total between the two sides; it does not add
     # goals, change the competition baseline, or modify any learning pipeline.
+    current_league_overrides = {
+        team: form.get("latest_domestic_elo_league")
+        for team, form in ((home_team, hf), (away_team, af))
+        if form.get("latest_domestic_elo_league")
+    }
     elo_result = apply_global_elo_lambda_adjustment(
         lambda_home=lam_h,
         lambda_away=lam_a,
@@ -5481,6 +5568,7 @@ def estimate_base_lambdas(
         elo_data=(ratings_map or {}).get("_global_elo") or {},
         local_ratings=ratings_map or {},
         target_date=(match_context or {}).get("match_date"),
+        current_league_overrides=current_league_overrides,
     )
     lam_h = float(elo_result["lambda_home"])
     lam_a = float(elo_result["lambda_away"])
