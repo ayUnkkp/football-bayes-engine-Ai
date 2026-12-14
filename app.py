@@ -3666,35 +3666,40 @@ async def fetch_team_recent_form(
     seen_ids = set()
     completed: List[Dict[str, Any]] = []
     latest_domestic: Optional[Tuple[datetime, str, str]] = None
+    latest_domestic_source = ""
 
-    async def _fetch_schedule_events(slg: str) -> Tuple[str, List[Dict[str, Any]], str]:
+    async def _fetch_schedule_events(
+        slg: str,
+    ) -> Tuple[str, List[Dict[str, Any]], str, bool]:
         # ESPN can expose a club under a competition-specific team ID. The ID
         # from a cup fixture is therefore not assumed to be valid in every
         # domestic-tier namespace (notably esp.3). Resolve the club inside each
         # schedule namespace before requesting its recent results.
         schedule_team_id = resolved_id
+        roster_verified = bool(schedule_team_id) if slg == league_slug else False
         if slg != league_slug:
             league_specific_id = await _resolve_espn_team_id(client, slg, team_name)
             if league_specific_id:
                 schedule_team_id = league_specific_id
+                roster_verified = True
 
         cache_key = f"{slg}:{schedule_team_id}"
         now_utc = datetime.now(timezone.utc)
         cached = _TEAM_SCHEDULE_CACHE.get(cache_key)
         if cached and now_utc - cached[0] < _TEAM_SCHEDULE_CACHE_TTL:
-            return slg, cached[1], schedule_team_id
+            return slg, cached[1], schedule_team_id, roster_verified
 
         cache_lock = _TEAM_SCHEDULE_CACHE_LOCKS.setdefault(cache_key, asyncio.Lock())
         async with cache_lock:
             now_utc = datetime.now(timezone.utc)
             cached = _TEAM_SCHEDULE_CACHE.get(cache_key)
             if cached and now_utc - cached[0] < _TEAM_SCHEDULE_CACHE_TTL:
-                return slg, cached[1], schedule_team_id
+                return slg, cached[1], schedule_team_id, roster_verified
             try:
                 url = f"{ESPN_BASE}/{slg}/teams/{schedule_team_id}/schedule"
                 resp = await client.get(url, timeout=6.0, headers=ESPN_HEADERS)
                 if resp.status_code != 200:
-                    return slg, [], schedule_team_id
+                    return slg, [], schedule_team_id, roster_verified
                 payload = resp.json()
                 events = payload.get("events") or []
                 _TEAM_SCHEDULE_CACHE[cache_key] = (now_utc, events)
@@ -3706,9 +3711,9 @@ async def fetch_team_recent_form(
                     for stale_key in stale_keys:
                         _TEAM_SCHEDULE_CACHE.pop(stale_key, None)
                         _TEAM_SCHEDULE_CACHE_LOCKS.pop(stale_key, None)
-                return slg, events, schedule_team_id
+                return slg, events, schedule_team_id, roster_verified
             except Exception:
-                return slg, [], schedule_team_id
+                return slg, [], schedule_team_id, roster_verified
 
     schedule_payloads = await asyncio.gather(
         *(_fetch_schedule_events(slg) for slg in slugs_to_check)
@@ -3723,7 +3728,26 @@ async def fetch_team_recent_form(
         "uefa.champions": "欧冠", "uefa.europa": "欧联",
     }
 
-    for slg, events, schedule_team_id in schedule_payloads:
+    # A verified active-team roster is current-division evidence even when
+    # ESPN's team schedule is empty or omits recent completed results. Only use
+    # this live roster evidence for present/future predictions, never historical
+    # backtests whose target date predates the roster lookup.
+    roster_lookup_at = datetime.now(timezone.utc)
+    allow_current_roster_evidence = cutoff_dt >= roster_lookup_at - timedelta(hours=12)
+    for slg, events, schedule_team_id, roster_verified in schedule_payloads:
+        roster_elo_league = elo_league_for_schedule_slug(slg)
+        if (
+            allow_current_roster_evidence
+            and roster_verified
+            and roster_elo_league
+            and (
+                latest_domestic is None
+                or cutoff_dt >= latest_domestic[0]
+            )
+        ):
+            latest_domestic = (cutoff_dt, roster_elo_league, slg)
+            latest_domestic_source = "verified_active_competition_roster"
+
         for ev in events:
             ev_id = str(ev.get("id") or "")
             if not ev_id or ev_id in seen_ids:
@@ -3835,6 +3859,7 @@ async def fetch_team_recent_form(
                 latest_domestic is None or ev_dt > latest_domestic[0]
             ):
                 latest_domestic = (ev_dt, current_elo_league, slg)
+                latest_domestic_source = "completed_domestic_fixture"
 
     # Always merge the stored DFIS result window, even when ESPN already
     # returned five matches. Otherwise a newer domestic result may be omitted
@@ -3907,6 +3932,7 @@ async def fetch_team_recent_form(
             latest_domestic is None or row_dt > latest_domestic[0]
         ):
             latest_domestic = (row_dt, current_elo_league, stored_slug)
+            latest_domestic_source = "stored_domestic_fixture"
 
     if not completed:
         return empty_res
@@ -3933,6 +3959,9 @@ async def fetch_team_recent_form(
     if latest_domestic is not None:
         result["latest_domestic_league_slug"] = latest_domestic[2]
         result["latest_domestic_match_date"] = latest_domestic[0].isoformat()
+        result["latest_domestic_assignment_source"] = (
+            latest_domestic_source or "completed_domestic_fixture"
+        )
         result["current_league_assignment_fresh"] = is_recent_domestic_assignment_fresh(
             latest_domestic[0], cutoff_dt, max_age_days=180
         )
@@ -5746,6 +5775,8 @@ def estimate_base_lambdas(
         "away_recent_form_source_competitions": af.get("source_competitions") or [],
         "home_current_domestic_elo_league": hf.get("latest_domestic_elo_league"),
         "away_current_domestic_elo_league": af.get("latest_domestic_elo_league"),
+        "home_current_domestic_assignment_source": hf.get("latest_domestic_assignment_source"),
+        "away_current_domestic_assignment_source": af.get("latest_domestic_assignment_source"),
         "home_recent_form_reliability": form_result["home_form_reliability"],
         "home_recent_defence_reliability": form_result["home_defence_reliability"],
         "away_recent_form_reliability": form_result["away_form_reliability"],
