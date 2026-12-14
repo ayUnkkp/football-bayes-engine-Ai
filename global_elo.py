@@ -1161,11 +1161,12 @@ def apply_global_elo_lambda_adjustment(
     team_pair_confidence = math.sqrt(max(0.0, home_conf * away_conf))
     pair_confidence = team_pair_confidence
 
+    # Keep both raw values for diagnostics; only available assignments shrink
+    # the pair confidence, while missing labels do not erase network evidence.
+    home_league_freshness = league_assignment_confidence["home"]
+    away_league_freshness = league_assignment_confidence["away"]
     available_assignment_confidence = [
-        value for value in (
-            league_assignment_confidence["home"],
-            league_assignment_confidence["away"],
-        )
+        value for value in (home_league_freshness, away_league_freshness)
         if value > 0.0
     ]
     if available_assignment_confidence:
