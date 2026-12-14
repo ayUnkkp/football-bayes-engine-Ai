@@ -903,6 +903,8 @@ def apply_global_elo_lambda_adjustment(
 
     tier_goal_diff_prior = None
     tier_goal_diff_blend_weight = 0.0
+    strong_favorite_lambda_floor = None
+    club_strength_floor_applied = False
     base_goal_diff = home_lambda - away_lambda
     target_goal_diff = base_goal_diff
 
