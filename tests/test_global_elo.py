@@ -43,7 +43,7 @@ class GlobalEloCachePolicyTests(unittest.TestCase):
 
     def test_dirty_cache_is_reused_during_debounce(self):
         self.assertFalse(global_elo_cache_needs_refresh(
-            self.now, self.now - self.debounce, self.now - self.debounce,
+            self.now, self.now - self.debounce, self.now - self.debounce / 2,
             None, self.ttl, self.debounce,
         ))
 
