@@ -1,0 +1,100 @@
+import unittest
+
+from global_elo import (
+    apply_global_elo_lambda_adjustment,
+    build_global_elo_ratings,
+)
+
+
+def make_match(day, home, away, hg, ag, league, competition_type="league", season="2024"):
+    return {
+        "kickoff_at": f"{day}T15:00:00+00:00",
+        "home_team": home,
+        "away_team": away,
+        "home_score": hg,
+        "away_score": ag,
+        "league": league,
+        "competition_type": competition_type,
+        "season": season,
+    }
+
+
+class GlobalEloTests(unittest.TestCase):
+    def setUp(self):
+        rows = []
+        for i in range(12):
+            rows.append(make_match(
+                f"2024-08-{i + 1:02d}", "Alpha FC", "Beta FC", 2, 0,
+                "Premier League",
+            ))
+        self.elo = build_global_elo_ratings(rows)
+
+    def test_chronological_results_separate_team_ratings(self):
+        alpha = self.elo["teams"]["alpha fc"]
+        beta = self.elo["teams"]["beta fc"]
+        self.assertGreater(alpha["rating"], beta["rating"])
+        self.assertEqual(alpha["matches"], 12)
+        self.assertEqual(self.elo["matches_used"], 12)
+
+    def test_elo_redistributes_but_does_not_inflate_total_lambda(self):
+        result = apply_global_elo_lambda_adjustment(
+            1.50, 1.20, "Alpha FC", "Beta FC", self.elo,
+            target_date="2024-08-20T00:00:00+00:00",
+        )
+        self.assertTrue(result["diagnostics"]["applied"])
+        self.assertGreater(result["lambda_home"], 1.50)
+        self.assertLess(result["lambda_away"], 1.20)
+        self.assertAlmostEqual(result["lambda_home"] + result["lambda_away"], 2.70, places=8)
+
+    def test_unknown_team_does_not_receive_a_fabricated_rating(self):
+        result = apply_global_elo_lambda_adjustment(
+            1.50, 1.20, "Alpha FC", "Untracked Town", self.elo,
+        )
+        self.assertFalse(result["diagnostics"]["applied"])
+        self.assertEqual(result["diagnostics"]["reason"], "team_not_in_historical_database")
+        self.assertEqual(result["lambda_home"], 1.50)
+        self.assertEqual(result["lambda_away"], 1.20)
+
+    def test_existing_local_rating_shrinks_duplicate_elo_signal(self):
+        unshrunk = apply_global_elo_lambda_adjustment(
+            1.50, 1.20, "Alpha FC", "Beta FC", self.elo,
+            target_date="2024-08-20T00:00:00+00:00",
+        )
+        shrunk = apply_global_elo_lambda_adjustment(
+            1.50, 1.20, "Alpha FC", "Beta FC", self.elo,
+            local_ratings={
+                "Alpha FC": {"matches_learned": 30},
+                "Beta FC": {"matches_learned": 30},
+            },
+            target_date="2024-08-20T00:00:00+00:00",
+        )
+        self.assertLess(
+            abs(shrunk["diagnostics"]["lambda_log_shift"]),
+            abs(unshrunk["diagnostics"]["lambda_log_shift"]),
+        )
+
+    def test_cross_league_offset_only_activates_after_european_link(self):
+        rows = []
+        for i in range(12):
+            rows.append(make_match(
+                f"2024-08-{i + 1:02d}", "Alpha FC", "Beta FC", 1, 0,
+                "Premier League",
+            ))
+            rows.append(make_match(
+                f"2024-08-{i + 1:02d}", "Gamma FC", "Delta FC", 0, 1,
+                "La Liga",
+            ))
+        rows.append(make_match(
+            "2024-09-01", "Alpha FC", "Gamma FC", 2, 0,
+            "UEFA Champions League", "cup", "2024",
+        ))
+        linked = build_global_elo_ratings(rows)
+        self.assertEqual(linked["cross_league_matches"], 1)
+        self.assertGreater(
+            linked["league_offsets"]["premier league"],
+            linked["league_offsets"]["la liga"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -25,6 +25,7 @@ from comeback_momentum import comeback_features
 from lead_fragility import lead_fragility_features
 from snapshot_persistence import ensure_successful_writes
 from player_performance import extract_player_match_performances, build_archived_player_profiles
+from global_elo import build_global_elo_ratings, apply_global_elo_lambda_adjustment
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -84,6 +85,13 @@ ESPN_HEADERS = {
 _PLAYER_PROFILE_CACHE: Dict[str, Tuple[datetime, Dict[str, Any]]] = {}
 _PLAYER_PROFILE_CACHE_TTL = timedelta(hours=18)
 _TEAM_ROSTER_CACHE: Dict[str, Tuple[datetime, Dict[str, str]]] = {}
+
+# The Elo layer is a slow pre-match prior rebuilt from normalized historical results.
+# It is intentionally process-cached and never writes to the existing learning tables.
+_GLOBAL_ELO_CACHE: Optional[Dict[str, Any]] = None
+_GLOBAL_ELO_CACHE_AT: Optional[datetime] = None
+_GLOBAL_ELO_CACHE_LOCK = asyncio.Lock()
+_GLOBAL_ELO_CACHE_TTL = timedelta(hours=3)
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 GEMINI_PRIMARY_MODEL = "gemini-3.8-flash"
@@ -5461,6 +5469,24 @@ def estimate_base_lambdas(
         "matchup_rating_weight": round(w_learn, 4),
     }
 
+    # Global Elo is a slow, sample-shrunk strength prior. It only redistributes
+    # the existing expected-goal total between the two sides; it does not add
+    # goals, change the competition baseline, or modify any learning pipeline.
+    elo_result = apply_global_elo_lambda_adjustment(
+        lambda_home=lam_h,
+        lambda_away=lam_a,
+        home_team=home_team,
+        away_team=away_team,
+        elo_data=(ratings_map or {}).get("_global_elo") or {},
+        local_ratings=ratings_map or {},
+        target_date=(match_context or {}).get("match_date"),
+    )
+    lam_h = float(elo_result["lambda_home"])
+    lam_a = float(elo_result["lambda_away"])
+    matchup_context["global_elo"] = elo_result["diagnostics"]
+    matchup_context["matchup_lambda_home_before_ml"] = round(lam_h, 4)
+    matchup_context["matchup_lambda_away_before_ml"] = round(lam_a, 4)
+
     # ML is a separate residual layer and remains bounded.
     ml_base_h, ml_base_a = lam_h, lam_a
     ml_model = (ratings_map or {}).get("_ml_model") or {}
@@ -5479,6 +5505,159 @@ def estimate_base_lambdas(
         ratings_map.setdefault("_matchup_context_by_match", {})[str(match_id)] = matchup_context
 
     return round(clamp(lam_h, 0.25, 5.20), 3), round(clamp(lam_a, 0.20, 4.80), 3)
+
+
+async def load_global_elo_ratings(
+    client: httpx.AsyncClient,
+) -> Dict[str, Any]:
+    """Load a compact historical result window and build a cached global Elo prior.
+
+    This reads only the normalized matches/teams/competitions tables. It does not
+    alter team_ratings, the learning ledger, snapshots, or the ML training window.
+    """
+    global _GLOBAL_ELO_CACHE, _GLOBAL_ELO_CACHE_AT
+
+    now_utc = datetime.now(timezone.utc)
+    if (
+        _GLOBAL_ELO_CACHE is not None
+        and _GLOBAL_ELO_CACHE_AT is not None
+        and now_utc - _GLOBAL_ELO_CACHE_AT < _GLOBAL_ELO_CACHE_TTL
+    ):
+        return _GLOBAL_ELO_CACHE
+
+    async with _GLOBAL_ELO_CACHE_LOCK:
+        now_utc = datetime.now(timezone.utc)
+        if (
+            _GLOBAL_ELO_CACHE is not None
+            and _GLOBAL_ELO_CACHE_AT is not None
+            and now_utc - _GLOBAL_ELO_CACHE_AT < _GLOBAL_ELO_CACHE_TTL
+        ):
+            return _GLOBAL_ELO_CACHE
+
+        if not SUPABASE_URL.startswith("http"):
+            return _GLOBAL_ELO_CACHE or {}
+
+        page_size = 1000
+        matches_url = f"{SUPABASE_URL}/rest/v1/matches"
+        teams_url = f"{SUPABASE_URL}/rest/v1/teams"
+        competitions_url = f"{SUPABASE_URL}/rest/v1/competitions"
+
+        def match_params(offset: int) -> Dict[str, str]:
+            return {
+                "select": (
+                    "kickoff_at,home_score,away_score,home_team_id,away_team_id,competition_id"
+                ),
+                "status": "eq.finished",
+                "home_score": "not.is.null",
+                "away_score": "not.is.null",
+                "order": "kickoff_at.asc,match_id.asc",
+                "limit": str(page_size),
+                "offset": str(offset),
+            }
+
+        try:
+            first_resp, teams_resp, competitions_resp = await asyncio.gather(
+                client.get(
+                    matches_url,
+                    params=match_params(0),
+                    headers=supa_headers(),
+                ),
+                client.get(
+                    teams_url,
+                    params={"select": "team_id,canonical_name", "limit": "1000"},
+                    headers=supa_headers(),
+                ),
+                client.get(
+                    competitions_url,
+                    params={
+                        "select": "competition_id,canonical_name,competition_type,season",
+                        "limit": "100",
+                    },
+                    headers=supa_headers(),
+                ),
+            )
+            first_resp.raise_for_status()
+            teams_resp.raise_for_status()
+            competitions_resp.raise_for_status()
+
+            match_rows = first_resp.json()
+            team_rows = teams_resp.json()
+            competition_rows = competitions_resp.json()
+            if not isinstance(match_rows, list) or not isinstance(team_rows, list) or not isinstance(competition_rows, list):
+                raise ValueError("Normalized Elo source returned a non-list response")
+
+            # Fetch the remaining historical pages in bounded groups. This is a
+            # one-time cache refresh, not part of each match's model calculation.
+            offset = page_size
+            max_rows = 25000
+            while len(match_rows) >= page_size and offset < max_rows:
+                offsets = [offset, offset + page_size, offset + 2 * page_size]
+                page_responses = await asyncio.gather(*[
+                    client.get(
+                        matches_url,
+                        params=match_params(page_offset),
+                        headers=supa_headers(),
+                    )
+                    for page_offset in offsets
+                ])
+                stop_after_batch = False
+                for response in page_responses:
+                    response.raise_for_status()
+                    batch = response.json()
+                    if not isinstance(batch, list):
+                        raise ValueError("Normalized Elo page returned a non-list response")
+                    match_rows.extend(batch)
+                    if len(batch) < page_size:
+                        stop_after_batch = True
+                offset += 3 * page_size
+                if stop_after_batch:
+                    break
+
+            team_names = {
+                str(row.get("team_id") or ""): str(row.get("canonical_name") or "").strip()
+                for row in team_rows
+                if row.get("team_id") and row.get("canonical_name")
+            }
+            competitions = {
+                str(row.get("competition_id") or ""): row
+                for row in competition_rows
+                if row.get("competition_id")
+            }
+
+            elo_rows: List[Dict[str, Any]] = []
+            for row in match_rows[:max_rows]:
+                home = team_names.get(str(row.get("home_team_id") or ""), "")
+                away = team_names.get(str(row.get("away_team_id") or ""), "")
+                competition = competitions.get(str(row.get("competition_id") or ""), {})
+                if not home or not away or not competition:
+                    continue
+                elo_rows.append({
+                    "kickoff_at": row.get("kickoff_at"),
+                    "home_team": home,
+                    "away_team": away,
+                    "home_score": row.get("home_score"),
+                    "away_score": row.get("away_score"),
+                    "league": competition.get("canonical_name") or "",
+                    "competition_type": competition.get("competition_type") or "",
+                    "season": competition.get("season") or "",
+                })
+
+            built = build_global_elo_ratings(elo_rows)
+            if int(built.get("matches_used") or 0) > 0:
+                _GLOBAL_ELO_CACHE = built
+                _GLOBAL_ELO_CACHE_AT = now_utc
+                print("DFIS_GLOBAL_ELO_READY", {
+                    "matches": built.get("matches_used"),
+                    "teams": built.get("rated_teams"),
+                    "cross_league_matches": built.get("cross_league_matches"),
+                }, flush=True)
+            return _GLOBAL_ELO_CACHE or built
+
+        except Exception as exc:
+            # The original λ formula remains fully available if the optional
+            # historical prior cannot be refreshed.
+            print("DFIS_GLOBAL_ELO_UNAVAILABLE", type(exc).__name__, flush=True)
+            return _GLOBAL_ELO_CACHE or {}
 
 
 async def fetch_existing_data(
@@ -5589,6 +5768,7 @@ async def fetch_existing_data(
     # JSON response and a second set of decoded feature_data objects.
     archive_rows = archive_res.json() if archive_res.status_code == 200 else []
     ratings_map["_match_feature_archive"] = archive_rows
+    ratings_map["_global_elo"] = await load_global_elo_ratings(client)
 
     # Rating continuation and ML training have independent time windows.
     # Existing team ratings are always retained; a missing control row must

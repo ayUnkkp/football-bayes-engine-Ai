@@ -1,0 +1,384 @@
+"""Conservative global club Elo prior for DFIS.
+
+The ratings are rebuilt from verified historical match results. Domestic results
+learn club strength inside each league; cross-league cup results also move a
+small league-level offset. The resulting Elo gap is a prior for the existing
+lambda pair, not a second 1X2 model or an additional online learner.
+"""
+from __future__ import annotations
+
+import math
+import re
+import unicodedata
+from datetime import datetime, timezone
+from typing import Any, Dict, Iterable, Optional
+
+ELO_VERSION = "DFIS-global-elo-v1"
+DEFAULT_ELO = 1500.0
+ELO_K = 12.0
+HOME_ADVANTAGE_ELO = 45.0
+LEAGUE_SHIFT_K = 1.5
+MIN_TEAM_MATCHES = 8
+ELO_LOG_GOAL_COEFFICIENT = 0.60
+ELO_BASE_WEIGHT = 0.50
+MAX_LOG_LAMBDA_SHIFT = 0.14
+
+
+def normalize_team_key(value: Any) -> str:
+    """Normalize a club name for matching; do not fuzzy-match unrelated clubs."""
+    raw = unicodedata.normalize("NFKD", str(value or "").strip().casefold())
+    raw = "".join(ch for ch in raw if not unicodedata.combining(ch))
+    return re.sub(r"[^a-z0-9]+", " ", raw).strip()
+
+
+def _parse_datetime(value: Any) -> Optional[datetime]:
+    if isinstance(value, datetime):
+        current = value
+    else:
+        raw = str(value or "").strip()
+        if not raw:
+            return None
+        try:
+            current = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+    if current.tzinfo is None:
+        return current.replace(tzinfo=timezone.utc)
+    return current.astimezone(timezone.utc)
+
+
+def _number(value: Any) -> Optional[float]:
+    try:
+        result = float(value)
+        return result if math.isfinite(result) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _team_name(row: Dict[str, Any], side: str) -> str:
+    value = row.get(f"{side}_team") or row.get(side)
+    if isinstance(value, dict):
+        value = value.get("canonical_name") or value.get("name")
+    return str(value or "").strip()
+
+
+def _competition_name(row: Dict[str, Any]) -> str:
+    value = row.get("league") or row.get("competition") or ""
+    if isinstance(value, dict):
+        value = value.get("canonical_name") or value.get("name") or ""
+    return str(value or "").strip()
+
+
+def _competition_type(row: Dict[str, Any]) -> str:
+    raw = str(row.get("competition_type") or "").strip().casefold()
+    if raw in {"league", "domestic_league"}:
+        return "league"
+    if raw in {"cup", "euro", "international"}:
+        return "cup"
+    name = _competition_name(row).casefold()
+    if "champions" in name or "europa" in name or "conference league" in name:
+        return "cup"
+    return "league" if "league" in name else "cup"
+
+
+def _league_key(value: str) -> str:
+    key = normalize_team_key(value)
+    aliases = {
+        "english premier league": "premier league",
+        "england premier league": "premier league",
+        "spanish la liga": "la liga",
+        "italian serie a": "serie a",
+        "german bundesliga": "bundesliga",
+        "french ligue 1": "ligue 1",
+    }
+    return aliases.get(key, key)
+
+
+def _goal_margin_multiplier(goal_difference: int) -> float:
+    if goal_difference <= 1:
+        return 1.0
+    return min(2.5, 1.0 + math.log(float(goal_difference)))
+
+
+def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
+    """Replay historical results chronologically into one conservative Elo scale."""
+    ordered = []
+    for row in match_rows or []:
+        if not isinstance(row, dict):
+            continue
+        kickoff = _parse_datetime(row.get("kickoff_at") or row.get("match_date"))
+        home = _team_name(row, "home")
+        away = _team_name(row, "away")
+        home_score = _number(row.get("home_score") if row.get("home_score") is not None else row.get("hg"))
+        away_score = _number(row.get("away_score") if row.get("away_score") is not None else row.get("ag"))
+        if (
+            kickoff is None
+            or not home
+            or not away
+            or normalize_team_key(home) == normalize_team_key(away)
+            or home_score is None
+            or away_score is None
+            or home_score < 0
+            or away_score < 0
+        ):
+            continue
+        competition = _competition_name(row)
+        competition_type = _competition_type(row)
+        ordered.append((
+            kickoff,
+            normalize_team_key(home),
+            normalize_team_key(away),
+            {
+                "home_name": home,
+                "away_name": away,
+                "home_score": int(round(home_score)),
+                "away_score": int(round(away_score)),
+                "league": competition,
+                "league_key": _league_key(competition) if competition_type == "league" else "",
+                "competition_type": competition_type,
+                "season": str(row.get("season") or "").strip(),
+            },
+        ))
+
+    ordered.sort(key=lambda item: (item[0], item[1], item[2]))
+    ratings: Dict[str, float] = {}
+    names: Dict[str, str] = {}
+    matches_played: Dict[str, int] = {}
+    cross_league_played: Dict[str, int] = {}
+    team_league: Dict[str, str] = {}
+    team_season: Dict[str, str] = {}
+    league_offsets: Dict[str, float] = {}
+    league_cross_games: Dict[str, int] = {}
+    last_match_at: Dict[str, datetime] = {}
+    cross_league_match_count = 0
+
+    for kickoff, home_key, away_key, row in ordered:
+        home_league = row["league_key"] if row["competition_type"] == "league" else team_league.get(home_key, "")
+        away_league = row["league_key"] if row["competition_type"] == "league" else team_league.get(away_key, "")
+
+        # A returning club is gently pulled toward its division mean at a new
+        # season. This prevents a three-year-old rating from dominating forever.
+        for team_key, team_name, league_key in (
+            (home_key, row["home_name"], home_league),
+            (away_key, row["away_name"], away_league),
+        ):
+            names[team_key] = team_name
+            ratings.setdefault(team_key, DEFAULT_ELO)
+            if row["competition_type"] == "league" and league_key:
+                season = row["season"]
+                previous_season = team_season.get(team_key)
+                previous_league = team_league.get(team_key)
+                if season and previous_season and season != previous_season and previous_league == league_key:
+                    peer_ratings = [
+                        rating for other, rating in ratings.items()
+                        if other != team_key and team_league.get(other) == league_key
+                    ]
+                    if peer_ratings:
+                        division_mean = sum(peer_ratings) / len(peer_ratings)
+                        ratings[team_key] = division_mean + 0.88 * (ratings[team_key] - division_mean)
+                team_league[team_key] = league_key
+                if season:
+                    team_season[team_key] = season
+
+        home_league = team_league.get(home_key, home_league)
+        away_league = team_league.get(away_key, away_league)
+        cross_league = bool(
+            row["competition_type"] != "league"
+            and home_league
+            and away_league
+            and home_league != away_league
+        )
+
+        home_rating = ratings[home_key] + league_offsets.get(home_league, 0.0)
+        away_rating = ratings[away_key] + league_offsets.get(away_league, 0.0)
+        expected_home = 1.0 / (
+            1.0 + math.pow(10.0, -((home_rating - away_rating + HOME_ADVANTAGE_ELO) / 400.0))
+        )
+        if row["home_score"] > row["away_score"]:
+            actual_home = 1.0
+        elif row["home_score"] < row["away_score"]:
+            actual_home = 0.0
+        else:
+            actual_home = 0.5
+
+        residual = actual_home - expected_home
+        margin = _goal_margin_multiplier(abs(row["home_score"] - row["away_score"]))
+        # Faster adaptation for clubs with little history; mature clubs use K=12.
+        sample_before = min(matches_played.get(home_key, 0), matches_played.get(away_key, 0))
+        k_factor = 16.0 if sample_before < 8 else ELO_K
+        delta = k_factor * margin * residual
+        ratings[home_key] += delta
+        ratings[away_key] -= delta
+
+        if cross_league:
+            league_shift = LEAGUE_SHIFT_K * residual
+            league_offsets[home_league] = league_offsets.get(home_league, 0.0) + league_shift
+            league_offsets[away_league] = league_offsets.get(away_league, 0.0) - league_shift
+            league_cross_games[home_league] = league_cross_games.get(home_league, 0) + 1
+            league_cross_games[away_league] = league_cross_games.get(away_league, 0) + 1
+            cross_league_played[home_key] = cross_league_played.get(home_key, 0) + 1
+            cross_league_played[away_key] = cross_league_played.get(away_key, 0) + 1
+            cross_league_match_count += 1
+
+        matches_played[home_key] = matches_played.get(home_key, 0) + 1
+        matches_played[away_key] = matches_played.get(away_key, 0) + 1
+        last_match_at[home_key] = kickoff
+        last_match_at[away_key] = kickoff
+
+    teams = {}
+    for team_key, rating in ratings.items():
+        league_key = team_league.get(team_key, "")
+        teams[team_key] = {
+            "name": names.get(team_key, team_key),
+            "rating": round(rating + league_offsets.get(league_key, 0.0), 2),
+            "team_rating": round(rating, 2),
+            "league": league_key,
+            "matches": matches_played.get(team_key, 0),
+            "cross_league_matches": cross_league_played.get(team_key, 0),
+            "last_match_at": last_match_at[team_key].isoformat() if team_key in last_match_at else None,
+        }
+
+    return {
+        "version": ELO_VERSION,
+        "matches_used": len(ordered),
+        "rated_teams": len(teams),
+        "cross_league_matches": cross_league_match_count,
+        "teams": teams,
+        "league_offsets": {key: round(value, 3) for key, value in league_offsets.items()},
+        "league_cross_games": league_cross_games,
+    }
+
+
+def _local_rating_reliability(local_record: Any) -> float:
+    if not isinstance(local_record, dict):
+        return 0.0
+    try:
+        count = max(0, int(local_record.get("matches_learned") or 0))
+    except (TypeError, ValueError):
+        count = 0
+    return count / (count + 5.0) if count else 0.0
+
+
+def _team_age_reliability(record: Dict[str, Any], target_date: Any) -> float:
+    try:
+        matches = max(0, int(record.get("matches") or 0))
+    except (TypeError, ValueError):
+        matches = 0
+    sample_reliability = matches / (matches + 12.0) if matches else 0.0
+    last_match = _parse_datetime(record.get("last_match_at"))
+    target = _parse_datetime(target_date) or datetime.now(timezone.utc)
+    if last_match is None:
+        return 0.0
+    age_days = max(0.0, (target - last_match).total_seconds() / 86400.0)
+    freshness = math.exp(-age_days / 900.0)
+    return sample_reliability * freshness
+
+
+def apply_global_elo_lambda_adjustment(
+    lambda_home: float,
+    lambda_away: float,
+    home_team: str,
+    away_team: str,
+    elo_data: Optional[Dict[str, Any]] = None,
+    local_ratings: Optional[Dict[str, Any]] = None,
+    target_date: Any = None,
+) -> Dict[str, Any]:
+    """Apply a bounded Elo prior to the existing lambda pair without adding goals."""
+    home_lambda = max(0.0, float(lambda_home))
+    away_lambda = max(0.0, float(lambda_away))
+    base_total = home_lambda + away_lambda
+    no_change = {
+        "lambda_home": home_lambda,
+        "lambda_away": away_lambda,
+        "diagnostics": {
+            "version": ELO_VERSION,
+            "applied": False,
+            "reason": "unavailable",
+            "elo_gap": None,
+            "lambda_log_shift": 0.0,
+        },
+    }
+    data = elo_data or {}
+    teams = data.get("teams") if isinstance(data, dict) else None
+    if not isinstance(teams, dict) or base_total <= 0.0:
+        return no_change
+
+    home_record = teams.get(normalize_team_key(home_team))
+    away_record = teams.get(normalize_team_key(away_team))
+    if not isinstance(home_record, dict) or not isinstance(away_record, dict):
+        no_change["diagnostics"]["reason"] = "team_not_in_historical_database"
+        return no_change
+
+    home_matches = int(home_record.get("matches") or 0)
+    away_matches = int(away_record.get("matches") or 0)
+    if home_matches < MIN_TEAM_MATCHES or away_matches < MIN_TEAM_MATCHES:
+        no_change["diagnostics"]["reason"] = "insufficient_team_history"
+        return no_change
+
+    home_league = str(home_record.get("league") or "")
+    away_league = str(away_record.get("league") or "")
+    cross_confidence = 1.0
+    if home_league and away_league and home_league != away_league:
+        cross_games = data.get("league_cross_games") or {}
+        link_count = min(
+            int(cross_games.get(home_league) or 0),
+            int(cross_games.get(away_league) or 0),
+        )
+        cross_confidence = min(0.75, link_count / (link_count + 6.0)) if link_count else 0.0
+        if cross_confidence < 0.15:
+            no_change["diagnostics"]["reason"] = "cross_league_scale_not_yet_connected"
+            return no_change
+    elif not home_league or not away_league:
+        no_change["diagnostics"]["reason"] = "team_league_unresolved"
+        return no_change
+
+    home_conf = _team_age_reliability(home_record, target_date)
+    away_conf = _team_age_reliability(away_record, target_date)
+    pair_confidence = math.sqrt(max(0.0, home_conf * away_conf))
+    local = local_ratings or {}
+    local_confidence = 0.5 * (
+        _local_rating_reliability(local.get(home_team))
+        + _local_rating_reliability(local.get(away_team))
+    )
+    # Existing short-window team_ratings already learn from results. As those
+    # samples grow, this independent long-window prior is gradually shrunk.
+    prior_weight = ELO_BASE_WEIGHT * (1.0 - 0.65 * local_confidence)
+    gap = float(home_record.get("rating") or DEFAULT_ELO) - float(away_record.get("rating") or DEFAULT_ELO)
+    log_shift = ELO_LOG_GOAL_COEFFICIENT * (gap / 800.0) * pair_confidence * prior_weight * cross_confidence
+    log_shift = max(-MAX_LOG_LAMBDA_SHIFT, min(MAX_LOG_LAMBDA_SHIFT, log_shift))
+
+    # Redistribute, rather than inflate, the already-estimated total goal rate.
+    base_log_odds = math.log(max(1e-9, home_lambda) / max(1e-9, away_lambda))
+    shifted_log_odds = max(-12.0, min(12.0, base_log_odds + 2.0 * log_shift))
+    home_share = 1.0 / (1.0 + math.exp(-shifted_log_odds))
+    adjusted_home = base_total * home_share
+    adjusted_away = base_total - adjusted_home
+
+    diagnostics = {
+        "version": ELO_VERSION,
+        "applied": abs(log_shift) > 1e-9,
+        "reason": "applied" if abs(log_shift) > 1e-9 else "neutral_elo_gap",
+        "home_elo": round(float(home_record.get("rating") or DEFAULT_ELO), 1),
+        "away_elo": round(float(away_record.get("rating") or DEFAULT_ELO), 1),
+        "elo_gap": round(gap, 1),
+        "home_matches": home_matches,
+        "away_matches": away_matches,
+        "home_league": home_league,
+        "away_league": away_league,
+        "home_reliability": round(home_conf, 4),
+        "away_reliability": round(away_conf, 4),
+        "cross_league_confidence": round(cross_confidence, 4),
+        "local_rating_reliability": round(local_confidence, 4),
+        "prior_weight": round(prior_weight, 4),
+        "lambda_log_shift": round(log_shift, 5),
+        "lambda_home_before": round(home_lambda, 5),
+        "lambda_away_before": round(away_lambda, 5),
+        "lambda_home_after": round(adjusted_home, 5),
+        "lambda_away_after": round(adjusted_away, 5),
+        "total_goals_preserved": round(adjusted_home + adjusted_away, 6),
+    }
+    return {
+        "lambda_home": adjusted_home,
+        "lambda_away": adjusted_away,
+        "diagnostics": diagnostics,
+    }
