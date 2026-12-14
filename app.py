@@ -7800,6 +7800,8 @@ async def _run_tick_impl():
                 mins_to_ko = (match_at - now_utc).total_seconds() / 60.0
                 if age is None or age >= timedelta(hours=6):
                     full_due_ids.add(match_id)
+                    if mins_to_ko <= 95 and not bool(prev.get("lineup_confirmed")):
+                        lineup_poll_ids.add(match_id)
                 elif mins_to_ko <= 95 and not bool(prev.get("lineup_confirmed")) and age >= timedelta(minutes=15):
                     full_due_ids.add(match_id)
                     lineup_poll_ids.add(match_id)
@@ -7883,7 +7885,6 @@ async def _run_tick_impl():
         pending_finished = [
             row for row in finished_matches_pending_learning(existing_matches.values())
             if str(row.get("match_id") or "") in retry_pending_ids
-            and str(row.get("match_id") or "") not in event_records
         ]
         for finished_row in pending_finished:
             match_id = str(finished_row["match_id"])
