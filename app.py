@@ -93,7 +93,7 @@ _PLAYER_PROFILE_CACHE_TTL = timedelta(hours=18)
 _TEAM_ROSTER_CACHE: Dict[str, Tuple[datetime, Dict[str, str]]] = {}
 _TEAM_SCHEDULE_CACHE: Dict[str, Tuple[datetime, List[Dict[str, Any]]]] = {}
 _TEAM_SCHEDULE_CACHE_TTL = timedelta(minutes=20)
-_TEAM_SCHEDULE_CACHE_LOCK = asyncio.Lock()
+_TEAM_SCHEDULE_CACHE_LOCKS: Dict[str, asyncio.Lock] = {}
 
 # The Elo layer is a slow pre-match prior rebuilt from normalized historical results.
 # It is intentionally process-cached and never writes to the existing learning tables.
@@ -3574,7 +3574,8 @@ async def fetch_team_recent_form(
         if cached and now_utc - cached[0] < _TEAM_SCHEDULE_CACHE_TTL:
             return slg, cached[1]
 
-        async with _TEAM_SCHEDULE_CACHE_LOCK:
+        cache_lock = _TEAM_SCHEDULE_CACHE_LOCKS.setdefault(cache_key, asyncio.Lock())
+        async with cache_lock:
             now_utc = datetime.now(timezone.utc)
             cached = _TEAM_SCHEDULE_CACHE.get(cache_key)
             if cached and now_utc - cached[0] < _TEAM_SCHEDULE_CACHE_TTL:
@@ -3594,6 +3595,7 @@ async def fetch_team_recent_form(
                     ]
                     for stale_key in stale_keys:
                         _TEAM_SCHEDULE_CACHE.pop(stale_key, None)
+                        _TEAM_SCHEDULE_CACHE_LOCKS.pop(stale_key, None)
                 return slg, events
             except Exception:
                 return slg, []
