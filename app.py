@@ -28,6 +28,7 @@ from player_performance import extract_player_match_performances, build_archived
 from global_elo import (build_global_elo_ratings, apply_global_elo_lambda_adjustment,
                         build_team_record_lookup, merge_external_elo_results, normalize_history_elo_results,
                         normalize_team_key, global_elo_cache_needs_refresh)
+from opponent_learning import build_opponent_strength_context, condition_process_evidence
 from recent_form_utils import (
     related_recent_schedule_slugs, elo_league_for_schedule_slug,
     competition_slug_from_label, recent_fixture_key, recent_competition_weight,
@@ -4672,6 +4673,7 @@ def compute_updated_ratings_pair(
     has_red_card: bool = False,
     process_features: Optional[Dict[str, Any]] = None,
     red_card_events: Optional[List[Dict[str, Any]]] = None,
+    opponent_matchup_context: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     prof = get_comp_profile("", league_cn)
     comp_learn_weight = float(prof.get("learn_w") or 1.0)
@@ -4794,16 +4796,48 @@ def compute_updated_ratings_pair(
         }
 
     hp, ap = side_process("h"), side_process("a")
-    # Shot accuracy remains in the dedicated proc_h/proc_a term above;
-    # the composite process signal excludes it to avoid counting the same ratio twice.
+    # Goal residuals are already opponent-conditioned through the exact
+    # pre-match lambdas. Condition the auxiliary process evidence separately:
+    # attacking evidence is judged against the opponent's defence, while
+    # defensive evidence is judged against the opposing attack.
+    opponent_context = build_opponent_strength_context(opponent_matchup_context or {})
     process_h = _weighted_process_evidence(hp)
     process_a = _weighted_process_evidence(ap)
-    # Goals remain the dominant evidence. Process stats refine attack and the
-    # opponent's defensive assessment; red-card matches are already downweighted.
-    z_h_attack = clamp(0.78 * z_h + 0.14 * process_h + 0.04 * proc_h + 0.03 * momentum_h + 0.01 * lfms_h, -2.5, 2.5)
-    z_a_attack = clamp(0.78 * z_a + 0.14 * process_a + 0.04 * proc_a + 0.03 * momentum_a + 0.01 * lfms_a, -2.5, 2.5)
-    z_h_defence = clamp(0.86 * z_h + 0.14 * process_h, -2.5, 2.5)
-    z_a_defence = clamp(0.86 * z_a + 0.14 * process_a, -2.5, 2.5)
+
+    process_h_attack, factor_h_attack = condition_process_evidence(
+        process_h, opponent_context["home_attack_challenge"]
+    )
+    process_a_attack, factor_a_attack = condition_process_evidence(
+        process_a, opponent_context["away_attack_challenge"]
+    )
+    process_h_for_away_defence, factor_h_for_away_defence = condition_process_evidence(
+        process_h, opponent_context["away_defence_challenge"]
+    )
+    process_a_for_home_defence, factor_a_for_home_defence = condition_process_evidence(
+        process_a, opponent_context["home_defence_challenge"]
+    )
+    # Shot accuracy is independent of the composite above, so apply the same
+    # opponent context to it without counting it twice.
+    proc_h_attack, _ = condition_process_evidence(
+        proc_h, opponent_context["home_attack_challenge"]
+    )
+    proc_a_attack, _ = condition_process_evidence(
+        proc_a, opponent_context["away_attack_challenge"]
+    )
+    proc_h_for_away_defence, _ = condition_process_evidence(
+        proc_h, opponent_context["away_defence_challenge"]
+    )
+    proc_a_for_home_defence, _ = condition_process_evidence(
+        proc_a, opponent_context["home_defence_challenge"]
+    )
+
+    # Positive output against a strong opponent is more informative; failure
+    # against a weak opponent is more concerning. The bounded directional
+    # adjustment prevents one fixture from dominating long-run ratings.
+    z_h_attack = clamp(0.78 * z_h + 0.14 * process_h_attack + 0.04 * proc_h_attack + 0.03 * momentum_h + 0.01 * lfms_h, -2.5, 2.5)
+    z_a_attack = clamp(0.78 * z_a + 0.14 * process_a_attack + 0.04 * proc_a_attack + 0.03 * momentum_a + 0.01 * lfms_a, -2.5, 2.5)
+    z_h_defence = clamp(0.86 * z_h + 0.14 * process_a_for_home_defence + 0.04 * proc_a_for_home_defence, -2.5, 2.5)
+    z_a_defence = clamp(0.86 * z_a + 0.14 * process_h_for_away_defence + 0.04 * proc_h_for_away_defence, -2.5, 2.5)
 
     # Mild mean reversion prevents multiplicative ratings from drifting away
     # from neutral indefinitely after many noisy single-match updates.
@@ -4894,6 +4928,11 @@ def compute_updated_ratings_pair(
             "red_card_events": red_events,
             "red_card_learning_reliability": round(red_rel_h, 4),
             "opponent_red_card_learning_reliability": round(red_rel_a, 4),
+            "opponent_strength_context": {
+                **opponent_context,
+                "process_factor_home_attack": round(factor_h_attack, 4),
+                "process_factor_away_defence": round(factor_h_for_away_defence, 4),
+            },
         },
         "updated_at": now_iso,
     })
@@ -4908,6 +4947,11 @@ def compute_updated_ratings_pair(
             "red_card_events": red_events,
             "red_card_learning_reliability": round(red_rel_a, 4),
             "opponent_red_card_learning_reliability": round(red_rel_h, 4),
+            "opponent_strength_context": {
+                **opponent_context,
+                "process_factor_away_attack": round(factor_a_attack, 4),
+                "process_factor_home_defence": round(factor_a_for_home_defence, 4),
+            },
         },
         "updated_at": now_iso,
     })
@@ -5316,6 +5360,19 @@ async def persist_learned_match(
     exp_h, exp_a = prematch_expected
     act_h = int(match_row.get("home_score") or 0)
     act_a = int(match_row.get("away_score") or 0)
+    prematch_snapshot = _get_prematch_snapshot(snaps)
+    prematch_meta = get_snap_meta(prematch_snapshot) if prematch_snapshot else {}
+    opponent_matchup_context = prematch_meta.get("opponent_matchup")
+    if not isinstance(opponent_matchup_context, dict) or not opponent_matchup_context:
+        for archived in (ratings_map or {}).get("_match_feature_archive") or []:
+            if str(archived.get("match_id") or "") == str(match_row.get("match_id") or ""):
+                archived_features = archived.get("feature_data") or {}
+                candidate_context = archived_features.get("opponent_matchup")
+                if isinstance(candidate_context, dict):
+                    opponent_matchup_context = candidate_context
+                break
+    if not isinstance(opponent_matchup_context, dict):
+        opponent_matchup_context = {}
     has_red = _has_red_card_in_snaps(snaps)
     red_card_events = _red_card_events_from_snaps(snaps)
 
@@ -5337,6 +5394,7 @@ async def persist_learned_match(
         ratings_map=working_ratings,
         has_red_card=has_red,
         red_card_events=red_card_events,
+        opponent_matchup_context=opponent_matchup_context,
         process_features=(
             {
                 "shots_h": get_snap_meta(snaps[-1]).get("shots_h"),
