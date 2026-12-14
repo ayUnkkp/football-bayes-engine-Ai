@@ -502,32 +502,34 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
             1.4915, 1.1785, "Real Zaragoza", "Barcelona", data,
             target_date="2026-12-15T20:00:00+00:00",
             current_league_overrides={"Barcelona": "la liga"},
-            is_cup_or_euro=True,
-        )
+                    )
 
         diag = result["diagnostics"]
         self.assertTrue(diag["applied"])
         self.assertEqual(
             diag["adjustment_method"],
-            "historical_cup_elo_goal_difference_direct_bridge",
+            "global_elo_cross_league_goal_difference_direct_bridge",
         )
-        self.assertTrue(diag["historical_cross_league_cup_pair"])
+        self.assertTrue(diag["historical_cross_league_pair"])
         self.assertFalse(diag["same_country_tier_pair"])
         self.assertEqual(diag["historical_league_pair_cross_games"], 8)
         self.assertEqual(
-            diag["cup_goal_diff_prior_source"],
-            "historical_cross_league_cup_bridge",
+            diag["club_strength_prior_source"],
+            "historical_cross_league_bridge",
         )
-        # The Elo prior must materially reverse the incorrect baseline edge,
-        # without changing the total expected-goals budget.
+        # The same long-term club-strength prior applies regardless of whether
+        # the target fixture is a cup or a league match. It must move the
+        # favourite's scoring mean up, reduce the underdog's, and may increase
+        # the total expected-goals budget for a large mismatch.
         self.assertLess(result["lambda_home"], 0.80)
-        self.assertGreater(result["lambda_away"], 1.90)
-        self.assertAlmostEqual(
-            result["lambda_home"] + result["lambda_away"], 2.67, places=6
+        self.assertGreater(result["lambda_away"], 2.40)
+        self.assertGreater(
+            result["lambda_home"] + result["lambda_away"], 2.67
         )
-        self.assertLess(diag["target_goal_difference"], -1.20)
+        self.assertLess(diag["target_goal_difference"], -1.70)
+        self.assertGreater(diag["total_goals_change"], 0.0)
 
-    def test_historical_bridge_prior_is_not_used_for_regular_league_matches(self):
+    def test_historical_bridge_prior_is_competition_independent(self):
         data = {
             "teams": {
                 "real zaragoza": {
@@ -550,13 +552,16 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
             1.4915, 1.1785, "Real Zaragoza", "Barcelona", data,
             target_date="2026-12-15T20:00:00+00:00",
             current_league_overrides={"Barcelona": "la liga"},
-            is_cup_or_euro=False,
-        )
+                    )
         self.assertEqual(
             result["diagnostics"]["adjustment_method"],
-            "legacy_bounded_elo_log_shift",
+            "global_elo_cross_league_goal_difference_direct_bridge",
         )
-        self.assertFalse(result["diagnostics"]["historical_cross_league_cup_pair"])
+        self.assertTrue(result["diagnostics"]["historical_cross_league_pair"])
+        self.assertEqual(
+            result["diagnostics"]["club_strength_prior_source"],
+            "historical_cross_league_bridge",
+        )
 
     def test_stale_assignment_without_both_current_clubs_does_not_use_tier_fallback(self):
         data = {
