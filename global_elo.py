@@ -38,7 +38,7 @@ def global_elo_cache_needs_refresh(
     return now_utc - dirty_at >= debounce
 
 
-ELO_VERSION = "DFIS-global-elo-v4-same-league-goaldiff"
+ELO_VERSION = "DFIS-global-elo-v5-connected-match-network"
 DEFAULT_ELO = 1500.0
 ELO_K = 12.0
 HOME_ADVANTAGE_ELO = 45.0
@@ -186,6 +186,92 @@ def _goal_margin_multiplier(goal_difference: int) -> float:
     return min(2.5, 1.0 + math.log(float(goal_difference)))
 
 
+
+
+def _widest_league_bridge_support(
+    first: str,
+    second: str,
+    pair_counts: Optional[Dict[str, Any]],
+) -> int:
+    """Return strongest bottleneck support across any league-bridge path."""
+    left, right = _league_key(first), _league_key(second)
+    if not left or not right:
+        return 0
+    if left == right:
+        return 10**9
+    graph: Dict[str, Dict[str, int]] = {}
+    for pair_key, raw_count in (pair_counts or {}).items():
+        try:
+            count = max(0, int(raw_count or 0))
+        except (TypeError, ValueError):
+            count = 0
+        if count <= 0 or "|" not in str(pair_key):
+            continue
+        a, b = str(pair_key).split("|", 1)
+        if not a or not b:
+            continue
+        graph.setdefault(a, {})[b] = max(graph.get(a, {}).get(b, 0), count)
+        graph.setdefault(b, {})[a] = max(graph.get(b, {}).get(a, 0), count)
+    best = {left: 10**9}
+    pending = {left}
+    while pending:
+        current = max(pending, key=lambda node: best.get(node, 0))
+        pending.remove(current)
+        current_support = best[current]
+        if current == right:
+            return 0 if current_support == 10**9 else current_support
+        for neighbor, edge_support in graph.get(current, {}).items():
+            candidate = min(current_support, edge_support)
+            if candidate > best.get(neighbor, 0):
+                best[neighbor] = candidate
+                pending.add(neighbor)
+    return 0
+
+
+def _build_league_bridge_support(
+    pair_counts: Optional[Dict[str, Any]],
+) -> Dict[str, int]:
+    """Precompute indirect league connectivity for every observed league pair."""
+    leagues = set()
+    for pair_key in (pair_counts or {}):
+        if "|" in str(pair_key):
+            leagues.update(str(pair_key).split("|", 1))
+    output: Dict[str, int] = {}
+    ordered = sorted(leagues)
+    for index, first in enumerate(ordered):
+        for second in ordered[index + 1:]:
+            support = _widest_league_bridge_support(first, second, pair_counts)
+            if support > 0:
+                output[_league_pair_key(first, second)] = support
+    return output
+
+
+def _build_team_match_network(
+    neighbors: Dict[str, set[str]],
+) -> Dict[str, Dict[str, Any]]:
+    """Build connected components of the historical team-vs-team result graph."""
+    remaining = set(neighbors)
+    output: Dict[str, Dict[str, Any]] = {}
+    while remaining:
+        root = min(remaining)
+        stack = [root]
+        component = set()
+        while stack:
+            current = stack.pop()
+            if current in component:
+                continue
+            component.add(current)
+            stack.extend(neighbors.get(current, set()) - component)
+        remaining.difference_update(component)
+        component_id = min(component)
+        for team_key in component:
+            output[team_key] = {
+                "component_id": component_id,
+                "component_size": len(component),
+            }
+    return output
+
+
 def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
     """Replay historical results chronologically into one conservative Elo scale."""
     ordered = []
@@ -236,11 +322,14 @@ def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, 
     league_offsets: Dict[str, float] = {}
     league_cross_games: Dict[str, int] = {}
     league_pair_cross_games: Dict[str, int] = {}
+    team_neighbors: Dict[str, set[str]] = {}
     last_match_at: Dict[str, datetime] = {}
     league_last_match_at: Dict[str, datetime] = {}
     cross_league_match_count = 0
 
     for kickoff, home_key, away_key, row in ordered:
+        team_neighbors.setdefault(home_key, set()).add(away_key)
+        team_neighbors.setdefault(away_key, set()).add(home_key)
         home_league = row["league_key"] if row["competition_type"] == "league" else team_league.get(home_key, "")
         away_league = row["league_key"] if row["competition_type"] == "league" else team_league.get(away_key, "")
 
@@ -340,9 +429,11 @@ def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, 
         "rated_teams": len(teams),
         "cross_league_matches": cross_league_match_count,
         "teams": teams,
+        "team_network": _build_team_match_network(team_neighbors),
         "league_offsets": {key: round(value, 3) for key, value in league_offsets.items()},
         "league_cross_games": league_cross_games,
         "league_pair_cross_games": league_pair_cross_games,
+        "league_bridge_support": _build_league_bridge_support(league_pair_cross_games),
     }
 
 
@@ -672,17 +763,70 @@ def apply_global_elo_lambda_adjustment(
         for team, league in (current_league_overrides or {}).items()
         if normalize_team_key(team) and str(league or "").strip()
     }
+    for alias, canonical in aliases.items():
+        alias_key = normalize_team_key(alias)
+        canonical_key = normalize_team_key(canonical)
+        if alias_key and canonical_key and canonical_key in current_overrides:
+            current_overrides.setdefault(alias_key, current_overrides[canonical_key])
+
+    local_lookup = build_team_record_lookup(local_ratings, aliases=aliases)
+    team_network = data.get("team_network") or {}
+    home_network = team_network.get(home_key) or team_network.get(
+        normalize_team_key(aliases.get(home_key) or "")
+    ) or {}
+    away_network = team_network.get(away_key) or team_network.get(
+        normalize_team_key(aliases.get(away_key) or "")
+    ) or {}
+    network_connected = bool(
+        home_network.get("component_id")
+        and home_network.get("component_id") == away_network.get("component_id")
+    )
+
+    def local_proxy_record(team_key: str, display_name: str) -> Optional[Dict[str, Any]]:
+        local = local_lookup.get(team_key) or {}
+        if not isinstance(local, dict):
+            return None
+        try:
+            matches = max(0, int(local.get("matches_learned") or 0))
+        except (TypeError, ValueError):
+            matches = 0
+        attack = _number(local.get("attack_strength"))
+        defence_weakness = _number(local.get("defense_weakness"))
+        if matches <= 0 or attack is None or defence_weakness is None:
+            return None
+        factor = math.sqrt(
+            max(0.60, min(1.60, attack))
+            / max(0.60, min(1.60, defence_weakness))
+        )
+        factor = max(0.70, min(1.35, factor))
+        rating = DEFAULT_ELO + 400.0 * math.log10(factor)
+        updated_at = local.get("updated_at")
+        league = _league_key(str(local.get("league") or ""))
+        return {
+            "name": display_name,
+            "rating": rating,
+            "team_rating": rating - _number((data.get("league_offsets") or {}).get(league)) if league else rating,
+            "league": league,
+            "matches": matches,
+            "last_match_at": updated_at,
+            "league_last_match_at": updated_at if league else None,
+        }
 
     def resolve_record(team_key: str, display_name: str) -> tuple[Optional[Dict[str, Any]], str]:
-        record = teams.get(team_key) or teams.get(
-            normalize_team_key(aliases.get(team_key) or "")
-        )
+        canonical_key = normalize_team_key(aliases.get(team_key) or "")
+        record = teams.get(team_key) or (teams.get(canonical_key) if canonical_key else None)
         if isinstance(record, dict):
             return record, "global_elo"
-        # A fresh, recognized domestic-tier assignment is enough to use the
-        # hierarchy prior even when a club has no row in the historical Elo set.
+        proxy = local_proxy_record(team_key, display_name)
+        if proxy is not None:
+            return proxy, "local_attack_defence_proxy"
         override = current_overrides.get(team_key)
-        if override and _league_tier_info(override):
+        known_leagues = set((data.get("league_offsets") or {}).keys())
+        known_leagues.update(
+            part for key in (data.get("league_pair_cross_games") or {})
+            for part in str(key).split("|", 1)
+        )
+        if override and (_league_tier_info(override) or override in known_leagues):
             return {
                 "name": display_name,
                 "rating": DEFAULT_ELO,
@@ -691,13 +835,17 @@ def apply_global_elo_lambda_adjustment(
                 "matches": 0,
                 "last_match_at": None,
                 "league_last_match_at": None,
-            }, "neutral_tier_only"
+            }, "neutral_competition_prior"
         return None, "missing"
 
     home_record, home_record_source = resolve_record(home_key, home_team)
     away_record, away_record_source = resolve_record(away_key, away_team)
     if not isinstance(home_record, dict) or not isinstance(away_record, dict):
-        return unchanged("team_not_in_historical_database")
+        return unchanged(
+            "team_not_in_historical_database",
+            home_team_found=isinstance(home_record, dict),
+            away_team_found=isinstance(away_record, dict),
+        )
 
     home_record_league = _league_key(str(home_record.get("league") or ""))
     away_record_league = _league_key(str(away_record.get("league") or ""))
@@ -711,9 +859,6 @@ def apply_global_elo_lambda_adjustment(
     # pretend that the club had historical results in that division.
     home_historical_league = home_record_league or current_overrides.get(home_key, "")
     away_historical_league = away_record_league or current_overrides.get(away_key, "")
-    if not home_historical_league or not away_historical_league:
-        return unchanged("team_league_unresolved")
-
     home_current_league = current_overrides.get(home_key) or home_historical_league
     away_current_league = current_overrides.get(away_key) or away_historical_league
     home_rebased = home_current_league != home_historical_league
@@ -755,6 +900,11 @@ def apply_global_elo_lambda_adjustment(
             league_assignment_age_days[side] = 0.0
             league_assignment_source[side] = "current_domestic_evidence"
             continue
+        if not historical_league:
+            league_assignment_confidence[side] = 0.0
+            league_assignment_age_days[side] = None
+            league_assignment_source[side] = "global_match_network_only"
+            continue
 
         # Do not fall back to last_match_at: a cup/European appearance does not
         # prove that the club still belongs to its last recorded domestic league.
@@ -780,7 +930,7 @@ def apply_global_elo_lambda_adjustment(
         )
         league_assignment_source[side] = "historical_domestic_proxy"
 
-        if assignment_confidence < MIN_LEAGUE_ASSIGNMENT_CONFIDENCE:
+        if assignment_confidence < MIN_LEAGUE_ASSIGNMENT_CONFIDENCE and not network_connected:
             return unchanged(
                 "current_league_assignment_unreliable",
                 stale_team=side,
@@ -815,15 +965,8 @@ def apply_global_elo_lambda_adjustment(
     # A verified current cross-tier pair is useful even below the usual
     # eight-match club-Elo minimum. Sparse club ratings are shrunk later; the
     # fresh division hierarchy remains independent evidence.
-    if (
-        (home_matches < MIN_TEAM_MATCHES or away_matches < MIN_TEAM_MATCHES)
-        and not same_country_tier_pair
-    ):
-        return unchanged(
-            "insufficient_team_history",
-            home_matches=home_matches,
-            away_matches=away_matches,
-        )
+    # Sparse ratings are not rejected by a binary sample threshold; their
+    # contribution is continuously shrunk by team-age reliability below.
 
     # A club's current division feed can be stale or unavailable. For cup
     # matchups, retain a separately validated historical cross-league bridge:
@@ -840,15 +983,21 @@ def apply_global_elo_lambda_adjustment(
             and historical_home_tier_info[0] == historical_away_tier_info[0]
         ) else 0
     )
-    historical_pair_key = _league_pair_key(
-        home_historical_league, away_historical_league
+    historical_pair_key = (
+        _league_pair_key(home_historical_league, away_historical_league)
+        if home_historical_league and away_historical_league else ""
     )
     historical_pair_count = int(pair_counts.get(historical_pair_key) or 0)
+    historical_bridge_support = (
+        _widest_league_bridge_support(
+            home_historical_league, away_historical_league, pair_counts
+        ) if historical_pair_key else 0
+    )
     historical_cross_league_pair = bool(
         home_historical_league
         and away_historical_league
         and home_historical_league != away_historical_league
-        and historical_pair_count > 0
+        and (historical_bridge_support > 0 or network_connected)
     )
     transition_prior_sources: Dict[str, str] = {}
 
@@ -861,9 +1010,15 @@ def apply_global_elo_lambda_adjustment(
     ):
         if historical_league == current_league:
             continue
+        if not historical_league and network_connected:
+            transition_prior_sources[side] = "connected_team_match_network"
+            continue
         bridge_key = _league_pair_key(historical_league, current_league)
         bridge_count = int(pair_counts.get(bridge_key) or 0)
-        if bridge_count <= 0:
+        bridge_support = _widest_league_bridge_support(
+            historical_league, current_league, pair_counts
+        )
+        if bridge_support <= 0:
             if both_current_assignments_fresh and _same_country_tier_pair(
                 historical_league, current_league
             ):
@@ -877,8 +1032,8 @@ def apply_global_elo_lambda_adjustment(
                     transition_pair_matches=bridge_count,
                 )
         else:
-            required_link_counts.append(bridge_count)
-            transition_link_counts[side] = bridge_count
+            required_link_counts.append(bridge_support)
+            transition_link_counts[side] = bridge_support
         if current_league not in offsets:
             if both_current_assignments_fresh and _same_country_tier_pair(
                 historical_league, current_league
@@ -894,25 +1049,30 @@ def apply_global_elo_lambda_adjustment(
 
     matchup_pair_key = ""
     matchup_pair_count = 0
-    if home_current_league != away_current_league:
+    matchup_bridge_support = 0
+    if home_current_league and away_current_league and home_current_league != away_current_league:
         matchup_pair_key = _league_pair_key(home_current_league, away_current_league)
         matchup_pair_count = int(pair_counts.get(matchup_pair_key) or 0)
-        if matchup_pair_count <= 0:
-            if not same_country_tier_pair and not historical_cross_league_pair:
+        matchup_bridge_support = _widest_league_bridge_support(
+            home_current_league, away_current_league, pair_counts
+        )
+        if matchup_bridge_support <= 0:
+            if not same_country_tier_pair and not historical_cross_league_pair and not network_connected:
                 return unchanged(
-                    "cross_league_pair_not_connected",
+                    "cross_league_network_disconnected",
                     league_pair=matchup_pair_key,
                     league_pair_cross_games=matchup_pair_count,
+                    league_bridge_support=0,
                     historical_league_pair=historical_pair_key,
                     historical_league_pair_cross_games=historical_pair_count,
                     home_current_league=home_current_league,
                     away_current_league=away_current_league,
                 )
         else:
-            required_link_counts.append(matchup_pair_count)
+            required_link_counts.append(matchup_bridge_support)
 
-    if historical_cross_league_pair:
-        required_link_counts.append(historical_pair_count)
+    if historical_cross_league_pair and historical_bridge_support > 0:
+        required_link_counts.append(historical_bridge_support)
 
     # Direct cup links remain preferred. When the current same-country tiers
     # are verified but no direct pair exists, use a conservative hierarchy
@@ -943,10 +1103,14 @@ def apply_global_elo_lambda_adjustment(
         weakest_link_count = 0
         cross_confidence = 0.55
         cross_confidence_source = "same_country_tier_hierarchy"
+    elif network_connected and home_current_league != away_current_league:
+        weakest_link_count = 0
+        cross_confidence = 0.65
+        cross_confidence_source = "connected_team_match_network"
     else:
         weakest_link_count = 0
         cross_confidence = 1.0
-        cross_confidence_source = "same_league_or_unlinked_not_required"
+        cross_confidence_source = "same_league_or_network"
 
     def effective_rating(
         record: Dict[str, Any],
@@ -997,9 +1161,15 @@ def apply_global_elo_lambda_adjustment(
     team_pair_confidence = math.sqrt(max(0.0, home_conf * away_conf))
     pair_confidence = team_pair_confidence
 
-    home_league_freshness = league_assignment_confidence["home"]
-    away_league_freshness = league_assignment_confidence["away"]
-    pair_confidence *= min(home_league_freshness, away_league_freshness)
+    available_assignment_confidence = [
+        value for value in (
+            league_assignment_confidence["home"],
+            league_assignment_confidence["away"],
+        )
+        if value > 0.0
+    ]
+    if available_assignment_confidence:
+        pair_confidence *= min(available_assignment_confidence)
 
     local_lookup = build_team_record_lookup(
         local_ratings,
@@ -1034,9 +1204,21 @@ def apply_global_elo_lambda_adjustment(
     use_same_league_prior = (
         not use_current_tier_prior
         and not use_historical_cross_league_prior
+        and bool(home_current_league)
         and home_current_league == away_current_league
     )
-    if use_current_tier_prior or use_historical_cross_league_prior or use_same_league_prior:
+    use_connected_network_prior = (
+        not use_current_tier_prior
+        and not use_historical_cross_league_prior
+        and not use_same_league_prior
+        and network_connected
+    )
+    if (
+        use_current_tier_prior
+        or use_historical_cross_league_prior
+        or use_same_league_prior
+        or use_connected_network_prior
+    ):
         if use_current_tier_prior:
             country = home_tier_info[0]
             blend_confidence = min(
@@ -1070,10 +1252,8 @@ def apply_global_elo_lambda_adjustment(
             prior_source = "historical_cross_league_bridge"
             blend_base = CROSS_LEAGUE_ELO_GOAL_DIFF_BLEND_BASE
             blend_max = CROSS_LEAGUE_ELO_GOAL_DIFF_BLEND_MAX
-        else:
-            # Same-division clubs share a common historical rating scale.
-            # Keep this less aggressive than a verified cross-tier bridge and
-            # shrink it further when the current-division labels are stale.
+        elif use_same_league_prior:
+            # Same-competition clubs share a common historical rating scale.
             country = (
                 home_tier_info[0]
                 if home_tier_info and away_tier_info
@@ -1084,6 +1264,14 @@ def apply_global_elo_lambda_adjustment(
             prior_source = "same_league_intrinsic_strength"
             blend_base = SAME_LEAGUE_ELO_GOAL_DIFF_BLEND_BASE
             blend_max = SAME_LEAGUE_ELO_GOAL_DIFF_BLEND_MAX
+        else:
+            # Historical match edges connect the clubs despite missing league
+            # labels. Use a smaller blend and let sample reliability shrink it.
+            country = "default"
+            blend_confidence = team_pair_confidence
+            prior_source = "connected_team_match_network"
+            blend_base = 0.35
+            blend_max = 0.60
 
         slope, intercept = CROSS_LEAGUE_ELO_GOAL_DIFF_PARAMS.get(
             country, CROSS_LEAGUE_ELO_GOAL_DIFF_PARAMS["default"]
@@ -1214,6 +1402,11 @@ def apply_global_elo_lambda_adjustment(
         "cross_league_confidence": round(cross_confidence, 4),
         "cross_league_confidence_source": cross_confidence_source,
         "league_pair_cross_games": matchup_pair_count,
+        "league_bridge_support": matchup_bridge_support,
+        "historical_league_bridge_support": historical_bridge_support,
+        "network_connected": network_connected,
+        "home_network_component_size": int(home_network.get("component_size") or 0),
+        "away_network_component_size": int(away_network.get("component_size") or 0),
         "same_country_tier_pair": same_country_tier_pair,
         "historical_cross_league_pair": historical_cross_league_pair,
         "historical_cross_league_cup_pair": historical_cross_league_pair,
@@ -1228,6 +1421,7 @@ def apply_global_elo_lambda_adjustment(
             )
         ),
         "same_league_strength_prior": use_same_league_prior,
+        "connected_network_strength_prior": use_connected_network_prior,
         "cup_goal_diff_prior_source": (
             "fresh_current_tier_pair" if use_current_tier_prior
             else ("historical_cross_league_bridge" if use_historical_cross_league_prior else None)

@@ -8,6 +8,7 @@ from global_elo import (
     normalize_history_elo_results,
     global_elo_cache_needs_refresh,
     team_strength_factor_from_elo,
+    _widest_league_bridge_support,
 )
 
 
@@ -861,3 +862,87 @@ class LowSampleCurrentTierPriorTests(unittest.TestCase):
         )
         self.assertEqual(future_factor, 1.0)
         self.assertEqual(future_confidence, 0.0)
+
+
+class ConnectedCompetitionNetworkTests(unittest.TestCase):
+    def test_league_bridges_are_transitive_not_direct_pair_only(self):
+        pair_counts = {
+            "league a|league b": 12,
+            "league b|league c": 9,
+        }
+        self.assertEqual(
+            _widest_league_bridge_support("league a", "league c", pair_counts), 9
+        )
+        self.assertEqual(
+            _widest_league_bridge_support("league a", "league d", pair_counts), 0
+        )
+
+    def test_cross_league_prior_uses_indirect_bridge_path(self):
+        data = {
+            "teams": {
+                "club a": {
+                    "name": "Club A", "rating": 1580.0, "team_rating": 1550.0,
+                    "league": "league a", "matches": 60,
+                    "last_match_at": "2026-12-10T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-10T12:00:00+00:00",
+                },
+                "club c": {
+                    "name": "Club C", "rating": 1450.0, "team_rating": 1500.0,
+                    "league": "league c", "matches": 60,
+                    "last_match_at": "2026-12-10T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-10T12:00:00+00:00",
+                },
+            },
+            "league_offsets": {"league a": 30.0, "league c": -50.0},
+            "league_pair_cross_games": {
+                "league a|league b": 12,
+                "league b|league c": 9,
+            },
+            "league_bridge_support": {"league a|league c": 9},
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.45, 1.25, "Club A", "Club C", data,
+            target_date="2026-12-14T20:00:00+00:00",
+        )
+        self.assertTrue(result["diagnostics"]["applied"])
+        self.assertEqual(result["diagnostics"]["league_pair_cross_games"], 0)
+        self.assertEqual(result["diagnostics"]["league_bridge_support"], 9)
+        self.assertEqual(
+            result["diagnostics"]["club_strength_prior_source"],
+            "historical_cross_league_bridge",
+        )
+        self.assertLess(result["lambda_home"], 1.45)
+        self.assertGreater(result["lambda_away"], 1.25)
+
+    def test_match_network_allows_comparison_without_league_labels(self):
+        rows = [
+            make_match(
+                f"2024-08-{i + 1:02d}", "Network Strong", "Network Weak",
+                3, 0, "Unknown Competition", competition_type="cup",
+            )
+            for i in range(10)
+        ]
+        data = build_global_elo_ratings(rows)
+        self.assertEqual(
+            data["team_network"]["network strong"]["component_id"],
+            data["team_network"]["network weak"]["component_id"],
+        )
+        result = apply_global_elo_lambda_adjustment(
+            1.40, 1.20, "Network Strong", "Network Weak", data,
+            target_date="2026-12-14T20:00:00+00:00",
+        )
+        self.assertTrue(result["diagnostics"]["network_connected"])
+        self.assertTrue(result["diagnostics"]["applied"])
+        self.assertTrue(result["diagnostics"]["connected_network_strength_prior"])
+
+    def test_low_sample_ratings_are_shrunk_not_blocked(self):
+        data = build_global_elo_ratings([
+            make_match("2026-12-10", "Small Sample A", "Small Sample B", 2, 0, "Premier League")
+        ])
+        result = apply_global_elo_lambda_adjustment(
+            1.40, 1.20, "Small Sample A", "Small Sample B", data,
+            target_date="2026-12-14T20:00:00+00:00",
+        )
+        self.assertTrue(result["diagnostics"]["applied"])
+        self.assertLess(result["diagnostics"]["home_reliability"], 0.20)
+        self.assertGreater(result["diagnostics"]["club_strength_blend_weight"], 0.0)
