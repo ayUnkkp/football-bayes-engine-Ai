@@ -13,7 +13,7 @@ import unicodedata
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, Optional
 
-ELO_VERSION = "DFIS-global-elo-v1"
+ELO_VERSION = "DFIS-global-elo-v2-smooth-division-confidence"
 DEFAULT_ELO = 1500.0
 ELO_K = 12.0
 HOME_ADVANTAGE_ELO = 45.0
@@ -22,6 +22,9 @@ MIN_TEAM_MATCHES = 8
 ELO_LOG_GOAL_COEFFICIENT = 0.60
 ELO_BASE_WEIGHT = 0.90
 MAX_LOG_LAMBDA_SHIFT = 0.14
+LEAGUE_ASSIGNMENT_GRACE_DAYS = 180.0
+LEAGUE_ASSIGNMENT_HALF_LIFE_DAYS = 180.0
+MIN_LEAGUE_ASSIGNMENT_CONFIDENCE = 0.05
 
 
 def normalize_team_key(value: Any) -> str:
@@ -520,27 +523,56 @@ def apply_global_elo_lambda_adjustment(
     required_link_counts = []
     transition_link_counts: Dict[str, int] = {}
 
-    # A missing current override means we are relying on the historical league
-    # assignment. For cross-league fixtures, that assignment must be recent.
+    # Current domestic-division evidence should not flip from fully trusted to
+    # completely disabled on day 181. Keep the existing 180-day full-confidence
+    # window, then decay the historical assignment smoothly. Crucially, a cup
+    # appearance must not refresh a domestic-division assignment.
+    league_assignment_confidence: Dict[str, float] = {}
+    league_assignment_age_days: Dict[str, Optional[float]] = {}
+    league_assignment_source: Dict[str, str] = {}
     for side, record, override, historical_league in (
         ("home", home_record, current_overrides.get(home_key), home_historical_league),
         ("away", away_record, current_overrides.get(away_key), away_historical_league),
     ):
         if override:
+            league_assignment_confidence[side] = 1.0
+            league_assignment_age_days[side] = 0.0
+            league_assignment_source[side] = "current_domestic_evidence"
             continue
-        league_last = _parse_datetime(
-            record.get("league_last_match_at") or record.get("last_match_at")
-        )
+
+        # Do not fall back to last_match_at: a cup/European appearance does not
+        # prove that the club still belongs to its last recorded domestic league.
+        league_last = _parse_datetime(record.get("league_last_match_at"))
         age_days = (
             max(0.0, (target - league_last).total_seconds() / 86400.0)
             if league_last is not None else float("inf")
         )
-        if age_days > 180.0:
+        if not math.isfinite(age_days):
+            assignment_confidence = 0.0
+        elif age_days <= LEAGUE_ASSIGNMENT_GRACE_DAYS:
+            assignment_confidence = 1.0
+        else:
+            assignment_confidence = math.exp(
+                -math.log(2.0)
+                * (age_days - LEAGUE_ASSIGNMENT_GRACE_DAYS)
+                / LEAGUE_ASSIGNMENT_HALF_LIFE_DAYS
+            )
+
+        league_assignment_confidence[side] = assignment_confidence
+        league_assignment_age_days[side] = (
+            round(age_days, 1) if math.isfinite(age_days) else None
+        )
+        league_assignment_source[side] = "historical_domestic_proxy"
+
+        if assignment_confidence < MIN_LEAGUE_ASSIGNMENT_CONFIDENCE:
             return unchanged(
-                "current_league_assignment_stale",
+                "current_league_assignment_unreliable",
                 stale_team=side,
                 stale_historical_league=historical_league,
-                days_since_last_domestic_match=None if not math.isfinite(age_days) else round(age_days, 1),
+                days_since_last_domestic_match=(
+                    round(age_days, 1) if math.isfinite(age_days) else None
+                ),
+                league_assignment_confidence=round(assignment_confidence, 4),
                 home_current_league=home_current_league,
                 away_current_league=away_current_league,
             )
@@ -609,7 +641,12 @@ def apply_global_elo_lambda_adjustment(
         weakest_link_count = 0
         cross_confidence = 1.0
 
-    def effective_rating(record: Dict[str, Any], historical: str, current: str) -> Optional[float]:
+    def effective_rating(
+        record: Dict[str, Any],
+        historical: str,
+        current: str,
+        assignment_confidence: float,
+    ) -> Optional[float]:
         raw_team_rating = _number(record.get("team_rating"))
         if raw_team_rating is None:
             published_rating = _number(record.get("rating"))
@@ -620,10 +657,18 @@ def apply_global_elo_lambda_adjustment(
         current_offset = _number(offsets.get(current))
         if current != historical and current_offset is None:
             return None
-        return raw_team_rating + (current_offset or 0.0)
+        # If the last known domestic division is old, shrink its league-level
+        # offset toward neutral instead of treating it as today's division.
+        return raw_team_rating + (current_offset or 0.0) * assignment_confidence
 
-    home_rating = effective_rating(home_record, home_historical_league, home_current_league)
-    away_rating = effective_rating(away_record, away_historical_league, away_current_league)
+    home_rating = effective_rating(
+        home_record, home_historical_league, home_current_league,
+        league_assignment_confidence["home"],
+    )
+    away_rating = effective_rating(
+        away_record, away_historical_league, away_current_league,
+        league_assignment_confidence["away"],
+    )
     if home_rating is None or away_rating is None:
         return unchanged(
             "current_league_rating_rebase_unavailable",
@@ -637,22 +682,8 @@ def apply_global_elo_lambda_adjustment(
     away_conf = _team_age_reliability(away_record, target)
     pair_confidence = math.sqrt(max(0.0, home_conf * away_conf))
 
-    home_league_last = _parse_datetime(
-        home_record.get("league_last_match_at") or home_record.get("last_match_at")
-    )
-    away_league_last = _parse_datetime(
-        away_record.get("league_last_match_at") or away_record.get("last_match_at")
-    )
-    home_league_freshness = (
-        1.0 if current_overrides.get(home_key)
-        else (math.exp(-max(0.0, (target - home_league_last).total_seconds() / 86400.0) / 540.0)
-              if home_league_last else 0.0)
-    )
-    away_league_freshness = (
-        1.0 if current_overrides.get(away_key)
-        else (math.exp(-max(0.0, (target - away_league_last).total_seconds() / 86400.0) / 540.0)
-              if away_league_last else 0.0)
-    )
+    home_league_freshness = league_assignment_confidence["home"]
+    away_league_freshness = league_assignment_confidence["away"]
     pair_confidence *= min(home_league_freshness, away_league_freshness)
 
     local_lookup = build_team_record_lookup(
@@ -711,6 +742,12 @@ def apply_global_elo_lambda_adjustment(
         "weakest_required_pair_matches": weakest_link_count,
         "home_league_freshness": round(home_league_freshness, 4),
         "away_league_freshness": round(away_league_freshness, 4),
+        "home_league_assignment_confidence": round(league_assignment_confidence["home"], 4),
+        "away_league_assignment_confidence": round(league_assignment_confidence["away"], 4),
+        "home_league_assignment_age_days": league_assignment_age_days["home"],
+        "away_league_assignment_age_days": league_assignment_age_days["away"],
+        "home_league_assignment_source": league_assignment_source["home"],
+        "away_league_assignment_source": league_assignment_source["away"],
         "local_rating_reliability": round(local_confidence, 4),
         "prior_weight": round(prior_weight, 4),
         "lambda_log_shift": round(log_shift, 5),
