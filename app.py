@@ -6091,6 +6091,12 @@ async def load_global_elo_ratings(
 
             # Load both historical sources in bounded batches. This happens only
             # on a cold/expired Elo cache, never on every match calculation.
+            # Keep only the accumulated row lists after each response batch is parsed.
+            page_responses = []
+            external_page_responses = []
+            history_page_responses = []
+            response = None
+            batch = None
             offset = page_size
             while len(match_rows) >= page_size and offset < max_rows:
                 offsets = [offset, offset + page_size, offset + 2 * page_size]
@@ -6173,6 +6179,11 @@ async def load_global_elo_ratings(
                     history_offset += 3 * page_size
                     if stop_after_batch:
                         break
+
+            # These responses retain raw JSON byte buffers even after their
+            # decoded rows have been appended. Release the final page batches.
+            del page_responses, external_page_responses, history_page_responses
+            del response, batch
 
             team_names = {
                 str(row.get("team_id") or ""): str(row.get("canonical_name") or "").strip()
