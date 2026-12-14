@@ -716,6 +716,32 @@ def apply_global_elo_lambda_adjustment(
         abs(home_tier_info[1] - away_tier_info[1])
         if same_country_tier_pair else 0
     )
+
+    # A club's current division feed can be stale or unavailable. For cup
+    # matchups, retain a separately validated historical cross-league bridge:
+    # the global Elo gap is still club-strength evidence even when the current
+    # division label cannot be refreshed. This is deliberately independent of
+    # the current-tier classifier and requires actual historical cup links.
+    historical_home_tier_info = _league_tier_info(home_historical_league)
+    historical_away_tier_info = _league_tier_info(away_historical_league)
+    historical_tier_gap = (
+        abs(historical_home_tier_info[1] - historical_away_tier_info[1])
+        if (
+            historical_home_tier_info
+            and historical_away_tier_info
+            and historical_home_tier_info[0] == historical_away_tier_info[0]
+        ) else 0
+    )
+    historical_pair_key = _league_pair_key(
+        home_historical_league, away_historical_league
+    )
+    historical_pair_count = int(pair_counts.get(historical_pair_key) or 0)
+    historical_cross_league_cup_pair = bool(
+        home_historical_league
+        and away_historical_league
+        and home_historical_league != away_historical_league
+        and historical_pair_count > 0
+    )
     transition_prior_sources: Dict[str, str] = {}
 
     # Rebase a promoted/relegated club using a direct bridge where available.
@@ -764,16 +790,21 @@ def apply_global_elo_lambda_adjustment(
         matchup_pair_key = _league_pair_key(home_current_league, away_current_league)
         matchup_pair_count = int(pair_counts.get(matchup_pair_key) or 0)
         if matchup_pair_count <= 0:
-            if not same_country_tier_pair:
+            if not same_country_tier_pair and not historical_cross_league_cup_pair:
                 return unchanged(
                     "cross_league_pair_not_connected",
                     league_pair=matchup_pair_key,
                     league_pair_cross_games=matchup_pair_count,
+                    historical_league_pair=historical_pair_key,
+                    historical_league_pair_cross_games=historical_pair_count,
                     home_current_league=home_current_league,
                     away_current_league=away_current_league,
                 )
         else:
             required_link_counts.append(matchup_pair_count)
+
+    if historical_cross_league_cup_pair:
+        required_link_counts.append(historical_pair_count)
 
     # Direct cup links remain preferred. When the current same-country tiers
     # are verified but no direct pair exists, use a conservative hierarchy
@@ -846,7 +877,10 @@ def apply_global_elo_lambda_adjustment(
 
     home_conf = _team_age_reliability(home_record, target)
     away_conf = _team_age_reliability(away_record, target)
-    pair_confidence = math.sqrt(max(0.0, home_conf * away_conf))
+    # Keep team-rating freshness separate from division-label freshness. A
+    # stale league assignment must not erase a well-supported club Elo gap.
+    team_pair_confidence = math.sqrt(max(0.0, home_conf * away_conf))
+    pair_confidence = team_pair_confidence
 
     home_league_freshness = league_assignment_confidence["home"]
     away_league_freshness = league_assignment_confidence["away"]
@@ -871,25 +905,47 @@ def apply_global_elo_lambda_adjustment(
     base_goal_diff = home_lambda - away_lambda
     target_goal_diff = base_goal_diff
 
-    if same_country_tier_pair and both_current_assignments_fresh and tier_gap > 0:
-        country = home_tier_info[0]
+    use_current_tier_prior = (
+        same_country_tier_pair and both_current_assignments_fresh and tier_gap > 0
+    )
+    use_historical_cup_bridge_prior = (
+        not use_current_tier_prior and historical_cross_league_cup_pair
+    )
+    if use_current_tier_prior or use_historical_cup_bridge_prior:
+        if use_current_tier_prior:
+            country = home_tier_info[0]
+            blend_confidence = min(
+                league_assignment_confidence["home"],
+                league_assignment_confidence["away"],
+            )
+            prior_source = "fresh_current_tier_pair"
+        else:
+            # Use a country-specific fit only when both historical league
+            # labels belong to that same domestic pyramid; otherwise use the
+            # globally validated cross-league cup fit.
+            country = (
+                historical_home_tier_info[0]
+                if (
+                    historical_home_tier_info
+                    and historical_away_tier_info
+                    and historical_home_tier_info[0] == historical_away_tier_info[0]
+                ) else "default"
+            )
+            blend_confidence = team_pair_confidence
+            prior_source = "historical_cross_league_cup_bridge"
+
         slope, intercept = CUP_ELO_GOAL_DIFF_PARAMS.get(
             country, CUP_ELO_GOAL_DIFF_PARAMS["default"]
         )
         tier_goal_diff_prior = intercept + slope * gap
         min_team_sample = min(home_matches, away_matches)
         sample_strength = min(1.0, min_team_sample / 120.0)
-        # 0.70–0.85 blend: larger, mature global-Elo samples receive more
-        # influence. Multiply by fresh assignment confidence so stale labels
-        # cannot activate this stronger cross-tier route.
-        tier_goal_diff_blend_weight = (
+        calibrated_blend = (
             CUP_ELO_GOAL_DIFF_BLEND_BASE
             + (CUP_ELO_GOAL_DIFF_BLEND_MAX - CUP_ELO_GOAL_DIFF_BLEND_BASE)
             * sample_strength
-        ) * min(
-            league_assignment_confidence["home"],
-            league_assignment_confidence["away"],
         )
+        tier_goal_diff_blend_weight = calibrated_blend * blend_confidence
         target_goal_diff = (
             base_goal_diff
             + tier_goal_diff_blend_weight * (tier_goal_diff_prior - base_goal_diff)
@@ -903,7 +959,11 @@ def apply_global_elo_lambda_adjustment(
             math.log(max(1e-9, adjusted_home) / max(1e-9, adjusted_away))
             - math.log(max(1e-9, home_lambda) / max(1e-9, away_lambda))
         )
-        adjustment_method = "historical_cup_elo_goal_difference"
+        adjustment_method = (
+            "historical_cup_elo_goal_difference"
+            if use_current_tier_prior
+            else "historical_cup_elo_goal_difference_direct_bridge"
+        )
     else:
         log_shift = (
             ELO_LOG_GOAL_COEFFICIENT
@@ -949,6 +1009,14 @@ def apply_global_elo_lambda_adjustment(
         "cross_league_confidence_source": cross_confidence_source,
         "league_pair_cross_games": matchup_pair_count,
         "same_country_tier_pair": same_country_tier_pair,
+        "historical_cross_league_cup_pair": historical_cross_league_cup_pair,
+        "historical_league_pair": historical_pair_key,
+        "historical_league_pair_cross_games": historical_pair_count,
+        "historical_domestic_tier_gap": historical_tier_gap,
+        "cup_goal_diff_prior_source": (
+            "fresh_current_tier_pair" if use_current_tier_prior
+            else ("historical_cross_league_cup_bridge" if use_historical_cup_bridge_prior else None)
+        ),
         "home_domestic_tier": home_tier_info[1] if home_tier_info else None,
         "away_domestic_tier": away_tier_info[1] if away_tier_info else None,
         "domestic_tier_gap": tier_gap,

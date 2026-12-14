@@ -473,6 +473,59 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
             result["diagnostics"]["target_goal_difference"], -1.70
         )
 
+    def test_historical_cup_bridge_uses_club_elo_when_current_home_division_is_missing(self):
+        data = {
+            "teams": {
+                "real zaragoza": {
+                    "name": "Real Zaragoza",
+                    "rating": 1433.6,
+                    "team_rating": 1433.6,
+                    "league": "segunda division",
+                    "matches": 524,
+                    "last_match_at": "2025-11-02T12:00:00+00:00",
+                    "league_last_match_at": "2025-11-02T12:00:00+00:00",
+                },
+                "barcelona": {
+                    "name": "Barcelona",
+                    "rating": 1773.4,
+                    "team_rating": 1773.4,
+                    "league": "la liga",
+                    "matches": 124,
+                    "last_match_at": "2026-12-12T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-12T12:00:00+00:00",
+                },
+            },
+            "league_offsets": {},
+            "league_pair_cross_games": {"la liga|segunda division": 8},
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.4915, 1.1785, "Real Zaragoza", "Barcelona", data,
+            target_date="2026-12-15T20:00:00+00:00",
+            current_league_overrides={"Barcelona": "la liga"},
+        )
+
+        diag = result["diagnostics"]
+        self.assertTrue(diag["applied"])
+        self.assertEqual(
+            diag["adjustment_method"],
+            "historical_cup_elo_goal_difference_direct_bridge",
+        )
+        self.assertTrue(diag["historical_cross_league_cup_pair"])
+        self.assertFalse(diag["same_country_tier_pair"])
+        self.assertEqual(diag["historical_league_pair_cross_games"], 8)
+        self.assertEqual(
+            diag["cup_goal_diff_prior_source"],
+            "historical_cross_league_cup_bridge",
+        )
+        # The Elo prior must materially reverse the incorrect baseline edge,
+        # without changing the total expected-goals budget.
+        self.assertLess(result["lambda_home"], 0.80)
+        self.assertGreater(result["lambda_away"], 1.90)
+        self.assertAlmostEqual(
+            result["lambda_home"] + result["lambda_away"], 2.67, places=6
+        )
+        self.assertLess(diag["target_goal_difference"], -1.20)
+
     def test_stale_assignment_without_both_current_clubs_does_not_use_tier_fallback(self):
         data = {
             "teams": {
