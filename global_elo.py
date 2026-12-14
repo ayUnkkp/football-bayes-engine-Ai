@@ -249,6 +249,120 @@ def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, 
     }
 
 
+def merge_external_elo_results(
+    match_rows: Iterable[Dict[str, Any]],
+    external_rows: Iterable[Dict[str, Any]],
+    aliases: Optional[Dict[str, str]] = None,
+    canonical_names: Optional[Iterable[str]] = None,
+    as_of: Any = None,
+) -> tuple[list[Dict[str, Any]], Dict[str, int]]:
+    """Merge license-cleared, date-only historical results into the Elo input.
+
+    External match dates do not include kickoff times. They are placed at the
+    end of their UTC calendar day so a historical prediction on that same day
+    can never accidentally consume a result that may have happened later.
+    Same-day and future external rows are excluded until the next UTC day.
+    Duplicate fixtures already present in the canonical match table are skipped.
+    """
+    combined = [dict(row) for row in (match_rows or []) if isinstance(row, dict)]
+    alias_map = {
+        normalize_team_key(key): normalize_team_key(value)
+        for key, value in (aliases or {}).items()
+        if normalize_team_key(key) and normalize_team_key(value)
+    }
+    canonical_by_key = {
+        normalize_team_key(name): str(name).strip()
+        for name in (canonical_names or [])
+        if str(name or "").strip()
+    }
+
+    def canonical_name(value: Any) -> str:
+        raw = str(value or "").strip()
+        key = normalize_team_key(raw)
+        canonical_key = alias_map.get(key, key)
+        return canonical_by_key.get(canonical_key, raw)
+
+    def signature(row: Dict[str, Any]) -> Optional[tuple[Any, ...]]:
+        kickoff = _parse_datetime(row.get("kickoff_at") or row.get("match_date"))
+        home = _team_name(row, "home")
+        away = _team_name(row, "away")
+        home_score = _number(row.get("home_score") if row.get("home_score") is not None else row.get("hg"))
+        away_score = _number(row.get("away_score") if row.get("away_score") is not None else row.get("ag"))
+        if kickoff is None or not home or not away or home_score is None or away_score is None:
+            return None
+        return (
+            kickoff.date().isoformat(),
+            normalize_team_key(canonical_name(home)),
+            normalize_team_key(canonical_name(away)),
+            int(round(home_score)),
+            int(round(away_score)),
+        )
+
+    seen = {key for row in combined if (key := signature(row)) is not None}
+    now = _parse_datetime(as_of) or datetime.now(timezone.utc)
+    stats = {
+        "external_rows_seen": 0,
+        "external_rows_added": 0,
+        "external_rows_duplicate": 0,
+        "external_rows_same_day_or_future": 0,
+        "external_rows_invalid": 0,
+    }
+
+    for source_row in external_rows or []:
+        if not isinstance(source_row, dict):
+            stats["external_rows_invalid"] += 1
+            continue
+        stats["external_rows_seen"] += 1
+        kickoff = _parse_datetime(source_row.get("kickoff_at") or source_row.get("match_date"))
+        home = canonical_name(source_row.get("home_team") or source_row.get("home"))
+        away = canonical_name(source_row.get("away_team") or source_row.get("away"))
+        home_score = _number(source_row.get("home_score") if source_row.get("home_score") is not None else source_row.get("hg"))
+        away_score = _number(source_row.get("away_score") if source_row.get("away_score") is not None else source_row.get("ag"))
+        if (
+            kickoff is None
+            or not home
+            or not away
+            or normalize_team_key(home) == normalize_team_key(away)
+            or home_score is None
+            or away_score is None
+            or home_score < 0
+            or away_score < 0
+        ):
+            stats["external_rows_invalid"] += 1
+            continue
+        # The source provides dates, not kick-off times. Excluding today's rows
+        # avoids look-ahead leakage for fixtures later on the same UTC date.
+        if kickoff.date() >= now.date():
+            stats["external_rows_same_day_or_future"] += 1
+            continue
+        day_end = datetime(
+            kickoff.year, kickoff.month, kickoff.day,
+            23, 59, 59, tzinfo=timezone.utc,
+        )
+        row = {
+            "kickoff_at": day_end.isoformat(),
+            "home_team": home,
+            "away_team": away,
+            "home_score": int(round(home_score)),
+            "away_score": int(round(away_score)),
+            "league": str(source_row.get("competition") or source_row.get("league") or ""),
+            "competition_type": str(source_row.get("competition_type") or "league"),
+            "season": str(source_row.get("season") or ""),
+        }
+        key = signature(row)
+        if key is None:
+            stats["external_rows_invalid"] += 1
+            continue
+        if key in seen:
+            stats["external_rows_duplicate"] += 1
+            continue
+        seen.add(key)
+        combined.append(row)
+        stats["external_rows_added"] += 1
+
+    return combined, stats
+
+
 def _local_rating_reliability(local_record: Any) -> float:
     if not isinstance(local_record, dict):
         return 0.0

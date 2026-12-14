@@ -3,6 +3,7 @@ import unittest
 from global_elo import (
     apply_global_elo_lambda_adjustment,
     build_global_elo_ratings,
+    merge_external_elo_results,
 )
 
 
@@ -121,3 +122,72 @@ class GlobalEloTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExternalEloMergeTests(unittest.TestCase):
+    def test_external_rows_are_canonicalized_and_use_end_of_day(self):
+        existing = [make_match("2024-08-01", "Alpha FC", "Beta FC", 1, 0, "Premier League")]
+        external = [{
+            "kickoff_at": "2024-08-02T12:00:00+00:00",
+            "home_team": "Alpha United",
+            "away_team": "Gamma Town",
+            "home_score": 2,
+            "away_score": 1,
+            "competition": "Segunda División",
+            "competition_type": "league",
+            "season": "2024-25",
+        }]
+        merged, stats = merge_external_elo_results(
+            existing, external,
+            aliases={"alpha united": "alpha fc"},
+            canonical_names=["Alpha FC", "Beta FC"],
+            as_of="2024-08-10T12:00:00+00:00",
+        )
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[-1]["home_team"], "Alpha FC")
+        self.assertEqual(merged[-1]["kickoff_at"], "2024-08-02T23:59:59+00:00")
+        self.assertEqual(stats["external_rows_added"], 1)
+
+    def test_external_duplicate_is_not_added_again(self):
+        existing = [make_match("2024-08-02", "Alpha FC", "Beta FC", 2, 1, "Segunda División")]
+        external = [{
+            "kickoff_at": "2024-08-02T12:00:00+00:00",
+            "home_team": "Alpha FC",
+            "away_team": "Beta FC",
+            "home_score": 2,
+            "away_score": 1,
+            "competition": "Segunda División",
+            "competition_type": "league",
+            "season": "2024-25",
+        }]
+        merged, stats = merge_external_elo_results(
+            existing, external, as_of="2024-08-10T00:00:00+00:00",
+        )
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(stats["external_rows_duplicate"], 1)
+
+    def test_external_same_day_and_future_results_are_excluded(self):
+        external = [{
+            "kickoff_at": "2024-08-10T12:00:00+00:00",
+            "home_team": "Alpha FC",
+            "away_team": "Beta FC",
+            "home_score": 1,
+            "away_score": 0,
+            "competition": "Segunda División",
+            "competition_type": "league",
+            "season": "2024-25",
+        }, {
+            "kickoff_at": "2024-08-11T12:00:00+00:00",
+            "home_team": "Gamma FC",
+            "away_team": "Delta FC",
+            "home_score": 1,
+            "away_score": 1,
+            "competition": "Segunda División",
+            "competition_type": "league",
+            "season": "2024-25",
+        }]
+        merged, stats = merge_external_elo_results(
+            [], external, as_of="2024-08-10T13:00:00+00:00",
+        )
+        self.assertEqual(len(merged), 0)
+        self.assertEqual(stats["external_rows_same_day_or_future"], 2)
