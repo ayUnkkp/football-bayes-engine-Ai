@@ -94,6 +94,12 @@ def _league_key(value: str) -> str:
     return aliases.get(key, key)
 
 
+def _league_pair_key(first: str, second: str) -> str:
+    """Canonical key for direct evidence linking two competition levels."""
+    left, right = sorted((_league_key(first), _league_key(second)))
+    return f"{left}|{right}"
+
+
 def _goal_margin_multiplier(goal_difference: int) -> float:
     if goal_difference <= 1:
         return 1.0
@@ -149,7 +155,9 @@ def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, 
     team_season: Dict[str, str] = {}
     league_offsets: Dict[str, float] = {}
     league_cross_games: Dict[str, int] = {}
+    league_pair_cross_games: Dict[str, int] = {}
     last_match_at: Dict[str, datetime] = {}
+    league_last_match_at: Dict[str, datetime] = {}
     cross_league_match_count = 0
 
     for kickoff, home_key, away_key, row in ordered:
@@ -216,6 +224,8 @@ def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, 
             league_offsets[away_league] = league_offsets.get(away_league, 0.0) - league_shift
             league_cross_games[home_league] = league_cross_games.get(home_league, 0) + 1
             league_cross_games[away_league] = league_cross_games.get(away_league, 0) + 1
+            pair_key = _league_pair_key(home_league, away_league)
+            league_pair_cross_games[pair_key] = league_pair_cross_games.get(pair_key, 0) + 1
             cross_league_played[home_key] = cross_league_played.get(home_key, 0) + 1
             cross_league_played[away_key] = cross_league_played.get(away_key, 0) + 1
             cross_league_match_count += 1
@@ -224,6 +234,11 @@ def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, 
         matches_played[away_key] = matches_played.get(away_key, 0) + 1
         last_match_at[home_key] = kickoff
         last_match_at[away_key] = kickoff
+        if row["competition_type"] == "league":
+            if home_league:
+                league_last_match_at[home_key] = kickoff
+            if away_league:
+                league_last_match_at[away_key] = kickoff
 
     teams = {}
     for team_key, rating in ratings.items():
@@ -236,6 +251,7 @@ def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, 
             "matches": matches_played.get(team_key, 0),
             "cross_league_matches": cross_league_played.get(team_key, 0),
             "last_match_at": last_match_at[team_key].isoformat() if team_key in last_match_at else None,
+            "league_last_match_at": league_last_match_at[team_key].isoformat() if team_key in league_last_match_at else None,
         }
 
     return {
@@ -246,6 +262,7 @@ def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, 
         "teams": teams,
         "league_offsets": {key: round(value, 3) for key, value in league_offsets.items()},
         "league_cross_games": league_cross_games,
+        "league_pair_cross_games": league_pair_cross_games,
     }
 
 
@@ -396,6 +413,7 @@ def apply_global_elo_lambda_adjustment(
     elo_data: Optional[Dict[str, Any]] = None,
     local_ratings: Optional[Dict[str, Any]] = None,
     target_date: Any = None,
+    current_league_overrides: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """Apply a bounded Elo prior to the existing lambda pair without adding goals."""
     home_lambda = max(0.0, float(lambda_home))
@@ -426,6 +444,28 @@ def apply_global_elo_lambda_adjustment(
         no_change["diagnostics"]["reason"] = "team_not_in_historical_database"
         return no_change
 
+    current_overrides = {
+        normalize_team_key(team): _league_key(str(league))
+        for team, league in (current_league_overrides or {}).items()
+        if normalize_team_key(team) and str(league or "").strip()
+    }
+    home_current_league = current_overrides.get(home_key)
+    away_current_league = current_overrides.get(away_key)
+    home_historical_league = _league_key(str(home_record.get("league") or ""))
+    away_historical_league = _league_key(str(away_record.get("league") or ""))
+    if (
+        (home_current_league and home_historical_league and home_current_league != home_historical_league)
+        or (away_current_league and away_historical_league and away_current_league != away_historical_league)
+    ):
+        no_change["diagnostics"].update({
+            "reason": "current_league_differs_from_elo_history",
+            "home_historical_league": home_historical_league,
+            "away_historical_league": away_historical_league,
+            "home_current_league": home_current_league,
+            "away_current_league": away_current_league,
+        })
+        return no_change
+
     # Never use a team's later results to score a historical prediction.
     # This matters for forced re-runs and chronological backtests; ordinary
     # future fixtures pass because their target kickoff follows both last games.
@@ -448,16 +488,31 @@ def apply_global_elo_lambda_adjustment(
     home_league = str(home_record.get("league") or "")
     away_league = str(away_record.get("league") or "")
     cross_confidence = 1.0
+    pair_link_count = 0
+    home_league_freshness = 1.0
+    away_league_freshness = 1.0
     if home_league and away_league and home_league != away_league:
-        cross_games = data.get("league_cross_games") or {}
-        link_count = min(
-            int(cross_games.get(home_league) or 0),
-            int(cross_games.get(away_league) or 0),
-        )
-        cross_confidence = min(0.75, link_count / (link_count + 6.0)) if link_count else 0.0
-        if cross_confidence < 0.15:
-            no_change["diagnostics"]["reason"] = "cross_league_scale_not_yet_connected"
+        pair_counts = data.get("league_pair_cross_games") or {}
+        pair_link_count = int(pair_counts.get(_league_pair_key(home_league, away_league)) or 0)
+        cross_confidence = min(0.75, pair_link_count / (pair_link_count + 6.0)) if pair_link_count else 0.0
+        if pair_link_count <= 0 or cross_confidence < 0.15:
+            no_change["diagnostics"]["reason"] = "cross_league_pair_not_connected"
+            no_change["diagnostics"]["league_pair_cross_games"] = pair_link_count
             return no_change
+
+        target_for_freshness = _parse_datetime(target_date) or datetime.now(timezone.utc)
+        for record, key in ((home_record, "home"), (away_record, "away")):
+            league_last = _parse_datetime(record.get("league_last_match_at") or record.get("last_match_at"))
+            if league_last is not None:
+                age_days = max(0.0, (target_for_freshness - league_last).total_seconds() / 86400.0)
+                freshness = math.exp(-age_days / 540.0)
+            else:
+                freshness = 0.0
+            if key == "home":
+                home_league_freshness = freshness
+            else:
+                away_league_freshness = freshness
+        cross_confidence *= min(home_league_freshness, away_league_freshness)
     elif not home_league or not away_league:
         no_change["diagnostics"]["reason"] = "team_league_unresolved"
         return no_change
@@ -498,6 +553,11 @@ def apply_global_elo_lambda_adjustment(
         "home_reliability": round(home_conf, 4),
         "away_reliability": round(away_conf, 4),
         "cross_league_confidence": round(cross_confidence, 4),
+        "league_pair_cross_games": pair_link_count,
+        "home_league_freshness": round(home_league_freshness, 4),
+        "away_league_freshness": round(away_league_freshness, 4),
+        "home_current_league": home_current_league or home_league,
+        "away_current_league": away_current_league or away_league,
         "local_rating_reliability": round(local_confidence, 4),
         "prior_weight": round(prior_weight, 4),
         "lambda_log_shift": round(log_shift, 5),
