@@ -6869,6 +6869,10 @@ async def execute_single_match_update(
     }
     if narrative_mode in ("PREMATCH_INITIAL", "PREMATCH_6H", "PREMATCH_CYCLE", "PREMATCH_INTEL", "LINEUP", "HALFTIME", "FULLTIME") or not prev_match.get("ai_summary") or is_manual_force:
         patch_body["ai_summary"] = ai_analysis_text
+    # Compact scheduler controls: force refreshes do not reset the automatic six-hour cadence.
+    if not is_manual_force:
+        patch_body["last_pred_at"] = now_utc.isoformat()
+    patch_body["lineup_confirmed"] = bool(box_stats.get("lineup_confirmed"))
 
     snapshot_response = await client.post(
         f"{SUPABASE_URL}/rest/v1/prediction_snapshots",
@@ -7592,15 +7596,89 @@ async def force_player_backfill(match_id: str):
         return {"status": "ok", "duplicate_match_created": False, "team_learning_rerun": False, **result}
 
 
+
+def _minimal_scoreboard_state(ev: Dict[str, Any], league_cn: str, now_utc: datetime) -> Optional[Dict[str, Any]]:
+    """Extract only schedule/score/clock fields; never fetch match detail here."""
+    comps = ev.get("competitions") or []
+    if not comps:
+        return None
+    comp = comps[0]
+    competitors = comp.get("competitors") or []
+    if len(competitors) < 2:
+        return None
+
+    home_comp = next((c for c in competitors if c.get("homeAway") == "home"), competitors[0])
+    away_comp = next((c for c in competitors if c.get("homeAway") == "away"), competitors[1])
+    raw_id = str(ev.get("id") or "").strip()
+    if not raw_id:
+        return None
+
+    home_team = str((home_comp.get("team") or {}).get("displayName") or "主队")
+    away_team = str((away_comp.get("team") or {}).get("displayName") or "客队")
+    try:
+        home_score = int(home_comp.get("score") or 0)
+        away_score = int(away_comp.get("score") or 0)
+    except (TypeError, ValueError):
+        home_score, away_score = 0, 0
+
+    candidates = []
+    for candidate in (ev.get("status") or {}, comp.get("status") or {}):
+        if candidate:
+            candidates.append((
+                str(((candidate.get("type") or {}).get("state")) or "").lower(),
+                str(((candidate.get("type") or {}).get("name")) or "").upper(),
+                candidate,
+            ))
+    finished = next((x for x in candidates if x[0] == "post" or "FINAL" in x[1]), None)
+    live = [x for x in candidates if x[0] == "in"]
+    live_state = max(
+        live,
+        key=lambda x: (parse_clock_info(x[2], "IN_PLAY")[0], int(x[2].get("period") or 1)),
+        default=None,
+    )
+    if finished:
+        status_obj = finished[2]
+        norm_status = "FINISHED"
+    elif live_state:
+        status_obj = live_state[2]
+        norm_status = "PAUSED" if "HALFTIME" in live_state[1] else "IN_PLAY"
+    else:
+        status_obj = candidates[0][2] if candidates else {}
+        norm_status = "SCHEDULED"
+
+    match_date = str(ev.get("date") or comp.get("date") or now_utc.isoformat())
+    minute_val, clock_label = parse_clock_info(status_obj, norm_status)
+    display_clock = str(status_obj.get("displayClock") or "").strip()
+    clock_seconds = max(0, minute_val * 60)
+    mmss = re.match(r"^(\d{1,3}):(\d{2})$", display_clock)
+    if mmss:
+        clock_seconds = int(mmss.group(1)) * 60 + int(mmss.group(2))
+        if int(status_obj.get("period") or 1) == 2 and clock_seconds < 45 * 60:
+            clock_seconds += 45 * 60
+    elif norm_status == "IN_PLAY":
+        clock_seconds = minute_val * 60
+
+    return {
+        "match_id": f"espn_{raw_id}",
+        "league": league_cn,
+        "match_date": match_date,
+        "home_team": home_team,
+        "away_team": away_team,
+        "status": norm_status,
+        "home_score": home_score,
+        "away_score": away_score,
+        "clock_minute": minute_val,
+        "clock_label": clock_label,
+        "clock_seconds": clock_seconds,
+    }
+
+
 async def _run_tick_impl():
     now_utc = datetime.now(timezone.utc)
     if not SUPABASE_URL or not SUPABASE_KEY:
         return {
-            "status": "error",
-            "time": now_utc.isoformat(),
-            "matches_scanned": 0,
-            "triggered_count": 0,
-            "events": [],
+            "status": "error", "time": now_utc.isoformat(),
+            "matches_scanned": 0, "triggered_count": 0,
             "errors": ["Missing SUPABASE_URL or SUPABASE_SERVICE_KEY"],
         }
 
@@ -7608,61 +7686,208 @@ async def _run_tick_impl():
         (now_utc + timedelta(days=offset)).strftime("%Y%m%d")
         for offset in (0, 1, 2)
     ]
-
-    scanned_count = 0
-    triggered_events: List[Dict[str, Any]] = []
     errors: List[str] = []
+    triggered_events: List[Dict[str, Any]] = []
+    postmatch_learning_results: List[Dict[str, Any]] = []
 
     async with httpx.AsyncClient(timeout=90.0) as client:
+        # Phase 1: every minute, read fixture/scoreboard data only.
+        sem = asyncio.Semaphore(4)
+
+        async def fetch_league_events(league_slug: str, league_cn: str):
+            async with sem:
+                events_by_id: Dict[str, Dict[str, Any]] = {}
+                league_ok = False
+                last_err = ""
+                for day_str in day_tokens:
+                    try:
+                        url = f"{ESPN_BASE}/{league_slug}/scoreboard?dates={day_str}"
+                        resp = await client.get(url, timeout=8.0, headers=ESPN_HEADERS)
+                        if resp.status_code == 200:
+                            league_ok = True
+                            for ev in (resp.json().get("events") or []):
+                                event_id = str(ev.get("id") or "")
+                                if event_id:
+                                    events_by_id[event_id] = ev
+                        else:
+                            last_err = f"{league_slug} scoreboard({day_str}) HTTP {resp.status_code}"
+                    except Exception as exc:
+                        last_err = f"{league_slug} scoreboard({day_str}) err: {type(exc).__name__}: {exc}"
+                    await asyncio.sleep(0.08)
+
+                if not league_ok:
+                    try:
+                        resp = await client.get(
+                            f"{ESPN_BASE}/{league_slug}/scoreboard",
+                            timeout=8.0, headers=ESPN_HEADERS,
+                        )
+                        if resp.status_code == 200:
+                            league_ok = True
+                            for ev in (resp.json().get("events") or []):
+                                event_id = str(ev.get("id") or "")
+                                if event_id:
+                                    events_by_id[event_id] = ev
+                        else:
+                            last_err = f"{league_slug} scoreboard HTTP {resp.status_code}"
+                    except Exception as exc:
+                        last_err = f"{league_slug} scoreboard err: {type(exc).__name__}: {exc}"
+                return league_slug, league_cn, league_ok, events_by_id, last_err
+
+        league_results = await asyncio.gather(
+            *[fetch_league_events(slug, cn) for slug, cn in LEAGUES]
+        )
+
+        event_records: Dict[str, Dict[str, Any]] = {}
+        for league_slug, league_cn, league_ok, events_by_id, last_err in league_results:
+            if not league_ok:
+                errors.append(last_err or f"{league_slug} scoreboard failed")
+                continue
+            for ev in events_by_id.values():
+                state = _minimal_scoreboard_state(ev, league_cn, now_utc)
+                if state:
+                    event_records[state["match_id"]] = {
+                        "league_slug": league_slug,
+                        "league_cn": league_cn,
+                        "event": ev,
+                        "state": state,
+                    }
+
+        scanned_count = len(event_records)
+
+        # Only compact match-control columns are fetched on ordinary scheduler ticks.
+        state_resp = await client.get(
+            f"{SUPABASE_URL}/rest/v1/matches_history",
+            params={
+                "select": "match_id,match_date,status,home_score,away_score,last_pred_at,lineup_confirmed,is_learned",
+                "order": "match_date.desc",
+                "limit": "500",
+            },
+            headers=supa_headers(),
+        )
+        state_resp.raise_for_status()
+        state_rows = state_resp.json()
+        state_map = {
+            str(row.get("match_id") or ""): row
+            for row in state_rows if row.get("match_id")
+        }
+
+        full_due_ids = set()
+        lineup_poll_ids = set()
+        retry_pending_ids = set()
+        for match_id, item in event_records.items():
+            state = item["state"]
+            prev = state_map.get(match_id)
+            status = state["status"]
+            if not prev:
+                full_due_ids.add(match_id)
+                continue
+
+            prev_status = str(prev.get("status") or "").upper()
+            last_raw = prev.get("last_pred_at")
+            last_at = _parse_iso_utc(str(last_raw)) if last_raw else None
+            age = (now_utc - last_at) if last_at else None
+
+            if status in ("IN_PLAY", "PAUSED"):
+                # Live matches keep their existing event/score/15-minute/late-game logic.
+                full_due_ids.add(match_id)
+            elif status == "FINISHED":
+                if prev_status != "FINISHED":
+                    full_due_ids.add(match_id)
+                elif not bool(prev.get("is_learned")) and (age is None or age >= timedelta(minutes=10)):
+                    retry_pending_ids.add(match_id)
+            elif status == "SCHEDULED":
+                match_at = _parse_iso_utc(state["match_date"], now_utc + timedelta(days=1))
+                mins_to_ko = (match_at - now_utc).total_seconds() / 60.0
+                if age is None or age >= timedelta(hours=6):
+                    full_due_ids.add(match_id)
+                elif mins_to_ko <= 95 and not bool(prev.get("lineup_confirmed")) and age >= timedelta(minutes=15):
+                    full_due_ids.add(match_id)
+                    lineup_poll_ids.add(match_id)
+
+        # Also retry finished/unlearned records that ESPN no longer lists on today's scoreboard,
+        # but cap retries at one attempt per 10 minutes using the existing last_pred_at field.
+        for match_id, prev in state_map.items():
+            if match_id in event_records:
+                continue
+            if str(prev.get("status") or "").upper() != "FINISHED" or bool(prev.get("is_learned")):
+                continue
+            last_raw = prev.get("last_pred_at")
+            last_at = _parse_iso_utc(str(last_raw)) if last_raw else None
+            if last_at is None or now_utc - last_at >= timedelta(minutes=10):
+                retry_pending_ids.add(match_id)
+
+        full_due_ids.update(retry_pending_ids)
+
+        # Phase 2: lightweight schedule synchronization for fixtures that do not need a model run.
+        # This keeps new scores/statuses visible without loading snapshots, ratings or ML archives.
+        lightweight_rows = []
+        for match_id, item in event_records.items():
+            if match_id in full_due_ids:
+                continue
+            state = item["state"]
+            prev = state_map.get(match_id)
+            changed = not prev or any(
+                str(prev.get(key) if prev else None) != str(state.get(key))
+                for key in ("match_date", "status", "home_score", "away_score")
+            )
+            if changed:
+                lightweight_rows.append({
+                    key: state[key]
+                    for key in (
+                        "match_id", "league", "match_date", "home_team", "away_team",
+                        "status", "home_score", "away_score",
+                    )
+                })
+
+        if lightweight_rows:
+            light_headers = dict(supa_headers())
+            light_headers["Prefer"] = "resolution=merge-duplicates,return=minimal"
+            light_resp = await client.post(
+                f"{SUPABASE_URL}/rest/v1/matches_history?on_conflict=match_id",
+                headers=light_headers,
+                json=lightweight_rows,
+            )
+            light_resp.raise_for_status()
+
+        if not full_due_ids:
+            tick_summary = {
+                "status": "ok" if not errors else "completed_with_errors",
+                "time": now_utc.isoformat(),
+                "scheduler_only": True,
+                "heavy_data_loaded": False,
+                "matches_scanned": scanned_count,
+                "triggered_count": 0,
+                "error_count": len(errors),
+                "errors_preview": [str(err)[:180] for err in errors[:3]],
+            }
+            print("DFIS_TICK_SUMMARY", tick_summary, flush=True)
+            return tick_summary
+
+        # Phase 3: only when a prematch six-hour window, lineup poll, live match or
+        # post-match retry is due do we load the prediction/learning datasets.
         existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client)
         print(
             "DFIS_TICK_LOADED",
             {
+                "reason": "scheduled_or_live_update_due",
+                "due_matches": len(full_due_ids),
                 "matches": len(existing_matches),
                 "snapshots_matches": len(existing_snaps),
                 "snapshots_total": sum(len(v) for v in existing_snaps.values()),
                 "ratings": max(0, len(ratings_map) - 2),
-                "pending_finished": sum(
-                    1 for row in existing_matches.values()
-                    if str(row.get("status") or "").upper() == "FINISHED"
-                    and not bool(row.get("is_learned"))
-                ),
             },
             flush=True,
         )
 
-
-        # Scoreboards stop returning old fixtures after the match day. Retry every
-        # persisted FINISHED/unlearned row so a missing prematch snapshot or a
-        # transient Supabase failure cannot permanently strand post-match learning.
-        postmatch_learning_results: List[Dict[str, Any]] = []
-        pending_finished = finished_matches_pending_learning(
-            existing_matches.values(),
-        )
-        print(
-            "DFIS_POSTMATCH_QUEUE",
-            {"count": len(pending_finished), "ids": [str(r.get("match_id")) for r in pending_finished]},
-            flush=True,
-        )
+        # Only retry learning records whose 10-minute retry gate has elapsed.
+        pending_finished = [
+            row for row in finished_matches_pending_learning(existing_matches.values())
+            if str(row.get("match_id") or "") in retry_pending_ids
+            and str(row.get("match_id") or "") not in event_records
+        ]
         for finished_row in pending_finished:
             match_id = str(finished_row["match_id"])
             match_snaps = existing_snaps.get(match_id) or []
-            prematch_expected = _get_prematch_expected_goals(finished_row, match_snaps)
-            print(
-                "DFIS_POSTMATCH_BEGIN",
-                {
-                    "match_id": match_id,
-                    "status": finished_row.get("status"),
-                    "is_learned": finished_row.get("is_learned"),
-                    "snapshots": len(match_snaps),
-                    "prematch_expected": prematch_expected,
-                    "home_team": finished_row.get("home_team"),
-                    "away_team": finished_row.get("away_team"),
-                    "home_rating_n": (ratings_map.get(str(finished_row.get("home_team") or "")) or {}).get("matches_learned"),
-                    "away_rating_n": (ratings_map.get(str(finished_row.get("away_team") or "")) or {}).get("matches_learned"),
-                },
-                flush=True,
-            )
             try:
                 result = await persist_learned_match(
                     client=client,
@@ -7674,119 +7899,94 @@ async def _run_tick_impl():
                 if result:
                     postmatch_learning_results.append(result)
             except Exception as exc:
-                print(
-                    "DFIS_POSTMATCH_EXCEPTION",
-                    {"match_id": match_id, "type": type(exc).__name__, "error": str(exc)},
-                    flush=True,
-                )
                 errors.append(f"postmatch learning retry {match_id} err: {type(exc).__name__}: {exc}")
-
-        player_backfill_result = await backfill_recent_player_performances(
-            client=client,
-            now_utc=now_utc,
-            existing_matches=existing_matches,
-            existing_snaps=existing_snaps,
-            ratings_map=ratings_map,
-        )
-        if player_backfill_result.get("attempted"):
-            print("DFIS_PLAYER_PERFORMANCE_BACKFILL", player_backfill_result, flush=True)
-
-        sem = asyncio.Semaphore(4)
-
-        async def fetch_league_events(league_slug: str, league_cn: str):
-            async with sem:
-                events_by_id: Dict[str, Dict[str, Any]] = {}
-                league_ok = False
-                last_err = ""
-
-                for day_str in day_tokens:
-                    try:
-                        sb_url = f"{ESPN_BASE}/{league_slug}/scoreboard?dates={day_str}"
-                        resp = await client.get(sb_url, timeout=8.0, headers=ESPN_HEADERS)
-                        if resp.status_code == 200:
-                            league_ok = True
-                            for ev in resp.json().get("events") or []:
-                                ev_id = str(ev.get("id") or "")
-                                if ev_id:
-                                    events_by_id[ev_id] = ev
-                        else:
-                            last_err = f"{league_slug} scoreboard({day_str}) HTTP {resp.status_code}"
-                    except Exception as exc:
-                        last_err = f"{league_slug} scoreboard({day_str}) err: {exc}"
-
-                    await asyncio.sleep(0.12)
-
-                if not league_ok:
-                    try:
-                        resp = await client.get(
-                            f"{ESPN_BASE}/{league_slug}/scoreboard",
-                            timeout=8.0,
-                            headers=ESPN_HEADERS,
-                        )
-                        if resp.status_code == 200:
-                            league_ok = True
-                            for ev in resp.json().get("events") or []:
-                                ev_id = str(ev.get("id") or "")
-                                if ev_id:
-                                    events_by_id[ev_id] = ev
-                        else:
-                            last_err = f"{league_slug} scoreboard HTTP {resp.status_code}"
-                    except Exception as exc:
-                        last_err = f"{league_slug} scoreboard err: {exc}"
-
-                return league_slug, league_cn, league_ok, events_by_id, last_err
-
-        league_results = await asyncio.gather(
-            *[fetch_league_events(slug, cn) for slug, cn in LEAGUES]
-        )
-
-        processed_scoreboard_match_ids = set()
-        for league_slug, league_cn, league_ok, events_by_id, last_err in league_results:
-            if not league_ok:
-                errors.append(last_err or f"{league_slug} scoreboard failed")
-                continue
-
-            for ev in events_by_id.values():
-                event_id = str(ev.get("id") or "")
-                if event_id:
-                    processed_scoreboard_match_ids.update({event_id, f"espn_{event_id}"})
-                scanned_count += 1
+            finally:
+                # A failed/missing-data retry is throttled too; it will be retried after 10 minutes.
                 try:
-                    triggered = await execute_single_match_update(
-                        client=client,
-                        now_utc=now_utc,
-                        league_slug=league_slug,
-                        league_cn=league_cn,
-                        ev=ev,
-                        existing_matches=existing_matches,
-                        existing_snaps=existing_snaps,
-                        is_manual_force=False,
-                        override_mode=None,
-                        ratings_map=ratings_map,
+                    await client.patch(
+                        f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_id}",
+                        headers=supa_headers(),
+                        json={"last_pred_at": now_utc.isoformat()},
                     )
-                    if triggered:
-                        triggered_events.append(triggered)
-                except Exception as exc:
-                    errors.append(f"event {ev.get('id')} err: {exc}")
+                except Exception as patch_exc:
+                    errors.append(f"learning retry throttle {match_id} err: {type(patch_exc).__name__}")
+
+        # Player-stat backfill is tied to actual post-match retry work, not every minute.
+        if pending_finished:
+            player_backfill_result = await backfill_recent_player_performances(
+                client=client,
+                now_utc=now_utc,
+                existing_matches=existing_matches,
+                existing_snaps=existing_snaps,
+                ratings_map=ratings_map,
+            )
+            if player_backfill_result.get("attempted"):
+                print("DFIS_PLAYER_PERFORMANCE_BACKFILL", {
+                    "attempted": player_backfill_result.get("attempted"),
+                    "collected_matches": player_backfill_result.get("collected_matches"),
+                    "player_rows": player_backfill_result.get("player_rows"),
+                    "failed": player_backfill_result.get("failed"),
+                }, flush=True)
+
+        # Due event updates only. Non-due fixtures have already been synchronized above.
+        for match_id in sorted(full_due_ids):
+            item = event_records.get(match_id)
+            if not item:
+                continue
+            try:
+                triggered = await execute_single_match_update(
+                    client=client,
+                    now_utc=now_utc,
+                    league_slug=item["league_slug"],
+                    league_cn=item["league_cn"],
+                    ev=item["event"],
+                    existing_matches=existing_matches,
+                    existing_snaps=existing_snaps,
+                    is_manual_force=False,
+                    override_mode=None,
+                    ratings_map=ratings_map,
+                )
+                if triggered:
+                    triggered_events.append(triggered)
+                elif match_id in lineup_poll_ids:
+                    # No official XI yet: poll again in 15 minutes, not every scheduler minute.
+                    await client.patch(
+                        f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_id}",
+                        headers=supa_headers(),
+                        json={"last_pred_at": now_utc.isoformat()},
+                    )
+            except Exception as exc:
+                errors.append(f"event {match_id} err: {type(exc).__name__}: {exc}")
+
+        # Any pending match first seen on this tick but omitted from scoreboard execution
+        # remains in the next 10-minute retry window; no large response body is returned.
+        tick_summary = {
+            "status": "ok" if not errors else "completed_with_errors",
+            "time": now_utc.isoformat(),
+            "scheduler_only": False,
+            "heavy_data_loaded": True,
+            "matches_scanned": scanned_count,
+            "due_matches": len(full_due_ids),
+            "triggered_count": len(triggered_events),
+            "postmatch_learning_retry_count": len(postmatch_learning_results),
+            "error_count": len(errors),
+            "errors_preview": [str(err)[:180] for err in errors[:3]],
+        }
+        print("DFIS_TICK_SUMMARY", tick_summary, flush=True)
+        return tick_summary
 
 
-    # Keep /tick's HTTP response deliberately small for cron-job.org.
-    # All match updates, Poisson/Bayesian calculations, player backfills and
-    # post-match learning above still run exactly as before; only the response
-    # payload is summarized. Detailed diagnostics remain in Render application logs.
-    error_preview = [str(err)[:240] for err in errors[:5]]
-    tick_summary = {
-        "status": "ok" if not errors else "completed_with_errors",
-        "time": now_utc.isoformat(),
-        "matches_scanned": scanned_count,
-        "triggered_count": len(triggered_events),
-        "postmatch_learning_retry_count": len(postmatch_learning_results),
-        "error_count": len(errors),
-        "errors_preview": error_preview,
-    }
-    print("DFIS_TICK_SUMMARY", tick_summary, flush=True)
-    return tick_summary
-
+@app.get("/tick")
+@app.post("/tick")
+async def run_tick():
+    if _match_update_lock.locked():
+        return {
+            "status": "skipped",
+            "reason": "another DFIS match update is already running",
+            "triggered_count": 0,
+        }
+    async with _match_update_lock:
+        return await _run_tick_impl()
 
 @app.get("/tick")
 @app.post("/tick")
