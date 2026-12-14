@@ -114,3 +114,13 @@ def recent_competition_weight(target_slug: str, event_slug: str) -> float:
     if target_country and event_country and target_country == event_country:
         return 1.05
     return 0.88
+
+
+def is_recent_domestic_assignment_fresh(
+    match_dt: datetime,
+    target_dt: datetime,
+    max_age_days: int = 180,
+) -> bool:
+    """Only treat a schedule's last domestic competition as current when recent."""
+    age_days = (target_dt - match_dt).total_seconds() / 86400.0
+    return 0.0 <= age_days <= max(1, int(max_age_days))
