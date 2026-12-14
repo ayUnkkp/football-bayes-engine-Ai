@@ -5625,6 +5625,7 @@ def estimate_base_lambdas(
         local_ratings=ratings_map or {},
         target_date=(match_context or {}).get("match_date"),
         current_league_overrides=current_league_overrides,
+        is_cup_or_euro=(prof["kind"] in {"CUP", "EURO"}),
     )
     lam_h = float(elo_result["lambda_home"])
     lam_a = float(elo_result["lambda_away"])

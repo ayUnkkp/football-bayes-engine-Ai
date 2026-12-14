@@ -563,6 +563,7 @@ def apply_global_elo_lambda_adjustment(
     local_ratings: Optional[Dict[str, Any]] = None,
     target_date: Any = None,
     current_league_overrides: Optional[Dict[str, str]] = None,
+    is_cup_or_euro: bool = False,
 ) -> Dict[str, Any]:
     """Apply a bounded Elo prior using the clubs' league at the target date.
 
@@ -737,7 +738,8 @@ def apply_global_elo_lambda_adjustment(
     )
     historical_pair_count = int(pair_counts.get(historical_pair_key) or 0)
     historical_cross_league_cup_pair = bool(
-        home_historical_league
+        is_cup_or_euro
+        and home_historical_league
         and away_historical_league
         and home_historical_league != away_historical_league
         and historical_pair_count > 0

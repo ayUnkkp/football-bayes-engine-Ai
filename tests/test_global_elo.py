@@ -502,6 +502,7 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
             1.4915, 1.1785, "Real Zaragoza", "Barcelona", data,
             target_date="2026-12-15T20:00:00+00:00",
             current_league_overrides={"Barcelona": "la liga"},
+            is_cup_or_euro=True,
         )
 
         diag = result["diagnostics"]
@@ -525,6 +526,37 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
             result["lambda_home"] + result["lambda_away"], 2.67, places=6
         )
         self.assertLess(diag["target_goal_difference"], -1.20)
+
+    def test_historical_bridge_prior_is_not_used_for_regular_league_matches(self):
+        data = {
+            "teams": {
+                "real zaragoza": {
+                    "name": "Real Zaragoza", "rating": 1433.6, "team_rating": 1433.6,
+                    "league": "segunda division", "matches": 524,
+                    "last_match_at": "2025-11-02T12:00:00+00:00",
+                    "league_last_match_at": "2025-11-02T12:00:00+00:00",
+                },
+                "barcelona": {
+                    "name": "Barcelona", "rating": 1773.4, "team_rating": 1773.4,
+                    "league": "la liga", "matches": 124,
+                    "last_match_at": "2026-12-12T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-12T12:00:00+00:00",
+                },
+            },
+            "league_offsets": {},
+            "league_pair_cross_games": {"la liga|segunda division": 8},
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.4915, 1.1785, "Real Zaragoza", "Barcelona", data,
+            target_date="2026-12-15T20:00:00+00:00",
+            current_league_overrides={"Barcelona": "la liga"},
+            is_cup_or_euro=False,
+        )
+        self.assertEqual(
+            result["diagnostics"]["adjustment_method"],
+            "legacy_bounded_elo_log_shift",
+        )
+        self.assertFalse(result["diagnostics"]["historical_cross_league_cup_pair"])
 
     def test_stale_assignment_without_both_current_clubs_does_not_use_tier_fallback(self):
         data = {
