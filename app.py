@@ -24,6 +24,7 @@ from learning_queue import finished_matches_pending_learning
 from comeback_momentum import comeback_features
 from lead_fragility import lead_fragility_features
 from snapshot_persistence import ensure_successful_writes
+from live_update_scheduler import select_automatic_live_update
 from player_performance import extract_player_match_performances, build_archived_player_profiles
 from global_elo import (build_global_elo_ratings, apply_global_elo_lambda_adjustment,
                         build_team_record_lookup, merge_external_elo_results, normalize_history_elo_results,
@@ -6602,6 +6603,11 @@ async def execute_single_match_update(
             except (TypeError, ValueError):
                 pass
 
+    # A previously persisted halftime report already represents the 45' checkpoint.
+    # This also repairs matches whose halftime snapshot predates the new scheduler.
+    if "HALFTIME" in completed_auto_modes:
+        completed_periodic_nodes.add(45)
+
     # 统一计算距离开赛分钟数（时区安全）
     ko_dt = _parse_iso_utc(str(match_date), now_utc + timedelta(hours=24))
     mins_to_ko = (ko_dt - now_utc).total_seconds() / 60.0
@@ -7105,10 +7111,10 @@ async def execute_single_match_update(
     # rolling event window, so replacing this list could replay old goal events.
     current_seen_uids = sorted(prev_seen_uids | {e["uid"] for e in all_events})
 
-    # Poll the lightweight match feed on /tick so major events can be detected
-    # promptly, but only run Bayesian/model updates at the user's defined
-    # schedule: kickoff, each 15-minute bucket, halftime, second-half restart,
-    # every minute from 75', and immediately for a newly observed major event.
+    # Poll lightweight state promptly, but select exactly one scheduled update.
+    # A pending halftime report takes priority over the 45' checkpoint and any
+    # first-half events observed in the same feed response.
+    automatic_live_update = None
     if not is_manual_force and norm_status in ("IN_PLAY", "PAUSED"):
         prev_score_pair = (
             int(prev_match.get("home_score") or 0),
@@ -7121,14 +7127,13 @@ async def execute_single_match_update(
             node for node in periodic_nodes
             if minute_val >= node and node not in completed_periodic_nodes
         ]
-        periodic_live_tick = (
-            norm_status in ("IN_PLAY", "PAUSED")
-            and bool(pending_periodic_nodes)
-        )
+        periodic_live_tick = bool(pending_periodic_nodes)
         due_periodic_node = pending_periodic_nodes[0] if pending_periodic_nodes else None
-        late_game_tick = norm_status == "IN_PLAY" and minute_val >= 75 and minute_val != last_min
-        halftime_tick = norm_status == "PAUSED" and (
-            status_changed or "HALFTIME" not in completed_auto_modes
+        late_game_tick = (
+            norm_status == "IN_PLAY"
+            and minute_val > 75
+            and minute_val != last_min
+            and not periodic_live_tick
         )
         kickoff_tick = (
             status_changed
@@ -7144,15 +7149,36 @@ async def execute_single_match_update(
                 or "HALFTIME" in completed_auto_modes
             )
         )
-        if not (
-            new_events
-            or score_changed
-            or halftime_tick
-            or kickoff_tick
-            or second_half_restart_tick
-            or late_game_tick
-            or periodic_live_tick
-        ):
+        new_event_reason = None
+        if new_events:
+            types_present = {e["type"] for e in new_events}
+            has_injury = any(e.get("is_injury") for e in new_events)
+            if "goal" in types_present:
+                new_event_reason = "进球战况更新"
+            elif "red_card" in types_present:
+                new_event_reason = "红牌减员战况更新"
+            elif has_injury:
+                new_event_reason = "伤退换人战况更新"
+            elif "sub" in types_present:
+                new_event_reason = "换人调整战况更新"
+            elif "yellow_card" in types_present:
+                new_event_reason = "黄牌警告战况更新"
+            else:
+                new_event_reason = "关键事件战况更新"
+
+        automatic_live_update = select_automatic_live_update(
+            norm_status=norm_status,
+            halftime_completed="HALFTIME" in completed_auto_modes,
+            new_event_reason=new_event_reason,
+            score_changed=score_changed,
+            kickoff_tick=kickoff_tick,
+            second_half_restart_tick=second_half_restart_tick,
+            periodic_live_tick=periodic_live_tick,
+            due_periodic_node=due_periodic_node,
+            clock_label=clock_label,
+            late_game_tick=late_game_tick,
+        )
+        if automatic_live_update is None:
             return None
 
     observation_interval_minutes = 0.0
@@ -7229,85 +7255,9 @@ async def execute_single_match_update(
                 trigger_reason = "官方首发与替补深度拆解"
 
         elif norm_status in ("IN_PLAY", "PAUSED"):
-            prev_score_pair = (int(prev_match.get("home_score") or 0), int(prev_match.get("away_score") or 0))
-            curr_score_pair = (home_score, away_score)
-            score_changed = curr_score_pair != prev_score_pair
-            status_changed = prev_match.get("status") != norm_status
-
-            last_min = int(last_auto_snap.get("minute") or 0) if last_auto_snap else 0
-            # 固定节点按比赛时间分桶，并独立记录完成情况。
-            # 事件快照即使发生在15'节点附近，也不会替代周期节点快照。
-            pending_periodic_nodes = [
-                node for node in periodic_nodes
-                if minute_val >= node and node not in completed_periodic_nodes
-            ]
-            periodic_live_tick = (
-                norm_status in ("IN_PLAY", "PAUSED")
-                and bool(pending_periodic_nodes)
-            )
-            due_periodic_node = pending_periodic_nodes[0] if pending_periodic_nodes else None
-            late_game_tick = (
-                norm_status == "IN_PLAY"
-                and minute_val > 75
-                and minute_val != last_min
-                and not periodic_live_tick
-            )
-
-            if new_events:
-                types_present = {e["type"] for e in new_events}
-                has_injury = any(e.get("is_injury") for e in new_events)
-                if "goal" in types_present:
-                    trigger_reason = "进球战况更新"
-                elif "red_card" in types_present:
-                    trigger_reason = "红牌减员战况更新"
-                elif has_injury:
-                    trigger_reason = "伤退换人战况更新"
-                elif "sub" in types_present:
-                    trigger_reason = "换人调整战况更新"
-                elif "yellow_card" in types_present:
-                    trigger_reason = "黄牌警告战况更新"
-                else:
-                    trigger_reason = "关键事件战况更新"
-                narrative_mode = "LIVE_TICK"
-            elif score_changed:
-                trigger_reason = "比分变化战况更新"
-                narrative_mode = "LIVE_TICK"
-            elif (
-                status_changed
-                and prev_match.get("status") == "SCHEDULED"
-                and norm_status == "IN_PLAY"
-            ):
-                # 首次检测到正式开赛：立即生成第一个滚球快照，不等待15分钟节点。
-                # 即使调度器稍晚在第2-3分钟才检测到，也补做开赛初始滚球更新。
-                trigger_reason = "开赛初始滚球更新"
-                narrative_mode = "LIVE_TICK"
-            elif (
-                status_changed
-                and norm_status == "IN_PLAY"
-                and minute_val >= 45
-                and (
-                    prev_match.get("status") == "PAUSED"
-                    or "HALFTIME" in completed_auto_modes
-                )
-            ):
-                # 只有确认经历过中场休息，且比赛时钟已进入下半场，才标记下半场开球。
-                # 首次在第1-45分钟识别到 IN_PLAY，不能误报为下半场开球。
-                trigger_reason = "下半场开球节点"
-                narrative_mode = "LIVE_TICK"
-            elif periodic_live_tick:
-                # 重大事件、比分变化和下半场开球优先；固定节点随后补齐，不会被事件吞掉。
-                trigger_reason = f"{due_periodic_node}分钟固定节点战况更新 ({clock_label})"
-                narrative_mode = "LIVE_TICK"
-            elif norm_status == "PAUSED" and (
-                status_changed or "HALFTIME" not in completed_auto_modes
-            ):
-                trigger_reason = "中场复盘与下半场预测"
-                narrative_mode = "HALFTIME"
-            elif late_game_tick:
-                trigger_reason = f"尾声阶段战况 ({clock_label})"
-                narrative_mode = "LIVE_TICK"
-            else:
+            if automatic_live_update is None:
                 return None
+            trigger_reason, narrative_mode = automatic_live_update
 
     lineup_h = calculate_live_lineup_strength(
         starters=box_stats["home_starters"],
@@ -7626,6 +7576,10 @@ async def execute_single_match_update(
         and trigger_reason.startswith(f"{due_periodic_node}分钟固定节点战况更新")
     ):
         completed_periodic_nodes.add(due_periodic_node)
+    if narrative_mode == "HALFTIME":
+        # The halftime report is the canonical 45-minute checkpoint.
+        # Do not emit a second, generic 45' periodic snapshot during the pause.
+        completed_periodic_nodes.add(45)
     meta_payload: Dict[str, Any] = {
         "completed_periodic_nodes": sorted(completed_periodic_nodes),
         "is_manual_force": bool(is_manual_force),
@@ -7712,6 +7666,9 @@ async def execute_single_match_update(
         elif narrative_mode == "PREMATCH_CYCLE":
             cycle_anchor = str((latest_prematch_auto or {}).get("created_at") or "initial")
             meta_payload["auto_dedupe_key"] = f"prematch_cycle:{cycle_anchor}"
+        elif narrative_mode == "HALFTIME":
+            # One automatic halftime report per match, protected across workers/restarts.
+            meta_payload["auto_dedupe_key"] = "halftime"
         elif narrative_mode == "FULLTIME":
             # One automatic post-match report per match, protected by the existing
             # prediction_snapshots_auto_dedupe_key_uidx across workers/restarts.
