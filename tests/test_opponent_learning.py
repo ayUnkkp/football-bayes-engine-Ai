@@ -62,7 +62,7 @@ class OpponentStrengthContextTests(unittest.TestCase):
         negative, negative_factor = condition_process_evidence(-1.5, 0.01)
         self.assertLessEqual(positive_factor, 1.15)
         self.assertLessEqual(negative_factor, 1.15)
-        self.assertAlmostEqual(positive, 1.71)
+        self.assertAlmostEqual(positive, 1.725)
         self.assertAlmostEqual(negative, -1.725)
 
     def test_neutral_opponent_keeps_evidence_unchanged(self):

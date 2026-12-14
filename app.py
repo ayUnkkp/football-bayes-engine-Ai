@@ -4824,13 +4824,20 @@ def compute_updated_ratings_pair(
     proc_a_attack, _ = condition_process_evidence(
         proc_a, opponent_context["away_attack_challenge"]
     )
+    proc_h_for_away_defence, _ = condition_process_evidence(
+        proc_h, opponent_context["away_defence_challenge"]
+    )
+    proc_a_for_home_defence, _ = condition_process_evidence(
+        proc_a, opponent_context["home_defence_challenge"]
+    )
+
     # Positive output against a strong opponent is more informative; failure
     # against a weak opponent is more concerning. The bounded directional
     # adjustment prevents one fixture from dominating long-run ratings.
     z_h_attack = clamp(0.78 * z_h + 0.14 * process_h_attack + 0.04 * proc_h_attack + 0.03 * momentum_h + 0.01 * lfms_h, -2.5, 2.5)
     z_a_attack = clamp(0.78 * z_a + 0.14 * process_a_attack + 0.04 * proc_a_attack + 0.03 * momentum_a + 0.01 * lfms_a, -2.5, 2.5)
-    z_h_defence = clamp(0.86 * z_h + 0.14 * process_a_for_home_defence, -2.5, 2.5)
-    z_a_defence = clamp(0.86 * z_a + 0.14 * process_h_for_away_defence, -2.5, 2.5)
+    z_h_defence = clamp(0.86 * z_h + 0.14 * process_a_for_home_defence + 0.04 * proc_a_for_home_defence, -2.5, 2.5)
+    z_a_defence = clamp(0.86 * z_a + 0.14 * process_h_for_away_defence + 0.04 * proc_h_for_away_defence, -2.5, 2.5)
 
     # Mild mean reversion prevents multiplicative ratings from drifting away
     # from neutral indefinitely after many noisy single-match updates.

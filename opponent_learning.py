@@ -26,7 +26,12 @@ def _effective_team_strength(
     dimension: str,
 ) -> Tuple[float, bool]:
     """Read an as-of-kickoff effective rating, or derive it from its raw value."""
-    effective = _finite_number(matchup.get(f"{side}_{dimension}_effective"))
+    effective_key = (
+        f"{side}_attack_effective"
+        if dimension == "attack_strength"
+        else f"{side}_defense_weakness_effective"
+    )
+    effective = _finite_number(matchup.get(effective_key))
     if effective is not None and effective > 0.0:
         return max(0.60, min(1.75, effective)), True
 
@@ -34,9 +39,12 @@ def _effective_team_strength(
     if raw is None or raw <= 0.0:
         return 1.0, False
 
-    reliability = _finite_number(matchup.get(f"{side}_{dimension.replace('_strength', '').replace('_weakness', '')}_reliability"))
-    if reliability is None:
-        reliability = _finite_number(matchup.get(f"{side}_attack_reliability" if dimension == "attack_strength" else f"{side}_defense_reliability"))
+    reliability_key = (
+        f"{side}_attack_reliability"
+        if dimension == "attack_strength"
+        else f"{side}_defense_reliability"
+    )
+    reliability = _finite_number(matchup.get(reliability_key))
     reliability = max(0.0, min(1.0, reliability if reliability is not None else 0.0))
     effective_value = 1.0 + reliability * (raw - 1.0)
     return max(0.60, min(1.75, effective_value)), True
