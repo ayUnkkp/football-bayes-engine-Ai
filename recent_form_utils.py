@@ -112,7 +112,7 @@ def recent_competition_weight(target_slug: str, event_slug: str) -> float:
     target_country = target.split(".", 1)[0] if "." in target else ""
     event_country = event.split(".", 1)[0] if "." in event else ""
     if target_country and event_country and target_country == event_country:
-        return 1.05
+        return 1.0
     return 0.88
 
 
