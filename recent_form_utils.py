@@ -63,6 +63,22 @@ _COMPETITION_LABELS = {
 }
 
 
+
+# ESPN may return a single group by default for multi-group leagues. Query each
+# known group only after the default roster misses the requested club.
+ESPN_TEAM_GROUP_PROBES = {
+    "esp.3": (1, 2),  # Primera Federación: Group 1 and Group 2
+}
+
+
+def espn_team_lookup_query_variants(league_slug: str) -> list[str]:
+    """Return bounded ESPN /teams query variants for grouped competitions."""
+    variants = ["limit=500"]
+    for group in ESPN_TEAM_GROUP_PROBES.get(str(league_slug or "").strip(), ()):
+        variants.append(f"limit=500&group={int(group)}")
+    return variants
+
+
 def _normalise_label(value: Any) -> str:
     raw = unicodedata.normalize("NFKD", str(value or "").strip().casefold())
     raw = "".join(ch for ch in raw if not unicodedata.combining(ch))
@@ -183,7 +199,45 @@ def schedule_event_competition_slug(
     candidates.extend((
         event.get("seasonName"),
         event.get("competitionName"),
+        event.get("leagueName"),
+        event.get("tournamentName"),
+        event.get("seriesName"),
     ))
+
+    # ESPN's all-team schedule sometimes puts the competition label on the
+    # competition object rather than on event.season. Traverse only semantic
+    # competition/league containers; never infer a league from team or venue names.
+    def collect_competition_labels(node: Any, depth: int = 0) -> None:
+        if depth > 5:
+            return
+        if isinstance(node, dict):
+            for key, value in node.items():
+                key_norm = str(key or "").casefold()
+                if key_norm in {"competition", "competitions", "league", "series", "tournament"}:
+                    if isinstance(value, dict):
+                        candidates.extend((
+                            value.get("name"), value.get("displayName"),
+                            value.get("shortName"), value.get("abbreviation"),
+                        ))
+                    elif isinstance(value, list):
+                        for item in value:
+                            if isinstance(item, dict):
+                                candidates.extend((
+                                    item.get("name"), item.get("displayName"),
+                                    item.get("shortName"), item.get("abbreviation"),
+                                ))
+                    elif isinstance(value, str):
+                        candidates.append(value)
+                    collect_competition_labels(value, depth + 1)
+                elif isinstance(value, (dict, list)):
+                    collect_competition_labels(value, depth + 1)
+        elif isinstance(node, list):
+            for item in node:
+                collect_competition_labels(item, depth + 1)
+
+    collect_competition_labels(event.get("competitions") or [])
+    collect_competition_labels(event.get("league"))
+    collect_competition_labels(event.get("competition"))
     for raw in candidates:
         label = str(raw or "").strip()
         if not label:

@@ -9,6 +9,7 @@ from recent_form_utils import (
     is_recent_domestic_assignment_fresh,
     schedule_event_competition_slug,
     resolve_espn_team_id_from_payload,
+    espn_team_lookup_query_variants,
 )
 from datetime import datetime, timezone
 
@@ -141,3 +142,29 @@ class EspnTeamResolutionTests(unittest.TestCase):
             resolve_espn_team_id_from_payload(payload, "Malaga"),
             "malaga-1",
         )
+
+
+class GroupedCompetitionLookupTests(unittest.TestCase):
+    def test_spanish_primera_federacion_probes_both_groups(self):
+        self.assertEqual(
+            espn_team_lookup_query_variants("esp.3"),
+            ["limit=500", "limit=500&group=1", "limit=500&group=2"],
+        )
+
+    def test_single_group_competitions_keep_one_lookup(self):
+        self.assertEqual(
+            espn_team_lookup_query_variants("esp.1"),
+            ["limit=500"],
+        )
+
+    def test_nested_competition_label_is_read_from_event_competitions(self):
+        slug, label = schedule_event_competition_slug({
+            "competitions": [{
+                "competition": {
+                    "name": "Primera Federación - Grupo 2",
+                    "displayName": "Primera Federación",
+                }
+            }]
+        }, fallback_slug="all")
+        self.assertEqual(slug, "esp.3")
+        self.assertEqual(label, "Primera Federación - Grupo 2")

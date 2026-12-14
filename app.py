@@ -34,7 +34,7 @@ from recent_form_utils import (
     related_recent_schedule_slugs, elo_league_for_schedule_slug,
     competition_slug_from_label, recent_fixture_key, recent_competition_weight,
     is_recent_domestic_assignment_fresh, schedule_event_competition_slug,
-    resolve_espn_team_id_from_payload,
+    resolve_espn_team_id_from_payload, espn_team_lookup_query_variants,
 )
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -3463,12 +3463,20 @@ async def _resolve_espn_team_id(
             return cached[1]
     resolved = ""
     try:
-        # Some lower-division feeds expose teams in multiple nested groups.
-        # Ask for a sufficiently large page and inspect the whole response.
-        url = f"{ESPN_BASE}/{league_slug}/teams?limit=500"
-        resp = await client.get(url, timeout=5.0, headers=ESPN_HEADERS)
-        if resp.status_code == 200:
-            resolved = resolve_espn_team_id_from_payload(resp.json(), team_name)
+        # Some lower-division competitions are split into groups. ESPN's default
+        # teams list can omit an entire group, so probe the documented group
+        # variants only when the default roster does not contain this club.
+        for query in espn_team_lookup_query_variants(league_slug):
+            url = f"{ESPN_BASE}/{league_slug}/teams?{query}"
+            try:
+                resp = await client.get(url, timeout=5.0, headers=ESPN_HEADERS)
+                if resp.status_code != 200:
+                    continue
+                resolved = resolve_espn_team_id_from_payload(resp.json(), team_name)
+                if resolved:
+                    break
+            except Exception:
+                continue
     except Exception:
         resolved = ""
     _TEAM_ID_CACHE[cache_key] = (now_utc, resolved)
