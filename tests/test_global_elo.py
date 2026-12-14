@@ -482,6 +482,62 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
             result["diagnostics"]["target_goal_difference"], -1.70
         )
 
+    def test_tier_prior_is_discounted_when_local_ratings_already_cover_history(self):
+        data = {
+            "teams": {
+                "real zaragoza": {
+                    "name": "Real Zaragoza", "rating": 1433.6,
+                    "team_rating": 1433.6, "league": "segunda division",
+                    "matches": 524,
+                    "last_match_at": "2025-11-02T12:00:00+00:00",
+                    "league_last_match_at": "2025-11-02T12:00:00+00:00",
+                },
+                "barcelona": {
+                    "name": "Barcelona", "rating": 1773.4,
+                    "team_rating": 1773.4, "league": "la liga",
+                    "matches": 124,
+                    "last_match_at": "2026-12-12T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-12T12:00:00+00:00",
+                },
+            },
+            "league_offsets": {},
+            "league_pair_cross_games": {},
+        }
+        kwargs = {
+            "lambda_home": 1.406,
+            "lambda_away": 1.349,
+            "home_team": "Real Zaragoza",
+            "away_team": "Barcelona",
+            "elo_data": data,
+            "target_date": "2026-12-15T20:00:00+00:00",
+            "current_league_overrides": {
+                "Real Zaragoza": "primera federacion",
+                "Barcelona": "la liga",
+            },
+        }
+        independent = apply_global_elo_lambda_adjustment(**kwargs)
+        overlap_aware = apply_global_elo_lambda_adjustment(
+            **kwargs,
+            local_ratings={
+                "Real Zaragoza": {"matches_learned": 100},
+                "Barcelona": {"matches_learned": 100},
+            },
+        )
+        self.assertLess(
+            overlap_aware["diagnostics"]["tier_local_overlap_discount"], 1.0
+        )
+        self.assertLess(
+            overlap_aware["diagnostics"]["club_strength_blend_weight"],
+            independent["diagnostics"]["club_strength_blend_weight"],
+        )
+        self.assertGreater(
+            overlap_aware["diagnostics"]["club_strength_blend_weight"], 0.50
+        )
+        # The correction is reduced, not removed: the known stronger club still
+        # receives the higher expected-goals share.
+        self.assertLess(overlap_aware["lambda_home"], kwargs["lambda_home"])
+        self.assertGreater(overlap_aware["lambda_away"], kwargs["lambda_away"])
+
     def test_historical_cross_league_bridge_uses_club_elo_when_current_division_is_missing(self):
         data = {
             "teams": {

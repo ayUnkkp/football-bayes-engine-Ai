@@ -1,7 +1,7 @@
 from copy import deepcopy
 import unittest
 
-from app import _apply_probability_calibration_to_joint
+from app import _apply_probability_calibration_to_joint, _weighted_process_evidence
 from ml_engine import (
     _feature_schema,
     apply_probability_calibrator,
@@ -57,6 +57,20 @@ class CompleteFeaturePipelineTests(unittest.TestCase):
         values_missing, _ = _feature_schema(example)
         self.assertEqual(values_missing[index], 0.0)
         self.assertEqual(values_missing[index + 1], 1.0)
+
+    def test_shot_accuracy_is_not_counted_twice_in_process_composite(self):
+        parts = {
+            "shot_volume": 0.25,
+            "shots_on_target": 0.40,
+            "possession": 0.10,
+        }
+        base = _weighted_process_evidence(parts)
+        with_duplicate_accuracy = _weighted_process_evidence({
+            **parts,
+            "shot_accuracy": 1.5,
+        })
+        self.assertNotEqual(base, 0.0)
+        self.assertAlmostEqual(base, with_duplicate_accuracy, places=12)
 
     def test_training_and_inference_feature_schema_dimensions_match(self):
         archived = prematch_example()

@@ -4616,6 +4616,33 @@ def _continuous_learning_rate(n_samples: int, lr_max: float = 0.11, lr_min: floa
     return lr_min + (lr_max - lr_min) / (1.0 + n / max(1.0, half_scale))
 
 
+def _weighted_process_evidence(parts: Dict[str, Optional[float]]) -> float:
+    """Combine process evidence without counting shot accuracy twice.
+
+    Shot accuracy is already represented by the dedicated proc_h/proc_a
+    signal in compute_updated_ratings_pair. Keep it out of this composite
+    while retaining shot volume and shots-on-target as distinct evidence.
+    """
+    weights = {
+        "shot_volume": 0.08, "shots_on_target": 0.13,
+        "possession": 0.06, "corners": 0.06,
+        "proxy_xg": 0.35, "pass_accuracy": 0.05,
+        "offsides": 0.03, "saves": 0.04,
+        "fouls": 0.02, "yellow_cards": 0.01,
+    }
+    available_weight = sum(
+        weights[key] for key, value in parts.items()
+        if key in weights and value is not None
+    )
+    if available_weight <= 0.0:
+        return 0.0
+    return sum(
+        float(value) * weights[key]
+        for key, value in parts.items()
+        if key in weights and value is not None
+    ) / available_weight
+
+
 def compute_updated_ratings_pair(
     home_team: str,
     away_team: str,
@@ -4750,21 +4777,10 @@ def compute_updated_ratings_pair(
         }
 
     hp, ap = side_process("h"), side_process("a")
-    def weighted_process(parts: Dict[str, Optional[float]]) -> float:
-        weights = {
-            "shot_volume": 0.08, "shots_on_target": 0.13,
-            "shot_accuracy": 0.10, "possession": 0.06,
-            "corners": 0.06, "proxy_xg": 0.35,
-            "pass_accuracy": 0.05, "offsides": 0.03,
-            "saves": 0.04, "fouls": 0.02, "yellow_cards": 0.01,
-        }
-        available_weight = sum(weights[key] for key, value in parts.items() if value is not None)
-        if available_weight <= 0.0:
-            return 0.0
-        return sum(float(value) * weights[key] for key, value in parts.items()
-                   if value is not None) / available_weight
-
-    process_h, process_a = weighted_process(hp), weighted_process(ap)
+    # Shot accuracy remains in the dedicated proc_h/proc_a term above;
+    # the composite process signal excludes it to avoid counting the same ratio twice.
+    process_h = _weighted_process_evidence(hp)
+    process_a = _weighted_process_evidence(ap)
     # Goals remain the dominant evidence. Process stats refine attack and the
     # opponent's defensive assessment; red-card matches are already downweighted.
     z_h_attack = clamp(0.78 * z_h + 0.14 * process_h + 0.04 * proc_h + 0.03 * momentum_h + 0.01 * lfms_h, -2.5, 2.5)

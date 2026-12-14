@@ -34,6 +34,7 @@ CROSS_LEAGUE_ELO_GOAL_DIFF_PARAMS = {
 CROSS_LEAGUE_ELO_GOAL_DIFF_BLEND_BASE = 0.70
 CROSS_LEAGUE_ELO_GOAL_DIFF_BLEND_MAX = 0.85
 CROSS_LEAGUE_ELO_GOAL_DIFF_MAX_ABS = 2.60
+CROSS_LEAGUE_LOCAL_OVERLAP_DISCOUNT = 0.35
 LEAGUE_ASSIGNMENT_GRACE_DAYS = 180.0
 LEAGUE_ASSIGNMENT_HALF_LIFE_DAYS = 180.0
 MIN_LEAGUE_ASSIGNMENT_CONFIDENCE = 0.05
@@ -903,6 +904,7 @@ def apply_global_elo_lambda_adjustment(
 
     tier_goal_diff_prior = None
     tier_goal_diff_blend_weight = 0.0
+    tier_overlap_discount = 1.0
     base_goal_diff = home_lambda - away_lambda
     target_goal_diff = base_goal_diff
 
@@ -954,7 +956,16 @@ def apply_global_elo_lambda_adjustment(
             + (CROSS_LEAGUE_ELO_GOAL_DIFF_BLEND_MAX - CROSS_LEAGUE_ELO_GOAL_DIFF_BLEND_BASE)
             * sample_strength
         )
-        tier_goal_diff_blend_weight = calibrated_blend * blend_confidence
+        # The tier prior and local ratings both learn from historical club
+        # results. Discount the bridge blend as the in-DFIS local rating matures,
+        # while retaining at least 65% of the independent cross-tier signal.
+        tier_overlap_discount = max(
+            0.65,
+            1.0 - CROSS_LEAGUE_LOCAL_OVERLAP_DISCOUNT * local_confidence,
+        )
+        tier_goal_diff_blend_weight = (
+            calibrated_blend * blend_confidence * tier_overlap_discount
+        )
         target_goal_diff = (
             base_goal_diff
             + tier_goal_diff_blend_weight * (tier_goal_diff_prior - base_goal_diff)
@@ -1074,6 +1085,7 @@ def apply_global_elo_lambda_adjustment(
         "away_league_assignment_age_days": league_assignment_age_days["away"],
         "home_league_assignment_source": league_assignment_source["home"],
         "away_league_assignment_source": league_assignment_source["away"],
+        "tier_local_overlap_discount": round(tier_overlap_discount, 4),
         "local_rating_reliability": round(local_confidence, 4),
         "prior_weight": round(prior_weight, 4),
         "lambda_log_shift": round(log_shift, 5),
