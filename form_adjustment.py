@@ -17,21 +17,43 @@ def _sample_count(form: Dict[str, Any]) -> int:
         return 0
 
 
+def _opponent_coverage_factor(form: Dict[str, Any], count: int) -> float:
+    """Shrink form when too few recent opponents have usable strength estimates.
+
+    Older/alternate callers that do not provide coverage retain prior behaviour.
+    A fully covered window is unchanged; zero coverage halves the form reliability.
+    """
+    if count <= 0 or form.get("opponent_strength_coverage") is None:
+        return 1.0
+    try:
+        covered = max(0, min(count, int(form.get("opponent_strength_coverage"))))
+    except (TypeError, ValueError):
+        return 1.0
+    coverage_ratio = covered / float(count)
+    return 0.50 + 0.50 * coverage_ratio
+
+
 def _form_component(form: Dict[str, Any], key: str, league_mean: float,
-                    is_cup: bool) -> tuple[float, int, float]:
+                    is_cup: bool) -> tuple[float, int, float, float]:
     if not form.get("has_data"):
-        return 1.0, 0, 0.0
+        return 1.0, 0, 0.0, 1.0
     try:
         raw = float(form.get(key))
         if not math.isfinite(raw) or raw < 0:
-            return 1.0, 0, 0.0
+            return 1.0, 0, 0.0, 1.0
     except (TypeError, ValueError):
-        return 1.0, 0, 0.0
+        return 1.0, 0, 0.0, 1.0
     if is_cup:
         raw = 0.85 * raw + 0.15 * league_mean
     count = _sample_count(form)
-    reliability = count / (count + 3.0) if count else 0.0
-    return _clamp(raw / max(0.5, league_mean), 0.65, 1.50), count, reliability
+    coverage_factor = _opponent_coverage_factor(form, count)
+    reliability = (count / (count + 3.0) if count else 0.0) * coverage_factor
+    return (
+        _clamp(raw / max(0.5, league_mean), 0.65, 1.50),
+        count,
+        reliability,
+        coverage_factor,
+    )
 
 
 def calculate_recent_form_lambdas(
@@ -44,14 +66,14 @@ def calculate_recent_form_lambdas(
     """Use each team's available form independently; missing data is neutral."""
     hf, af = home_form or {}, away_form or {}
     league_mean = 0.5 * (float(avg_home) + float(avg_away))
-    h_atk_raw, h_n, h_rel = _form_component(hf, "avg_gf", avg_home, is_cup)
+    h_atk_raw, h_n, h_rel, h_opp_cov = _form_component(hf, "avg_gf", avg_home, is_cup)
     # Recent form is target-venue weighted: a home team's goals conceded
     # are compared with the league away-goal baseline, and vice versa.
     # Comparing conceded goals with the same-side scoring baseline biases
     # defensive strength and leaks a systematic error into both lambdas.
-    h_def_raw, _, h_def_rel = _form_component(hf, "avg_ga", avg_away, is_cup)
-    a_atk_raw, a_n, a_rel = _form_component(af, "avg_gf", avg_away, is_cup)
-    a_def_raw, _, a_def_rel = _form_component(af, "avg_ga", avg_home, is_cup)
+    h_def_raw, _, h_def_rel, _ = _form_component(hf, "avg_ga", avg_away, is_cup)
+    a_atk_raw, a_n, a_rel, a_opp_cov = _form_component(af, "avg_gf", avg_away, is_cup)
+    a_def_raw, _, a_def_rel, _ = _form_component(af, "avg_ga", avg_home, is_cup)
 
     # Shrink each signal separately. A missing opponent form is exactly neutral,
     # rather than suppressing the available team's information.
@@ -83,5 +105,7 @@ def calculate_recent_form_lambdas(
         "home_defence_reliability": round(h_def_rel, 4),
         "away_form_reliability": round(a_rel, 4),
         "away_defence_reliability": round(a_def_rel, 4),
+        "home_opponent_coverage_factor": round(h_opp_cov, 4),
+        "away_opponent_coverage_factor": round(a_opp_cov, 4),
         "form_weight": form_weight,
     }

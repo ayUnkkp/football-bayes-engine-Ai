@@ -37,6 +37,66 @@ class RecentFormAdjustmentTests(unittest.TestCase):
         self.assertEqual(one["home_matches_used"], 1)
         self.assertEqual(five["home_matches_used"], 5)
 
+    def test_zero_opponent_strength_coverage_shrinks_recent_form(self):
+        unverified = calculate_recent_form_lambdas(
+            1.50, 1.10,
+            {"has_data": True, "avg_gf": 3.0, "avg_ga": 1.0,
+             "recent_lines": ["a", "b", "c", "d", "e"],
+             "opponent_strength_coverage": 0},
+            {},
+        )
+        legacy_full = calculate_recent_form_lambdas(
+            1.50, 1.10,
+            {"has_data": True, "avg_gf": 3.0, "avg_ga": 1.0,
+             "recent_lines": ["a", "b", "c", "d", "e"]},
+            {},
+        )
+        self.assertLess(unverified["home_form_reliability"], legacy_full["home_form_reliability"])
+        self.assertLess(unverified["lambda_home"], legacy_full["lambda_home"])
+        self.assertAlmostEqual(unverified["home_opponent_coverage_factor"], 0.5, places=6)
+
+    def test_full_opponent_strength_coverage_preserves_form_weight(self):
+        with_coverage = calculate_recent_form_lambdas(
+            1.50, 1.10,
+            {"has_data": True, "avg_gf": 3.0, "avg_ga": 1.0,
+             "recent_lines": ["a", "b", "c", "d", "e"],
+             "opponent_strength_coverage": 5},
+            {},
+        )
+        without_field = calculate_recent_form_lambdas(
+            1.50, 1.10,
+            {"has_data": True, "avg_gf": 3.0, "avg_ga": 1.0,
+             "recent_lines": ["a", "b", "c", "d", "e"]},
+            {},
+        )
+        self.assertAlmostEqual(with_coverage["lambda_home"], without_field["lambda_home"], places=6)
+        self.assertAlmostEqual(with_coverage["home_opponent_coverage_factor"], 1.0, places=6)
+
+    def test_partial_opponent_coverage_scales_form_between_zero_and_full(self):
+        partial = calculate_recent_form_lambdas(
+            1.50, 1.10,
+            {"has_data": True, "avg_gf": 3.0, "avg_ga": 1.0,
+             "recent_lines": ["a", "b", "c", "d", "e"],
+             "opponent_strength_coverage": 4},
+            {},
+        )
+        no_coverage = calculate_recent_form_lambdas(
+            1.50, 1.10,
+            {"has_data": True, "avg_gf": 3.0, "avg_ga": 1.0,
+             "recent_lines": ["a", "b", "c", "d", "e"],
+             "opponent_strength_coverage": 0},
+            {},
+        )
+        full = calculate_recent_form_lambdas(
+            1.50, 1.10,
+            {"has_data": True, "avg_gf": 3.0, "avg_ga": 1.0,
+             "recent_lines": ["a", "b", "c", "d", "e"],
+             "opponent_strength_coverage": 5},
+            {},
+        )
+        self.assertLess(no_coverage["lambda_home"], partial["lambda_home"])
+        self.assertLess(partial["lambda_home"], full["lambda_home"])
+
     def test_missing_values_are_neutral(self):
         result = calculate_recent_form_lambdas(
             1.50, 1.10,

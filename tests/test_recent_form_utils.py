@@ -10,6 +10,7 @@ from recent_form_utils import (
     schedule_event_competition_slug,
     resolve_espn_team_id_from_payload,
     espn_team_lookup_query_variants,
+    current_domestic_elo_league_for_team,
 )
 from datetime import datetime, timezone
 
@@ -45,6 +46,28 @@ class RecentFormUtilityTests(unittest.TestCase):
         self.assertEqual(competition_slug_from_label("Primera Federación"), "esp.3")
         self.assertEqual(competition_slug_from_label("国王杯"), "esp.copa_del_rey")
 
+    def test_current_season_roster_resolves_ce_europa_and_malaga(self):
+        target = datetime(2026, 12, 15, tzinfo=timezone.utc)
+        self.assertEqual(
+            current_domestic_elo_league_for_team("CE Europa", target),
+            "primera federacion",
+        )
+        self.assertEqual(
+            current_domestic_elo_league_for_team("Málaga CF", target),
+            "la liga",
+        )
+
+    def test_current_season_roster_is_not_used_for_historical_or_future_seasons(self):
+        self.assertIsNone(current_domestic_elo_league_for_team(
+            "CE Europa", datetime(2025, 12, 15, tzinfo=timezone.utc)
+        ))
+        self.assertIsNone(current_domestic_elo_league_for_team(
+            "CE Europa", datetime(2027, 7, 1, tzinfo=timezone.utc)
+        ))
+        self.assertIsNone(current_domestic_elo_league_for_team(
+            "Unknown Club", datetime(2026, 12, 15, tzinfo=timezone.utc)
+        ))
+
     def test_domestic_cross_tier_form_is_not_treated_like_foreign_competition(self):
         self.assertEqual(recent_competition_weight("esp.copa_del_rey", "esp.1"), 1.0)
         self.assertEqual(recent_competition_weight("esp.copa_del_rey", "esp.3"), 1.0)
@@ -73,6 +96,13 @@ if __name__ == "__main__":
 
 
 class AllCompetitionsScheduleTests(unittest.TestCase):
+    def test_schedule_event_accepts_a_string_season_label(self):
+        slug, label = schedule_event_competition_slug({
+            "season": "2026-27 Primera RFEF - Group 2"
+        }, fallback_slug="all")
+        self.assertEqual(slug, "esp.3")
+        self.assertEqual(label, "2026-27 Primera RFEF - Group 2")
+
     def test_schedule_event_uses_its_actual_league_not_the_all_namespace(self):
         slug, label = schedule_event_competition_slug({
             "season": {"name": "Primera Federación", "year": 2026}

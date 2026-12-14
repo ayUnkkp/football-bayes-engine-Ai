@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Optional, Tuple
 
 
@@ -69,6 +69,83 @@ _COMPETITION_LABELS = {
 ESPN_TEAM_GROUP_PROBES = {
     "esp.3": (1, 2),  # Primera Federación: Group 1 and Group 2
 }
+
+
+
+
+# Verified 2026/27 Spanish current-division roster fallback.
+# This is competition-membership metadata only, not a team-strength rating.
+# The list must be refreshed when the 2027/28 official divisions are published.
+_CURRENT_SEASON_START = date(2026, 7, 1)
+_CURRENT_SEASON_END = date(2027, 6, 30)
+_CURRENT_SEASON_TEAM_LEAGUES = {}
+
+
+def _register_current_season_teams(league: str, names: tuple[str, ...]) -> None:
+    for name in names:
+        key = _normalise_label(name)
+        if key:
+            _CURRENT_SEASON_TEAM_LEAGUES[key] = league
+
+
+_register_current_season_teams("la liga", (
+    "Barcelona", "FC Barcelona", "Real Madrid", "Atletico Madrid",
+    "Atletico de Madrid", "Atletico Madrid CF", "Real Betis", "Sevilla",
+    "Sevilla FC", "Real Sociedad", "Athletic Club", "Athletic Bilbao",
+    "Villarreal", "Villarreal CF", "Deportivo Alaves", "Alaves",
+    "Racing Club", "Racing Santander", "CA Osasuna", "Osasuna",
+    "RC Deportivo", "Deportivo La Coruna", "Rayo Vallecano",
+    "RCD Espanyol", "Espanyol", "Valencia", "Valencia CF",
+    "Celta", "Celta Vigo", "Levante", "Levante UD", "Getafe",
+    "Getafe CF", "Elche", "Elche CF", "Malaga", "Malaga CF",
+    "Malaga Club de Futbol",
+))
+
+_register_current_season_teams("primera federacion", (
+    # Group 1 — official 2026/27 RFEF composition.
+    "AD Merida", "Arenas Club", "Athletic Club B", "Athletic Bilbao B",
+    "Barakaldo CF", "CD Coria", "CD Extremadura", "CD Lugo",
+    "CD Mirandes", "CP Cacereno", "CyD Leonesa", "Cultural Leonesa",
+    "Pontevedra CF", "Racing Club Ferrol", "Racing de Ferrol",
+    "RC Deportivo Fabril", "Deportivo Fabril", "Real Aviles Industrial",
+    "Real Union Club", "SD Ponferradina", "UD Logrones",
+    "UD Ourense", "Unionistas de Salamanca CF", "Unionistas CF",
+    "Zamora CF",
+    # Group 2 — official 2026/27 RFEF composition.
+    "AD Alcorcon", "Aguilas FC", "Algeciras CF", "Antequera CCF",
+    "Antequera CF", "Atletico Madrileno", "CD Teruel", "CE Europa",
+    "Club Esportiu Europa", "CE Europa FC", "CF Rayo Majadahonda",
+    "FC Cartagena", "Gimnastic de Tarragona", "Gimnastic Tarragona",
+    "Hercules de Alicante CF", "Hercules CF", "Juventud de Torremolinos CF",
+    "Juventud Torremolinos CF", "Real Jaen CF", "Real Madrid Castilla",
+    "Real Murcia CF", "Real Zaragoza", "SD Huesca", "UD Ibiza",
+    "UE Sant Andreu", "Villarreal CF B", "Villarreal B",
+))
+
+
+def current_domestic_elo_league_for_team(
+    team_name: Any,
+    target_date: Any,
+) -> Optional[str]:
+    """Resolve current-season division from a dated official roster registry.
+
+    This fallback is only active inside the 2026/27 season. It must not be used
+    for historical backtests or future seasons without a refreshed roster list.
+    """
+    if not team_name or target_date is None:
+        return None
+    try:
+        if isinstance(target_date, datetime):
+            target_day = target_date.date()
+        elif isinstance(target_date, date):
+            target_day = target_date
+        else:
+            target_day = date.fromisoformat(str(target_date).strip()[:10])
+    except (TypeError, ValueError):
+        return None
+    if not (_CURRENT_SEASON_START <= target_day <= _CURRENT_SEASON_END):
+        return None
+    return _CURRENT_SEASON_TEAM_LEAGUES.get(_normalise_label(team_name))
 
 
 def espn_team_lookup_query_variants(league_slug: str) -> list[str]:
@@ -195,7 +272,10 @@ def schedule_event_competition_slug(
             season.get("name"),
             season.get("displayName"),
             season.get("shortName"),
+            season.get("abbreviation"),
         ))
+    elif isinstance(season, str):
+        candidates.append(season)
     candidates.extend((
         event.get("seasonName"),
         event.get("competitionName"),

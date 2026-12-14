@@ -36,6 +36,7 @@ from recent_form_utils import (
     competition_slug_from_label, recent_fixture_key, recent_competition_weight,
     is_recent_domestic_assignment_fresh, schedule_event_competition_slug,
     resolve_espn_team_id_from_payload, espn_team_lookup_query_variants,
+    current_domestic_elo_league_for_team,
 )
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -101,7 +102,7 @@ _TEAM_SCHEDULE_CACHE_TTL = timedelta(minutes=20)
 _TEAM_SCHEDULE_CACHE_LOCKS: Dict[str, asyncio.Lock] = {}
 _TEAM_ID_CACHE: Dict[str, Tuple[datetime, str]] = {}
 _TEAM_ID_CACHE_POSITIVE_TTL = timedelta(hours=12)
-_TEAM_ID_CACHE_NEGATIVE_TTL = timedelta(minutes=45)
+_TEAM_ID_CACHE_NEGATIVE_TTL = timedelta(minutes=10)
 
 # The Elo layer is a slow pre-match prior rebuilt from normalized historical results.
 # It is intentionally process-cached and never writes to the existing learning tables.
@@ -3463,6 +3464,7 @@ async def _resolve_espn_team_id(
         if now_utc - cached[0] < ttl:
             return cached[1]
     resolved = ""
+    successful_roster_response = False
     try:
         # Some lower-division competitions are split into groups. ESPN's default
         # teams list can omit an entire group, so probe the documented group
@@ -3473,6 +3475,7 @@ async def _resolve_espn_team_id(
                 resp = await client.get(url, timeout=5.0, headers=ESPN_HEADERS)
                 if resp.status_code != 200:
                     continue
+                successful_roster_response = True
                 resolved = resolve_espn_team_id_from_payload(resp.json(), team_name)
                 if resolved:
                     break
@@ -3480,7 +3483,10 @@ async def _resolve_espn_team_id(
                 continue
     except Exception:
         resolved = ""
-    _TEAM_ID_CACHE[cache_key] = (now_utc, resolved)
+    # Do not convert a temporary provider/network failure into a 10-minute
+    # negative team-identity cache entry.
+    if resolved or successful_roster_response:
+        _TEAM_ID_CACHE[cache_key] = (now_utc, resolved)
     if len(_TEAM_ID_CACHE) > 4000:
         stale = [
             key for key, (cached_at, value) in _TEAM_ID_CACHE.items()
@@ -3975,6 +3981,18 @@ async def fetch_team_recent_form(
         ):
             latest_domestic = (row_dt, current_elo_league, stored_slug)
             latest_domestic_source = "stored_domestic_fixture"
+
+    # ESPN's all-team feed can omit a lower-division competition label, and
+    # a grouped roster endpoint can temporarily fail to resolve the club ID.
+    # For current predictions only, use the dated official 2026/27 roster
+    # registry as competition-membership evidence (never as a strength rating).
+    if allow_current_roster_evidence:
+        registry_league = current_domestic_elo_league_for_team(team_name, cutoff_dt)
+        if registry_league:
+            latest_domestic = (
+                cutoff_dt, registry_league, "current_season_official_roster"
+            )
+            latest_domestic_source = "official_current_season_roster_registry"
 
     if not completed:
         if latest_domestic is None:
