@@ -5869,6 +5869,57 @@ async def execute_single_match_update(
         "clock_seconds": clock_seconds,
         "clock_observed_at": now_utc.isoformat(),
     }
+    # If the global snapshot batch missed this match (e.g. Supabase timeout),
+    # verify the indexed FULLTIME idempotency key before paying for another AI call.
+    # Fail closed on lookup errors: the next tick can retry when Supabase recovers.
+    if (
+        need_summary
+        and norm_status == "FINISHED"
+        and narrative_mode == "FULLTIME"
+        and not is_manual_force
+    ):
+        try:
+            fulltime_guard_resp = await client.get(
+                f"{SUPABASE_URL}/rest/v1/prediction_snapshots",
+                params={
+                    "select": "id",
+                    "match_id": f"eq.{match_id}",
+                    "top_scores->_dfis_meta->>auto_dedupe_key": "eq.postmatch_fulltime",
+                    "limit": "1",
+                },
+                headers=supa_headers(),
+            )
+            if fulltime_guard_resp.status_code != 200:
+                raise RuntimeError(
+                    f"FULLTIME idempotency lookup HTTP {fulltime_guard_resp.status_code}: "
+                    f"{fulltime_guard_resp.text[:240]}"
+                )
+            if fulltime_guard_resp.json():
+                print(
+                    f"[FULLTIME_DEDUPE] existing automatic report found; skip AI regeneration for {match_id}",
+                    flush=True,
+                )
+                try:
+                    state_resp = await client.patch(
+                        f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_id}",
+                        headers=supa_headers(),
+                        json=clock_patch,
+                    )
+                    state_resp.raise_for_status()
+                except Exception as state_exc:
+                    print(
+                        f"[FULLTIME_DEDUPE] final status sync failed for {match_id}: "
+                        f"{type(state_exc).__name__}: {state_exc}",
+                        flush=True,
+                    )
+                return None
+        except Exception as guard_exc:
+            print(
+                f"[FULLTIME_DEDUPE] lookup failed; skip AI generation for {match_id}: "
+                f"{type(guard_exc).__name__}: {guard_exc}",
+                flush=True,
+            )
+            return None
     # Lightweight ticks still persist the clock immediately. Full prediction
     # ticks merge this clock payload into the model-state PATCH below, avoiding
     # two separate writes to the same matches_history row on every live update.
@@ -6848,6 +6899,10 @@ async def execute_single_match_update(
         elif narrative_mode == "PREMATCH_CYCLE":
             cycle_anchor = str((latest_prematch_auto or {}).get("created_at") or "initial")
             meta_payload["auto_dedupe_key"] = f"prematch_cycle:{cycle_anchor}"
+        elif narrative_mode == "FULLTIME":
+            # One automatic post-match report per match, protected by the existing
+            # prediction_snapshots_auto_dedupe_key_uidx across workers/restarts.
+            meta_payload["auto_dedupe_key"] = "postmatch_fulltime"
     meta_payload.update(pxg_payload)
     meta_payload.update(bayes_creation_payload)
     meta_payload.update(pressure_payload)
