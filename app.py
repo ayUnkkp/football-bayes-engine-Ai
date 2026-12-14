@@ -4981,7 +4981,7 @@ async def backfill_recent_player_performances(
             feature_data.get("player_performance_backfill_attempted_at")
             or feature_data.get("player_performance_collected_at")
         )
-        if attempted and parser_version == "espn-rosters-v3" and not is_manchester_city:
+        if attempted and not forced_refresh:
             try:
                 attempted_at = _parse_iso_utc(str(attempted))
                 if attempted_at and now_utc - attempted_at < timedelta(hours=6):
@@ -5743,6 +5743,7 @@ async def execute_single_match_update(
             json=new_row,
         )
         prev_match = new_row
+        existing_matches[match_id] = prev_match
 
     need_summary = False
     trigger_reason = ""
@@ -6896,6 +6897,10 @@ async def execute_single_match_update(
     )
     ensure_successful_writes((("matches_history patch", match_response),), match_id)
 
+    if match_id not in existing_snaps:
+        existing_snaps[match_id] = []
+    existing_snaps[match_id].append(snap_row)
+
     learned_summary = None
     if norm_status == "FINISHED" and ratings_map is not None:
         prev_match["status"] = "FINISHED"
@@ -7912,23 +7917,6 @@ async def _run_tick_impl():
                 except Exception as patch_exc:
                     errors.append(f"learning retry throttle {match_id} err: {type(patch_exc).__name__}")
 
-        # Player-stat backfill is tied to actual post-match retry work, not every minute.
-        if pending_finished:
-            player_backfill_result = await backfill_recent_player_performances(
-                client=client,
-                now_utc=now_utc,
-                existing_matches=existing_matches,
-                existing_snaps=existing_snaps,
-                ratings_map=ratings_map,
-            )
-            if player_backfill_result.get("attempted"):
-                print("DFIS_PLAYER_PERFORMANCE_BACKFILL", {
-                    "attempted": player_backfill_result.get("attempted"),
-                    "collected_matches": player_backfill_result.get("collected_matches"),
-                    "player_rows": player_backfill_result.get("player_rows"),
-                    "failed": player_backfill_result.get("failed"),
-                }, flush=True)
-
         # Due event updates only. Non-due fixtures have already been synchronized above.
         for match_id in sorted(full_due_ids):
             item = event_records.get(match_id)
@@ -7958,6 +7946,23 @@ async def _run_tick_impl():
                     )
             except Exception as exc:
                 errors.append(f"event {match_id} err: {type(exc).__name__}: {exc}")
+
+        # Backfill recent player rows only on a real model/learning pass, never on
+        # scheduler-only ticks. Each match has its own six-hour attempt cooldown.
+        player_backfill_result = await backfill_recent_player_performances(
+            client=client,
+            now_utc=now_utc,
+            existing_matches=existing_matches,
+            existing_snaps=existing_snaps,
+            ratings_map=ratings_map,
+        )
+        if player_backfill_result.get("attempted"):
+            print("DFIS_PLAYER_PERFORMANCE_BACKFILL", {
+                "attempted": player_backfill_result.get("attempted"),
+                "collected_matches": player_backfill_result.get("collected_matches"),
+                "player_rows": player_backfill_result.get("player_rows"),
+                "failed": player_backfill_result.get("failed"),
+            }, flush=True)
 
         # Any pending match first seen on this tick but omitted from scoreboard execution
         # remains in the next 10-minute retry window; no large response body is returned.
