@@ -413,3 +413,100 @@ class HistoryEloSourceTests(unittest.TestCase):
             },
         ])
         self.assertEqual(rows, [])
+
+
+class CrossTierCupGoalDifferenceTests(unittest.TestCase):
+    def test_fresh_spanish_tier_assignments_use_empirical_cup_goal_difference(self):
+        data = {
+            "teams": {
+                "real zaragoza": {
+                    "name": "Real Zaragoza",
+                    "rating": 1433.6,
+                    "team_rating": 1433.6,
+                    "league": "segunda division",
+                    "matches": 524,
+                    "last_match_at": "2025-11-02T12:00:00+00:00",
+                    "league_last_match_at": "2025-11-02T12:00:00+00:00",
+                },
+                "barcelona": {
+                    "name": "Barcelona",
+                    "rating": 1773.4,
+                    "team_rating": 1773.4,
+                    "league": "la liga",
+                    "matches": 124,
+                    "last_match_at": "2026-12-12T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-12T12:00:00+00:00",
+                },
+            },
+            "league_offsets": {},
+            "league_pair_cross_games": {},
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.406, 1.349, "Real Zaragoza", "Barcelona", data,
+            target_date="2026-12-15T20:00:00+00:00",
+            current_league_overrides={
+                "Real Zaragoza": "primera federacion",
+                "Barcelona": "la liga",
+            },
+        )
+
+        self.assertTrue(result["diagnostics"]["applied"])
+        self.assertEqual(
+            result["diagnostics"]["adjustment_method"],
+            "historical_cup_elo_goal_difference",
+        )
+        self.assertTrue(result["diagnostics"]["same_country_tier_pair"])
+        self.assertEqual(result["diagnostics"]["home_domestic_tier"], 3)
+        self.assertEqual(result["diagnostics"]["away_domestic_tier"], 1)
+        self.assertEqual(result["diagnostics"]["domestic_tier_gap"], 2)
+        self.assertEqual(
+            result["diagnostics"]["cross_league_confidence_source"],
+            "same_country_tier_hierarchy",
+        )
+        self.assertGreater(result["diagnostics"]["cup_goal_diff_blend_weight"], 0.80)
+        self.assertLess(result["lambda_home"], 0.60)
+        self.assertGreater(result["lambda_away"], 2.20)
+        self.assertAlmostEqual(
+            result["lambda_home"] + result["lambda_away"], 2.755, places=6
+        )
+        self.assertLess(
+            result["diagnostics"]["target_goal_difference"], -1.70
+        )
+
+    def test_stale_assignment_without_both_current_clubs_does_not_use_tier_fallback(self):
+        data = {
+            "teams": {
+                "real zaragoza": {
+                    "name": "Real Zaragoza",
+                    "rating": 1433.6,
+                    "team_rating": 1433.6,
+                    "league": "segunda division",
+                    "matches": 524,
+                    "last_match_at": "2025-11-02T12:00:00+00:00",
+                    "league_last_match_at": "2025-11-02T12:00:00+00:00",
+                },
+                "barcelona": {
+                    "name": "Barcelona",
+                    "rating": 1773.4,
+                    "team_rating": 1773.4,
+                    "league": "la liga",
+                    "matches": 124,
+                    "last_match_at": "2026-12-12T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-12T12:00:00+00:00",
+                },
+            },
+            "league_offsets": {},
+            "league_pair_cross_games": {},
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.406, 1.349, "Real Zaragoza", "Barcelona", data,
+            target_date="2026-12-15T20:00:00+00:00",
+            current_league_overrides={"Real Zaragoza": "primera federacion"},
+        )
+        self.assertFalse(result["diagnostics"]["applied"])
+        self.assertEqual(
+            result["diagnostics"]["reason"],
+            "current_league_transition_not_connected",
+        )
+
+
