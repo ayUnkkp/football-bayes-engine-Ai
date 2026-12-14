@@ -67,7 +67,10 @@ EXTRA_LEAGUES = [
     ("fra.coupe_de_france", "法国杯"),
 ]
 
-ALL_SEARCH_LEAGUES = LEAGUES + EXTRA_LEAGUES
+# All 14 configured competitions are polled by the automatic scheduler.
+# Keep the original LEAGUES / EXTRA_LEAGUES groups for clear configuration.
+SCHEDULED_LEAGUES = LEAGUES + EXTRA_LEAGUES
+ALL_SEARCH_LEAGUES = SCHEDULED_LEAGUES
 LEAGUE_CN_TO_SLUG = {cn: slug for slug, cn in ALL_SEARCH_LEAGUES}
 
 ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports/soccer"
@@ -7560,7 +7563,7 @@ async def _force_match_update_impl(
             try:
                 m_dt = _parse_iso_utc(str(db_row["match_date"]))
                 single_days = [(m_dt + timedelta(days=d)).strftime("%Y%m%d") for d in (0, -1, 1)]
-                for league_slug, league_cn in ordered_leagues[:7]:
+                for league_slug, league_cn in ordered_leagues:
                     for d_str in single_days:
                         try:
                             sb_url = f"{ESPN_BASE}/{league_slug}/scoreboard?dates={d_str}"
@@ -7802,7 +7805,7 @@ async def _run_tick_impl():
                 return league_slug, league_cn, league_ok, events_by_id, last_err
 
         league_results = await asyncio.gather(
-            *[fetch_league_events(slug, cn) for slug, cn in LEAGUES]
+            *[fetch_league_events(slug, cn) for slug, cn in SCHEDULED_LEAGUES]
         )
 
         event_records: Dict[str, Dict[str, Any]] = {}
