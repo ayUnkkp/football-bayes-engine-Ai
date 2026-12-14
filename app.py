@@ -3604,11 +3604,12 @@ async def fetch_team_recent_form(
         *(_fetch_schedule_events(slg) for slg in slugs_to_check)
     )
     schedule_labels = {
-        "esp.1": "西甲", "esp.2": "西乙", "esp.3": "西班牙第三级",
-        "eng.1": "英超", "eng.2": "英冠", "eng.3": "英甲", "eng.4": "英乙",
-        "ita.1": "意甲", "ita.2": "意乙", "ita.3": "意丙",
-        "ger.1": "德甲", "ger.2": "德乙", "ger.3": "德丙",
-        "fra.1": "法甲", "fra.2": "法乙", "fra.3": "法国第三级",
+        "esp.1": "西甲", "esp.2": "西乙",
+        "eng.1": "英超", "eng.2": "英冠", "eng.3": "英甲",
+        "eng.4": "英乙", "eng.5": "英格兰全国联赛",
+        "ita.1": "意甲", "ita.2": "意乙",
+        "ger.1": "德甲", "ger.2": "德乙",
+        "fra.1": "法甲", "fra.2": "法乙",
         "uefa.champions": "欧冠", "uefa.europa": "欧联",
     }
 
