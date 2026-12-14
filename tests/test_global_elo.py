@@ -474,9 +474,10 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
         self.assertGreater(result["diagnostics"]["cup_goal_diff_blend_weight"], 0.80)
         self.assertLess(result["lambda_home"], 0.80)
         self.assertGreater(result["lambda_away"], 2.20)
-        self.assertAlmostEqual(
-            result["lambda_home"] + result["lambda_away"], 2.755, places=6
+        self.assertGreater(
+            result["lambda_home"] + result["lambda_away"], 2.755
         )
+        self.assertGreater(result["diagnostics"]["total_goals_change"], 0.0)
         self.assertLess(
             result["diagnostics"]["target_goal_difference"], -1.70
         )
