@@ -7993,15 +7993,3 @@ async def run_tick():
         }
     async with _match_update_lock:
         return await _run_tick_impl()
-
-@app.get("/tick")
-@app.post("/tick")
-async def run_tick():
-    if _match_update_lock.locked():
-        return {
-            "status": "skipped",
-            "reason": "another DFIS match update is already running",
-            "triggered_count": 0,
-        }
-    async with _match_update_lock:
-        return await _run_tick_impl()
