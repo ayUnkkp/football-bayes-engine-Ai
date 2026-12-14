@@ -20,7 +20,7 @@ class AutomaticLiveUpdateTests(unittest.TestCase):
         args.update(overrides)
         return select_automatic_live_update(**args)
 
-    def test_halftime_report_takes_priority_over_first_half_events_and_45_minute_node(self):
+    def test_new_event_is_persisted_before_halftime_report_and_45_minute_node(self):
         result = self.select(
             norm_status="PAUSED",
             new_event_reason="进球战况更新",
@@ -28,7 +28,7 @@ class AutomaticLiveUpdateTests(unittest.TestCase):
             periodic_live_tick=True,
             due_periodic_node=45,
         )
-        self.assertEqual(result, ("中场复盘与下半场预测", "HALFTIME"))
+        self.assertEqual(result, ("进球战况更新", "LIVE_TICK"))
 
     def test_halftime_report_is_not_repeated_after_completion(self):
         result = self.select(
@@ -38,10 +38,19 @@ class AutomaticLiveUpdateTests(unittest.TestCase):
         )
         self.assertIsNone(result)
 
-    def test_late_first_half_event_is_included_in_halftime_snapshot(self):
+    def test_late_first_half_event_is_emitted_before_halftime_snapshot(self):
         result = self.select(
             norm_status="PAUSED",
             new_event_reason="黄牌警告战况更新",
+        )
+        self.assertEqual(result, ("黄牌警告战况更新", "LIVE_TICK"))
+
+    def test_halftime_report_is_emitted_on_following_poll_after_event(self):
+        result = self.select(
+            norm_status="PAUSED",
+            new_event_reason=None,
+            halftime_completed=False,
+            score_changed=False,
         )
         self.assertEqual(result, ("中场复盘与下半场预测", "HALFTIME"))
 
