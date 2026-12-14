@@ -6,6 +6,7 @@ from recent_form_utils import (
     recent_competition_weight,
     recent_fixture_key,
     related_recent_schedule_slugs,
+    is_recent_domestic_assignment_fresh,
 )
 from datetime import datetime, timezone
 
@@ -31,6 +32,16 @@ class RecentFormUtilityTests(unittest.TestCase):
         self.assertEqual(recent_competition_weight("esp.copa_del_rey", "esp.3"), 1.05)
         self.assertEqual(recent_competition_weight("esp.copa_del_rey", "uefa.champions"), 0.88)
         self.assertEqual(recent_competition_weight("esp.copa_del_rey", "esp.copa_del_rey"), 1.18)
+
+
+    def test_old_domestic_fixture_does_not_claim_current_division(self):
+        target = datetime(2026, 12, 15, tzinfo=timezone.utc)
+        self.assertTrue(is_recent_domestic_assignment_fresh(
+            datetime(2026, 12, 12, tzinfo=timezone.utc), target
+        ))
+        self.assertFalse(is_recent_domestic_assignment_fresh(
+            datetime(2026, 5, 1, tzinfo=timezone.utc), target
+        ))
 
     def test_fixture_identity_normalizes_accents_and_case(self):
         kickoff = datetime(2026, 12, 12, 17, 30, tzinfo=timezone.utc)
