@@ -69,7 +69,7 @@ _DFIS_LIVE_DATA_CACHE_LOCK = asyncio.Lock()
 # Per-match writes are applied to this cache during the day; live polling should
 # not repeatedly decode the 5,000-row archive and historical snapshots.
 _DFIS_LIVE_DATA_CACHE_TTL = timedelta(hours=26)
-_DFIS_NIGHTLY_REFRESH_DATE: Optional[str] = None
+_DFIS_NIGHTLY_ATTEMPT_DATE: Optional[str] = None
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_KEY") or os.getenv("SUPABASE_KEY", "")
@@ -6486,9 +6486,9 @@ def _should_run_nightly_maintenance(
     *,
     scoreboard_complete: bool,
     has_live_matches: bool,
-    completed_local_date: Optional[str],
+    attempted_local_date: Optional[str],
 ) -> bool:
-    """Run the full historical refresh once during the Rome 00:00-02:59 window.
+    """Run the full historical refresh at most once during the Rome 00:00-02:59 window.
 
     Never infer that there are no live matches when one or more scoreboard
     sources failed; the nightly task requires a complete scoreboard scan.
@@ -6499,7 +6499,7 @@ def _should_run_nightly_maintenance(
     if current.tzinfo is None:
         current = current.replace(tzinfo=timezone.utc)
     local_now = current.astimezone(_GLOBAL_ELO_TIMEZONE)
-    return 0 <= local_now.hour < 3 and completed_local_date != local_now.date().isoformat()
+    return 0 <= local_now.hour < 3 and attempted_local_date != local_now.date().isoformat()
 
 
 async def fetch_existing_data(
@@ -8668,7 +8668,7 @@ def _minimal_scoreboard_state(ev: Dict[str, Any], league_cn: str, now_utc: datet
 
 
 async def _run_tick_impl():
-    global _DFIS_NIGHTLY_REFRESH_DATE
+    global _DFIS_NIGHTLY_ATTEMPT_DATE
     now_utc = datetime.now(timezone.utc)
     if not SUPABASE_URL or not SUPABASE_KEY:
         return {
@@ -8765,9 +8765,12 @@ async def _run_tick_impl():
             now_utc,
             scoreboard_complete=scoreboard_complete,
             has_live_matches=has_live_matches,
-            completed_local_date=_DFIS_NIGHTLY_REFRESH_DATE,
+            attempted_local_date=_DFIS_NIGHTLY_ATTEMPT_DATE,
         ):
             local_refresh_date = now_utc.astimezone(_GLOBAL_ELO_TIMEZONE).date().isoformat()
+            # Record the attempt before starting the expensive read. A failed
+            # refresh must not launch another archive/Elo replay on every tick.
+            _DFIS_NIGHTLY_ATTEMPT_DATE = local_refresh_date
             try:
                 _, _, refreshed_ratings = await fetch_existing_data(
                     client,
@@ -8775,7 +8778,6 @@ async def _run_tick_impl():
                     force_refresh=True,
                     refresh_elo=True,
                 )
-                _DFIS_NIGHTLY_REFRESH_DATE = local_refresh_date
                 elo_data = refreshed_ratings.get("_global_elo") or {}
                 elo_cache_local_date = (
                     _GLOBAL_ELO_CACHE_AT.astimezone(_GLOBAL_ELO_TIMEZONE).date().isoformat()
