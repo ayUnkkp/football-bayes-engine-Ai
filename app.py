@@ -3684,6 +3684,7 @@ async def fetch_team_recent_form(
                 "is_home": is_home,
                 "opp_name": opp_name,
                 "match_id": str((db_m or {}).get("match_id") or f"espn_{ev_id}"),
+                "source": "espn",
                 "rotated_count": rot_cnt,
                 "has_red": has_red,
             })
@@ -3749,6 +3750,7 @@ async def fetch_team_recent_form(
             "line": f"[DFIS历史·{stored_competition or '已存档赛事'}] {team_name}{venue_cn} {gf}:{ga} {opp_name}",
             "gf": gf, "ga": ga, "slug": stored_slug,
             "is_home": is_home, "opp_name": opp_name,
+            "match_id": row_match_id, "source": "dfis_history",
             "rotated_count": rot_cnt, "has_red": has_red,
         })
         db_rows_used += 1
@@ -3770,8 +3772,9 @@ async def fetch_team_recent_form(
         ratings_map=ratings_map,
     )
     result["matches_used"] = min(5, len(completed))
+    has_espn_rows = any(x.get("source") == "espn" for x in completed)
     result["source"] = (
-        "espn+dfis_history" if db_rows_used and any(x.get("slug") != "db_history" for x in completed)
+        "espn+dfis_history" if db_rows_used and has_espn_rows
         else ("dfis_history" if db_rows_used else "espn")
     )
     result["db_history_matches_used"] = db_rows_used
