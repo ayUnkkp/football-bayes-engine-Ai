@@ -28,7 +28,11 @@ from lead_fragility import lead_fragility_features
 from snapshot_persistence import ensure_successful_writes
 from team_identity import (
     build_team_alias_map, canonical_team_key, canonical_team_name,
-    merge_team_rating_rows,
+    merge_team_rating_rows, normalize_team_name,
+)
+from team_lifecycle import (
+    football_season_window, is_domestic_tier_slug,
+    observed_name_matches_identity, provider_identity_cache_key,
 )
 from live_update_scheduler import select_automatic_live_update
 from player_performance import extract_player_match_performances, build_archived_player_profiles
@@ -50,7 +54,7 @@ from recent_form_utils import (
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="DFIS Football Narrative Engine", version="4.2.0")
+app = FastAPI(title="DFIS Football Narrative Engine", version="4.3.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -125,6 +129,14 @@ _TEAM_SCHEDULE_CACHE_LOCKS: Dict[str, asyncio.Lock] = {}
 _TEAM_ID_CACHE: Dict[str, Tuple[datetime, str]] = {}
 _TEAM_ID_CACHE_POSITIVE_TTL = timedelta(hours=12)
 _TEAM_ID_CACHE_NEGATIVE_TTL = timedelta(minutes=10)
+
+# Provider identity and domestic-tier metadata are deliberately separate from
+# the prediction/learning caches. A short TTL avoids per-tick Supabase reads.
+_TEAM_PROVIDER_IDENTITY_CACHE: Dict[str, Tuple[datetime, Dict[str, Any]]] = {}
+_TEAM_PROVIDER_IDENTITY_CACHE_TTL = timedelta(hours=12)
+_TEAM_DOMESTIC_MEMBERSHIP_CACHE: Dict[str, Tuple[datetime, Optional[Dict[str, Any]]]] = {}
+_TEAM_DOMESTIC_MEMBERSHIP_CACHE_TTL = timedelta(hours=6)
+_TEAM_IDENTITY_REGISTRY_LOCK = asyncio.Lock()
 _INJURY_REPORT_CACHE: Dict[str, Tuple[datetime, List[Dict[str, Any]]]] = {}
 _INJURY_REPORT_CACHE_TTL = timedelta(minutes=15)
 
@@ -281,6 +293,398 @@ def supa_headers() -> Dict[str, str]:
         "Content-Type": "application/json",
         "Prefer": "return=representation",
     }
+
+
+async def _fetch_team_row_by_id(
+    client: httpx.AsyncClient, team_id: str
+) -> Optional[Dict[str, Any]]:
+    response = await client.get(
+        f"{SUPABASE_URL}/rest/v1/teams",
+        params={"select": "team_id,canonical_name,identity_status",
+                "team_id": f"eq.{team_id}", "limit": "1"},
+        headers=supa_headers(),
+    )
+    response.raise_for_status()
+    rows = response.json() if response.content else []
+    return rows[0] if isinstance(rows, list) and len(rows) == 1 else None
+
+
+async def _get_or_create_team_entity(
+    client: httpx.AsyncClient,
+    canonical_name: str,
+    identity_status: str,
+) -> Optional[Dict[str, Any]]:
+    if not canonical_name:
+        return None
+    response = await client.get(
+        f"{SUPABASE_URL}/rest/v1/teams",
+        params={"select": "team_id,canonical_name,identity_status",
+                "canonical_name": f"eq.{canonical_name}", "limit": "2"},
+        headers=supa_headers(),
+    )
+    response.raise_for_status()
+    rows = response.json() if response.content else []
+    if isinstance(rows, list) and len(rows) == 1:
+        return rows[0]
+    if isinstance(rows, list) and len(rows) > 1:
+        return None
+
+    create_response = await client.post(
+        f"{SUPABASE_URL}/rest/v1/teams",
+        headers={
+            **supa_headers(),
+            "Prefer": "resolution=ignore-duplicates,return=representation",
+        },
+        json={"canonical_name": canonical_name, "identity_status": identity_status},
+    )
+    if create_response.status_code not in (200, 201):
+        if create_response.status_code not in (409, 422):
+            create_response.raise_for_status()
+    created = create_response.json() if create_response.content else []
+    if isinstance(created, list) and len(created) == 1:
+        return created[0]
+
+    verify_response = await client.get(
+        f"{SUPABASE_URL}/rest/v1/teams",
+        params={"select": "team_id,canonical_name,identity_status",
+                "canonical_name": f"eq.{canonical_name}", "limit": "2"},
+        headers=supa_headers(),
+    )
+    verify_response.raise_for_status()
+    verified = verify_response.json() if verify_response.content else []
+    return verified[0] if isinstance(verified, list) and len(verified) == 1 else None
+
+
+async def _get_provider_team_mapping(
+    client: httpx.AsyncClient, namespace: str, external_id: str
+) -> List[Dict[str, Any]]:
+    response = await client.get(
+        f"{SUPABASE_URL}/rest/v1/provider_team_identities",
+        params={
+            "select": "team_id,observed_name,identity_method",
+            "provider": "eq.espn",
+            "namespace": f"eq.{namespace}",
+            "provider_team_id": f"eq.{external_id}",
+            "limit": "2",
+        },
+        headers=supa_headers(),
+    )
+    response.raise_for_status()
+    rows = response.json() if response.content else []
+    return rows if isinstance(rows, list) else []
+
+
+async def _resolve_espn_team_identity(
+    client: httpx.AsyncClient,
+    namespace: str,
+    team_payload: Dict[str, Any],
+    ratings_map: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    team_payload = team_payload if isinstance(team_payload, dict) else {}
+    raw_name = str(team_payload.get("displayName") or team_payload.get("name") or "").strip()
+    external_id = str(team_payload.get("id") or "").strip()
+    if not raw_name or raw_name in {"主队", "客队", "Unknown"} or not external_id:
+        return None
+
+    cache_key = provider_identity_cache_key("espn", namespace, external_id)
+    if not cache_key:
+        return None
+    now = datetime.now(timezone.utc)
+    alias_map = (ratings_map or {}).get("_team_aliases") or {}
+    cached = _TEAM_PROVIDER_IDENTITY_CACHE.get(cache_key)
+    if cached and cached[0] > now:
+        record = dict(cached[1])
+        if (record.get("team_id") and not record.get("identity_conflict")
+                and not observed_name_matches_identity(
+                    raw_name, record.get("canonical_name"), alias_map
+                )):
+            record = {"identity_conflict": True, "canonical_name": raw_name}
+            print("DFIS_TEAM_IDENTITY_CACHE_CONFLICT", {
+                "namespace": namespace, "provider_team_id": external_id,
+                "observed_name": raw_name,
+            })
+    else:
+        mapping_rows = await _get_provider_team_mapping(client, namespace, external_id)
+        if len(mapping_rows) > 1:
+            record = {"identity_conflict": True, "canonical_name": raw_name}
+            print("DFIS_TEAM_IDENTITY_AMBIGUOUS", {
+                "namespace": namespace, "provider_team_id": external_id,
+                "observed_name": raw_name,
+            })
+        elif mapping_rows:
+            mapped_team_id = str(mapping_rows[0].get("team_id") or "")
+            team_row = await _fetch_team_row_by_id(client, mapped_team_id) if mapped_team_id else None
+            canonical = str((team_row or {}).get("canonical_name") or "").strip()
+            if not canonical or not observed_name_matches_identity(raw_name, canonical, alias_map):
+                record = {"identity_conflict": True, "canonical_name": raw_name}
+                print("DFIS_TEAM_IDENTITY_CONFLICT", {
+                    "namespace": namespace, "provider_team_id": external_id,
+                    "mapped_name": canonical, "observed_name": raw_name,
+                })
+            else:
+                record = {
+                    "team_id": mapped_team_id,
+                    "canonical_name": canonical,
+                    "identity_method": "provider_id_confirmed",
+                }
+        else:
+            canonical = canonical_team_name(raw_name, alias_map)
+            is_reviewed_alias = normalize_team_name(raw_name) != normalize_team_name(canonical)
+            team_row = await _get_or_create_team_entity(
+                client,
+                canonical,
+                "verified" if is_reviewed_alias else "provisional",
+            )
+            if not team_row:
+                return None
+            mapped_team_id = str(team_row.get("team_id") or "")
+            if not mapped_team_id:
+                return None
+            method = (
+                "verified_alias" if is_reviewed_alias
+                else ("canonical_existing" if team_row.get("identity_status") == "verified"
+                      else "provisional_name")
+            )
+            insert_response = await client.post(
+                f"{SUPABASE_URL}/rest/v1/provider_team_identities",
+                params={"on_conflict": "provider,namespace,provider_team_id"},
+                headers={
+                    **supa_headers(),
+                    "Prefer": "resolution=ignore-duplicates,return=representation",
+                },
+                json={
+                    "provider": "espn",
+                    "namespace": namespace,
+                    "provider_team_id": external_id,
+                    "team_id": mapped_team_id,
+                    "observed_name": raw_name,
+                    "identity_method": method,
+                    "last_seen_at": now.isoformat(),
+                },
+            )
+            if insert_response.status_code in (200, 201):
+                record = {
+                    "team_id": mapped_team_id,
+                    "canonical_name": canonical,
+                    "identity_method": method,
+                }
+            else:
+                mapping_after_race = await _get_provider_team_mapping(
+                    client, namespace, external_id
+                )
+                if len(mapping_after_race) == 1:
+                    raced_team = await _fetch_team_row_by_id(
+                        client, str(mapping_after_race[0].get("team_id") or "")
+                    )
+                    raced_name = str((raced_team or {}).get("canonical_name") or "")
+                    if raced_name and observed_name_matches_identity(
+                        raw_name, raced_name, alias_map
+                    ):
+                        record = {
+                            "team_id": str(raced_team.get("team_id")),
+                            "canonical_name": raced_name,
+                            "identity_method": "provider_id_confirmed",
+                        }
+                    else:
+                        record = {"identity_conflict": True, "canonical_name": raw_name}
+                else:
+                    insert_response.raise_for_status()
+                    return None
+
+        _TEAM_PROVIDER_IDENTITY_CACHE[cache_key] = (
+            now + _TEAM_PROVIDER_IDENTITY_CACHE_TTL, dict(record)
+        )
+
+    canonical = str(record.get("canonical_name") or "")
+    if canonical and record.get("team_id") and not record.get("identity_conflict"):
+        alias_target = (ratings_map or {}).get("_team_aliases")
+        if isinstance(alias_target, dict):
+            alias_key = normalize_team_name(raw_name)
+            if alias_key and alias_key != normalize_team_name(canonical):
+                alias_target[alias_key] = canonical
+    return record
+
+
+async def _upsert_team_season_membership(
+    client: httpx.AsyncClient,
+    team_id: str,
+    namespace: str,
+    source_date: Any,
+    source: str,
+) -> Optional[Dict[str, Any]]:
+    if not team_id or not is_domestic_tier_slug(namespace):
+        return None
+    try:
+        season, season_start, season_end = football_season_window(source_date)
+    except (TypeError, ValueError):
+        return None
+
+    cache_key = f"{team_id}|{season}"
+    now = datetime.now(timezone.utc)
+    cached = _TEAM_DOMESTIC_MEMBERSHIP_CACHE.get(cache_key)
+    tier_key = elo_league_for_schedule_slug(namespace) or namespace
+    if (cached and cached[0] > now and cached[1]
+            and cached[1].get("namespace") == namespace
+            and cached[1].get("tier_key") == tier_key):
+        return dict(cached[1])
+
+    payload = {
+        "team_id": team_id,
+        "provider": "espn",
+        "namespace": namespace,
+        "season": season,
+        "tier_key": tier_key,
+        "source": str(source or "espn_schedule"),
+        "valid_from": season_start.isoformat(),
+        "valid_to": season_end.isoformat(),
+        "observed_at": now.isoformat(),
+    }
+    response = await client.post(
+        f"{SUPABASE_URL}/rest/v1/team_season_memberships",
+        params={"on_conflict": "team_id,provider,namespace,season"},
+        headers={
+            **supa_headers(),
+            "Prefer": "resolution=merge-duplicates,return=representation",
+        },
+        json=payload,
+    )
+    if response.status_code not in (200, 201):
+        print("DFIS_TEAM_MEMBERSHIP_WRITE_FAILED", {
+            "team_id": team_id, "namespace": namespace,
+            "season": season, "status": response.status_code,
+        })
+        return None
+    record = {
+        "namespace": namespace,
+        "tier_key": tier_key,
+        "observed_at": now.isoformat(),
+        "season": season,
+    }
+    _TEAM_DOMESTIC_MEMBERSHIP_CACHE[cache_key] = (
+        now + _TEAM_DOMESTIC_MEMBERSHIP_CACHE_TTL, record
+    )
+    return record
+
+
+async def _get_team_season_membership(
+    client: httpx.AsyncClient,
+    team_id: str,
+    target_date: Any,
+) -> Optional[Dict[str, Any]]:
+    if not team_id:
+        return None
+    try:
+        season, _, _ = football_season_window(target_date)
+    except (TypeError, ValueError):
+        return None
+    cache_key = f"{team_id}|{season}"
+    now = datetime.now(timezone.utc)
+    cached = _TEAM_DOMESTIC_MEMBERSHIP_CACHE.get(cache_key)
+    if cached and cached[0] > now:
+        return dict(cached[1]) if cached[1] else None
+
+    response = await client.get(
+        f"{SUPABASE_URL}/rest/v1/team_season_memberships",
+        params={
+            "select": "namespace,tier_key,season,observed_at",
+            "team_id": f"eq.{team_id}",
+            "season": f"eq.{season}",
+            "order": "observed_at.desc",
+            "limit": "1",
+        },
+        headers=supa_headers(),
+    )
+    if response.status_code != 200:
+        return None
+    rows = response.json() if response.content else []
+    record = rows[0] if isinstance(rows, list) and rows else None
+    _TEAM_DOMESTIC_MEMBERSHIP_CACHE[cache_key] = (
+        now + _TEAM_DOMESTIC_MEMBERSHIP_CACHE_TTL,
+        dict(record) if record else None,
+    )
+    return dict(record) if record else None
+
+
+async def _ensure_espn_team_lifecycle(
+    client: httpx.AsyncClient,
+    namespace: str,
+    home_team_payload: Dict[str, Any],
+    away_team_payload: Dict[str, Any],
+    kickoff_at: Any,
+    ratings_map: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Optional[Dict[str, Any]]]:
+    """Resolve both fixture clubs and attach current-season domestic evidence.
+
+    This registry is best-effort: a metadata failure never blocks the fixture,
+    prediction, or existing post-match learning pipeline.
+    """
+    empty = {"home": None, "away": None}
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        return empty
+    try:
+        async with _TEAM_IDENTITY_REGISTRY_LOCK:
+            home = await _resolve_espn_team_identity(
+                client, namespace, home_team_payload, ratings_map
+            )
+            away = await _resolve_espn_team_identity(
+                client, namespace, away_team_payload, ratings_map
+            )
+            for record in (home, away):
+                if not record or record.get("identity_conflict"):
+                    continue
+                team_id = str(record.get("team_id") or "")
+                if not team_id:
+                    continue
+                if is_domestic_tier_slug(namespace):
+                    membership = await _upsert_team_season_membership(
+                        client, team_id, namespace, kickoff_at,
+                        source="espn_scoreboard_fixture",
+                    )
+                else:
+                    membership = await _get_team_season_membership(
+                        client, team_id, kickoff_at
+                    )
+                if membership:
+                    record["membership"] = membership
+            return {"home": home, "away": away}
+    except Exception as exc:
+        print("DFIS_TEAM_LIFECYCLE_BEST_EFFORT_ERROR", {
+            "namespace": namespace, "error": f"{type(exc).__name__}: {str(exc)[:180]}",
+        })
+        return empty
+
+
+async def _persist_domestic_membership_from_form(
+    client: httpx.AsyncClient,
+    identity: Optional[Dict[str, Any]],
+    form_result: Dict[str, Any],
+) -> None:
+    if not identity or identity.get("identity_conflict"):
+        return
+    source = str(form_result.get("latest_domestic_assignment_source") or "")
+    if source not in {
+        "actual_scheduled_domestic_fixture",
+        "actual_completed_domestic_fixture",
+        "stored_domestic_fixture",
+    }:
+        return
+    namespace = str(form_result.get("latest_domestic_league_slug") or "")
+    if not is_domestic_tier_slug(namespace):
+        return
+    try:
+        await _upsert_team_season_membership(
+            client,
+            str(identity.get("team_id") or ""),
+            namespace,
+            form_result.get("latest_domestic_match_date"),
+            source=f"espn_team_schedule:{source}",
+        )
+    except Exception as exc:
+        print("DFIS_TEAM_MEMBERSHIP_FORM_SYNC_FAILED", {
+            "team_id": identity.get("team_id"),
+            "namespace": namespace,
+            "error": f"{type(exc).__name__}: {str(exc)[:180]}",
+        })
 
 
 async def sync_finished_match_to_canonical_table(
@@ -3891,6 +4295,9 @@ async def fetch_team_recent_form(
     ratings_map: Optional[Dict[str, Dict[str, Any]]] = None,
     existing_matches: Optional[Dict[str, dict]] = None,
     existing_snaps: Optional[Dict[str, List[dict]]] = None,
+    membership_league: Optional[str] = None,
+    membership_namespace: Optional[str] = None,
+    membership_observed_at: Optional[str] = None,
 ) -> Dict[str, Any]:
     empty_res: Dict[str, Any] = {
         "has_data": False,
@@ -4232,11 +4639,24 @@ async def fetch_team_recent_form(
             latest_domestic = (row_dt, current_elo_league, stored_slug)
             latest_domestic_source = "stored_domestic_fixture"
 
-    # ESPN's all-team feed can omit a lower-division competition label, and
-    # a grouped roster endpoint can temporarily fail to resolve the club ID.
-    # For current predictions only, use the dated official 2026/27 roster
-    # registry as competition-membership evidence (never as a strength rating).
-    if allow_current_roster_evidence:
+    # A season-scoped, provider-observed domestic membership is the durable
+    # fallback for a club seen first in a cup or UEFA fixture. It is valid only
+    # for the same European season and only while the observation is fresh.
+    if (allow_current_roster_evidence and membership_league
+            and membership_namespace and membership_observed_at):
+        membership_dt = _parse_iso_utc(str(membership_observed_at))
+        if is_recent_domestic_assignment_fresh(
+            membership_dt, cutoff_dt, max_age_days=180
+        ):
+            if latest_domestic is None or membership_dt >= latest_domestic[0]:
+                latest_domestic = (
+                    membership_dt, membership_league, membership_namespace
+                )
+                latest_domestic_source = "canonical_team_season_membership"
+
+    # Last-resort dated 2026/27 registry. Real schedule evidence and persisted
+    # provider memberships always take precedence over this static fallback.
+    if allow_current_roster_evidence and latest_domestic is None:
         registry_league = current_domestic_elo_league_for_team(team_name, cutoff_dt)
         if registry_league:
             latest_domestic = (
@@ -7223,6 +7643,18 @@ async def execute_single_match_update(
         norm_status = "SCHEDULED"
 
     match_date = ev.get("date") or comp.get("date") or now_utc.isoformat()
+    team_lifecycle = await _ensure_espn_team_lifecycle(
+        client,
+        league_slug,
+        home_comp.get("team") or {},
+        away_comp.get("team") or {},
+        match_date,
+        ratings_map=ratings_map,
+    )
+    home_identity = team_lifecycle.get("home")
+    away_identity = team_lifecycle.get("away")
+    home_membership = (home_identity or {}).get("membership") or {}
+    away_membership = (away_identity or {}).get("membership") or {}
     prev_match = existing_matches.get(match_id)
     match_snaps = existing_snaps.get(match_id) or []
 
@@ -7595,12 +8027,26 @@ async def execute_single_match_update(
             client, league_slug, home_team_id, home_team, match_date,
             target_is_home=True, ratings_map=ratings_map,
             existing_matches=existing_matches, existing_snaps=existing_snaps,
+            membership_league=home_membership.get("tier_key"),
+            membership_namespace=home_membership.get("namespace"),
+            membership_observed_at=home_membership.get("observed_at"),
         ),
         fetch_team_recent_form(
             client, league_slug, away_team_id, away_team, match_date,
             target_is_home=False, ratings_map=ratings_map,
             existing_matches=existing_matches, existing_snaps=existing_snaps,
+            membership_league=away_membership.get("tier_key"),
+            membership_namespace=away_membership.get("namespace"),
+            membership_observed_at=away_membership.get("observed_at"),
         ),
+    )
+
+    # The all-team schedule can reveal a club's real domestic division even
+    # when the active fixture is in Europe or a cup. Persist only actual
+    # domestic schedule evidence; never infer a tier from a UEFA/cup fixture.
+    await asyncio.gather(
+        _persist_domestic_membership_from_form(client, home_identity, home_form),
+        _persist_domestic_membership_from_form(client, away_identity, away_form),
     )
 
     comp_prof = get_comp_profile(league_slug, league_cn)
