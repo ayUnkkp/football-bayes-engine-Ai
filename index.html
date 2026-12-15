@@ -403,8 +403,13 @@
       if (["ALL", "IN_PLAY", "SCHEDULED", "FINISHED"].includes(saved.currentFilter)) {
         currentFilter = saved.currentFilter;
       }
-      if (typeof saved.selectedMatchDate === "string" && /^\\d{4}-\\d{2}-\\d{2}$/.test(saved.selectedMatchDate)) {
+      if (typeof saved.selectedMatchDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(saved.selectedMatchDate)) {
         selectedMatchDate = saved.selectedMatchDate;
+      } else if (selectedMatchId) {
+        // Compatibility with sessions saved before the date filter existed.
+        const selectedMatch = allMatches.find(match => match.match_id === selectedMatchId);
+        const selectedDate = new Date(selectedMatch?.match_date || "");
+        if (!Number.isNaN(selectedDate.getTime())) selectedMatchDate = getLocalDayKey(selectedDate);
       }
       showArchivedHistory = saved.showArchivedHistory === true;
       mobileDetailOpen = saved.mobileDetailOpen === true && !!selectedMatchId;
@@ -553,7 +558,7 @@
     }
 
     function selectMatchDate(dayKey) {
-      if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(String(dayKey || ""))) return;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dayKey || ""))) return;
       if (selectedMatchDate === dayKey) return;
       selectedMatchDate = dayKey;
       showArchivedHistory = false;
@@ -1163,7 +1168,7 @@
               selectedMatchId = liveFirst.match_id;
             }
             if (["ALL", "IN_PLAY", "SCHEDULED", "FINISHED"].includes(saved.currentFilter)) currentFilter = saved.currentFilter;
-            if (typeof saved.selectedMatchDate === "string" && /^\\d{4}-\\d{2}-\\d{2}$/.test(saved.selectedMatchDate)) selectedMatchDate = saved.selectedMatchDate;
+            if (typeof saved.selectedMatchDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(saved.selectedMatchDate)) selectedMatchDate = saved.selectedMatchDate;
             showArchivedHistory = saved.showArchivedHistory === true;
             mobileDetailOpen = saved.mobileDetailOpen === true && !!selectedMatchId;
             document.querySelectorAll(".filter-btn").forEach(btn => {
