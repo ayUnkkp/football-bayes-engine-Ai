@@ -99,10 +99,14 @@ def _injury_absence_probability(status: Any) -> float:
         return 0.0
     if value == "not out" or value.startswith("not out "):
         return 0.0
-    if any(token in value for token in (
-        "ruled out", " out", "out ", "injured reserve", "long term",
-        "surgery", "unavailable", "will miss", "not expected to play",
-    )):
+    status_tokens = set(value.split())
+    if (
+        "out" in status_tokens
+        or any(token in value for token in (
+            "ruled out", "injured reserve", "long term", "surgery",
+            "unavailable", "will miss", "not expected to play",
+        ))
+    ):
         return 1.0
     if "doubtful" in value or "unlikely" in value:
         return 0.75
