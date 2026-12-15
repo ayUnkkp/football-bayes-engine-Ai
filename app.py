@@ -37,6 +37,7 @@ from team_lifecycle import (
     scheduled_fixture_team_payloads,
 )
 from live_update_scheduler import select_automatic_live_update
+from update_priority import ManualPriorityGate
 from player_performance import extract_player_match_performances, build_archived_player_profiles
 from global_elo import (build_global_elo_ratings, apply_global_elo_lambda_adjustment,
                         build_team_record_lookup, merge_external_elo_results, normalize_history_elo_results,
@@ -66,9 +67,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Prevent overlapping automatic ticks and manual match refreshes in this worker.
-# A database unique index on auto_dedupe_key provides cross-worker write protection.
-_match_update_lock = asyncio.Lock()
+# Manual operations queue ahead of future automatic ticks. An active tick yields
+# only after the current match's writes finish; no database write is interrupted.
+# The gate is worker-local; auto_dedupe_key remains the cross-worker DB safeguard.
+_match_update_gate = ManualPriorityGate()
 
 # Keep one complete mutable working set for the serialized update paths.
 # This is an internal server cache only: the browser's one-shot UI loading and
@@ -9838,10 +9840,7 @@ async def _learn_bootstrap_impl():
 @app.get("/learn-bootstrap")
 @app.post("/learn-bootstrap")
 async def learn_bootstrap():
-    if _match_update_lock.locked():
-        return {"status": "busy", "reason": "another DFIS update is running; retry shortly"}
-    async with _match_update_lock:
-        return await _learn_bootstrap_impl()
+    return await _match_update_gate.run_manual(_learn_bootstrap_impl)
 
 
 async def _force_match_update_impl(
@@ -10028,10 +10027,9 @@ async def force_match_update(
         description="AUTO / PREMATCH_INITIAL / PREMATCH_6H / PREMATCH_INTEL / LINEUP / HALFTIME / FULLTIME / LIVE_TICK",
     ),
 ):
-    if _match_update_lock.locked():
-        return {"status": "busy", "reason": "another DFIS match update is running; retry shortly"}
-    async with _match_update_lock:
-        return await _force_match_update_impl(match_id, mode)
+    return await _match_update_gate.run_manual(
+        lambda: _force_match_update_impl(match_id, mode)
+    )
 
 
 async def _force_player_backfill_impl(match_id: str):
@@ -10070,10 +10068,9 @@ async def _force_player_backfill_impl(match_id: str):
 @app.get("/force-player-backfill/{match_id}")
 @app.post("/force-player-backfill/{match_id}")
 async def force_player_backfill(match_id: str):
-    if _match_update_lock.locked():
-        return {"status": "busy", "reason": "another DFIS update is running; retry shortly"}
-    async with _match_update_lock:
-        return await _force_player_backfill_impl(match_id)
+    return await _match_update_gate.run_manual(
+        lambda: _force_player_backfill_impl(match_id)
+    )
 
 
 def _minimal_scoreboard_state(ev: Dict[str, Any], league_cn: str, now_utc: datetime) -> Optional[Dict[str, Any]]:
@@ -10818,7 +10815,26 @@ async def _run_tick_impl():
             row for row in finished_matches_pending_learning(existing_matches.values())
             if str(row.get("match_id") or "") in retry_pending_ids
         ]
+
+        def _yield_tick_for_manual_update():
+            summary = {
+                "status": "yielded_to_manual",
+                "time": now_utc.isoformat(),
+                "scheduler_only": False,
+                "heavy_data_loaded": True,
+                "matches_scanned": scanned_count,
+                "due_matches": len(full_due_ids),
+                "triggered_count": len(triggered_events),
+                "postmatch_learning_retry_count": len(postmatch_learning_results),
+                "error_count": len(errors),
+                "errors_preview": [str(err)[:180] for err in errors[:3]],
+            }
+            print("DFIS_TICK_YIELDED_TO_MANUAL", summary, flush=True)
+            return summary
+
         for finished_row in pending_finished:
+            if _match_update_gate.manual_pending:
+                return _yield_tick_for_manual_update()
             match_id = str(finished_row["match_id"])
             match_snaps = existing_snaps.get(match_id) or []
             try:
@@ -10845,7 +10861,10 @@ async def _run_tick_impl():
                     errors.append(f"learning retry throttle {match_id} err: {type(patch_exc).__name__}")
 
         # Due event updates only. Non-due fixtures have already been synchronized above.
+        # A queued manual request takes over after the current match completes.
         for match_id in sorted(full_due_ids):
+            if _match_update_gate.manual_pending:
+                return _yield_tick_for_manual_update()
             item = event_records.get(match_id)
             if not item:
                 continue
@@ -10889,6 +10908,10 @@ async def _run_tick_impl():
             except Exception as exc:
                 errors.append(f"event {match_id} err: {type(exc).__name__}: {exc}")
 
+        # Do not start optional maintenance while a manual update is queued.
+        if _match_update_gate.manual_pending:
+            return _yield_tick_for_manual_update()
+
         # Backfill recent player rows only on a real model/learning pass, never on
         # scheduler-only ticks. Each match has its own six-hour attempt cooldown.
         player_backfill_result = await backfill_recent_player_performances(
@@ -10929,12 +10952,7 @@ async def _run_tick_impl():
 @app.get("/tick")
 @app.post("/tick")
 async def run_tick():
-    if _match_update_lock.locked():
-        return {
-            "status": "skipped",
-            "triggered_count": 0,
-        }
-    async with _match_update_lock:
+    async def _run_scheduled_tick():
         # Keep the complete scheduler, prediction and post-match learning work
         # unchanged, but never expose its internal summary through the HTTP body.
         # Full diagnostics remain available in Render application logs.
@@ -10948,26 +10966,26 @@ async def run_tick():
             "error_count": int(summary.get("error_count") or 0),
         }
 
+    # Scheduled ticks are skipped while manual work is queued or in progress.
+    return await _match_update_gate.run_automatic(_run_scheduled_tick)
+
+
+async def _repair_historical_logos_impl():
+    """Run only the finished-match crest backfill; never run prediction or learning."""
+    now_utc = datetime.now(timezone.utc)
+    async with httpx.AsyncClient(timeout=90.0) as client:
+        identity_context = await _load_team_identity_context(client)
+        result = await _backfill_recent_historical_match_logos(
+            client, identity_context, now_utc
+        )
+    return {
+        "operation": "metadata_only_logo_repair",
+        "prediction_changed": False,
+        "learning_changed": False,
+        **result,
+    }
+
 
 @app.get("/repair-historical-logos")
 async def repair_historical_logos():
-    """Run only the finished-match crest backfill; never run prediction or learning."""
-    if _match_update_lock.locked():
-        return {
-            "status": "skipped",
-            "reason": "another DFIS match update is already running",
-            "operation": "metadata_only_logo_repair",
-        }
-    async with _match_update_lock:
-        now_utc = datetime.now(timezone.utc)
-        async with httpx.AsyncClient(timeout=90.0) as client:
-            identity_context = await _load_team_identity_context(client)
-            result = await _backfill_recent_historical_match_logos(
-                client, identity_context, now_utc
-            )
-        return {
-            "operation": "metadata_only_logo_repair",
-            "prediction_changed": False,
-            "learning_changed": False,
-            **result,
-        }
+    return await _match_update_gate.run_manual(_repair_historical_logos_impl)

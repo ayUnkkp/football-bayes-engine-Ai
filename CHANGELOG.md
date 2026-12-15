@@ -1,5 +1,19 @@
 # DFIS Changelog
 
+## Backend scheduler update — 2026-12-15
+
+### Changed
+- Manual match refreshes, player-stat backfills, learning bootstrap and metadata repair now queue instead of immediately failing with a global `busy` response.
+- A queued manual operation pauses new automatic `/tick` runs. An active tick yields after the current match's persistence work is complete, then the manual operation takes the lock.
+- Unprocessed due matches remain eligible for the next scheduled tick; the scheduler resumes automatically after the manual queue drains.
+- Automatic polling cadence, 15-minute live nodes, event-trigger rules, probability calculations, snapshots, ELO and post-match learning logic are unchanged.
+
+### Safety
+- Running writes are not force-cancelled or interrupted mid-match.
+- The priority gate is process-local; existing database deduplication remains responsible for cross-worker duplicate protection.
+
+---
+
 ## V4.01 — 2026-12-15
 
 ### Stable release
