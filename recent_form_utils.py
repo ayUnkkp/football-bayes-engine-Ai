@@ -6,6 +6,8 @@ import unicodedata
 from datetime import date, datetime
 from typing import Any, Optional, Tuple
 
+from team_identity import canonical_team_key
+
 
 # Only list domestic competitions whose ESPN schedule namespaces are documented.
 # Some third-tier leagues are not exposed by ESPN; do not probe guessed slugs.
