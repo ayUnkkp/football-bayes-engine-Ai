@@ -125,7 +125,9 @@ def scheduled_fixture_team_payloads(event_records: Any) -> list[dict]:
         )
         if not kickoff_at:
             continue
+        state_match_id = str(state.get("match_id") or "") if isinstance(state, Mapping) else ""
         fixtures.append({
+            "match_id": state_match_id,
             "namespace": namespace,
             "home_team_payload": home[1],
             "away_team_payload": away[1],
