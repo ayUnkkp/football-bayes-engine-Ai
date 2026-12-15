@@ -75,6 +75,35 @@ class RecentFormUtilityTests(unittest.TestCase):
         self.assertEqual(recent_competition_weight("esp.copa_del_rey", "esp.copa_del_rey"), 1.18)
 
 
+    def test_all_team_feed_classifies_lower_divisions_across_europe(self):
+        target = datetime(2026, 12, 15, tzinfo=timezone.utc)
+        cases = (
+            ("Segunda Federación Group 3", "esp.4", "segunda federacion"),
+            ("Tercera Federación", "esp.5", "tercera federacion"),
+            ("National League North", "eng.6.north", "national league north"),
+            ("Serie D - Girone A", "ita.4", "serie d"),
+            ("Eccellenza Lazio", "ita.5", "eccellenza"),
+            ("Regionalliga West", "ger.4", "regionalliga"),
+            ("Oberliga Bayern", "ger.5", "oberliga"),
+            ("Championnat National 2", "fra.4", "national 2"),
+            ("National 3", "fra.5", "national 3"),
+            ("Eerste Divisie", "ned.2", "eerste divisie"),
+            ("Tweede Divisie", "ned.3", "tweede divisie"),
+            ("Liga Portugal 2", "por.2", "liga portugal 2"),
+            ("Liga 3", "por.3", "liga 3"),
+            ("Scottish League Two", "sco.4", "scottish league two"),
+            ("Challenger Pro League", "bel.2", "challenger pro league"),
+            ("TFF 3. Lig", "tur.4", "tff 3 lig"),
+        )
+        for label, expected_slug, expected_league in cases:
+            with self.subTest(label=label):
+                slug, resolved_label = schedule_event_competition_slug(
+                    {"season": {"name": label}}, fallback_slug="all"
+                )
+                self.assertEqual(slug, expected_slug)
+                self.assertEqual(elo_league_for_schedule_slug(slug), expected_league)
+                self.assertEqual(resolved_label, label)
+
     def test_old_domestic_fixture_does_not_claim_current_division(self):
         target = datetime(2026, 12, 15, tzinfo=timezone.utc)
         self.assertTrue(is_recent_domestic_assignment_fresh(
