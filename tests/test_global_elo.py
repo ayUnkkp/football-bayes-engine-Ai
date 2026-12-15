@@ -635,7 +635,11 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
             result["diagnostics"]["cross_league_confidence_source"],
             "same_country_tier_hierarchy",
         )
-        self.assertGreater(result["diagnostics"]["cup_goal_diff_blend_weight"], 0.80)
+        # This fixture has a verified tier hierarchy but no actual cross-tier
+        # cup bridge, so the structural prior stays moderate rather than
+        # dictating the match outcome.
+        self.assertGreater(result["diagnostics"]["cup_goal_diff_blend_weight"], 0.0)
+        self.assertLessEqual(result["diagnostics"]["cup_goal_diff_blend_weight"], 0.55)
         self.assertLess(result["lambda_home"], 0.80)
         self.assertGreater(result["lambda_away"], 2.20)
         self.assertGreater(
@@ -695,7 +699,10 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
             independent["diagnostics"]["club_strength_blend_weight"],
         )
         self.assertGreater(
-            overlap_aware["diagnostics"]["club_strength_blend_weight"], 0.50
+            overlap_aware["diagnostics"]["club_strength_blend_weight"], 0.20
+        )
+        self.assertLessEqual(
+            independent["diagnostics"]["club_strength_blend_weight"], 0.55
         )
         # The correction is reduced, not removed: the known stronger club still
         # receives the higher expected-goals share.
