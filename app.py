@@ -10410,14 +10410,16 @@ async def _run_tick_impl():
                             "home_logo_url", "away_logo_url", "league_logo_url")
             )
             if changed:
-                    "status", "home_score", "away_score",
-                )
-                if state.get("home_logo_url"):
-                    row["home_logo_url"] = state["home_logo_url"]
-                if state.get("away_logo_url"):
-                    row["away_logo_url"] = state["away_logo_url"]
-                if state.get("league_logo_url"):
-                    row["league_logo_url"] = state["league_logo_url"]
+                row = {
+                    key: state[key]
+                    for key in (
+                        "match_id", "league", "match_date", "home_team", "away_team",
+                        "status", "home_score", "away_score",
+                    )
+                }
+                for logo_key in ("home_logo_url", "away_logo_url", "league_logo_url"):
+                    if state.get(logo_key):
+                        row[logo_key] = state[logo_key]
                 lightweight_rows.append(row)
 
         if lightweight_rows:
@@ -10529,7 +10531,7 @@ async def _run_tick_impl():
                         json=logo_patch,
                     )
                     logo_resp.raise_for_status()
-                elif match_id in lineup_poll_ids:
+                if not triggered and match_id in lineup_poll_ids:
                     # No official XI yet: poll again in 15 minutes, not every scheduler minute.
                     await client.patch(
                         f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_id}",
