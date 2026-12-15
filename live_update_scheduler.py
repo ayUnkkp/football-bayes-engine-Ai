@@ -32,13 +32,14 @@ def event_identity_key(event):
     """Stable semantic identity for a match event, independent of provider IDs."""
     if not isinstance(event, dict):
         return ""
+    # Provider wording/player labels can vary between polling cycles. The
+    # event class, match minute and side form the stable identity; this also
+    # lets a stat-derived yellow-card fallback match its later concrete row.
     return "|".join((
         str(event.get("type") or "").strip().lower(),
-        re.sub(r"\s+", "", str(event.get("clock") or "")).lower(),
+        re.sub(r"\\s+", "", str(event.get("clock") or "")).lower(),
         str(event.get("side_key") or "").strip().upper(),
-        re.sub(r"\s+", " ", str(event.get("text_cn") or "")).strip().lower(),
     ))
-
 
 def reported_event_identity_keys(snaps):
     """Return semantic identities already covered by a persisted report."""

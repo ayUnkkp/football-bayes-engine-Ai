@@ -150,10 +150,21 @@ class LiveEventReconciliationTests(unittest.TestCase):
         ]
         self.assertEqual(candidates, [])
 
-    def test_event_identity_ignores_provider_uid(self):
+    def test_event_identity_ignores_provider_uid_and_wording_changes(self):
         a = dict(self.goal, uid="id-a", text_cn="⚽ 33' [客队] Player 进球")
-        b = dict(self.goal, uid="id-b", text_cn="⚽ 33' [客队] Player 进球")
+        b = dict(self.goal, uid="id-b", text_cn="⚽ 33' [客队] Different label")
         self.assertEqual(event_identity_key(a), event_identity_key(b))
+
+    def test_stat_yellow_identity_matches_later_concrete_yellow_event(self):
+        synthetic = {
+            "type": "yellow_card", "side_key": "HOME", "clock": "55'",
+            "text_cn": "🟨 55' [主队] 新增黄牌",
+        }
+        concrete = {
+            "type": "yellow_card", "side_key": "HOME", "clock": "55'",
+            "text_cn": "🟨 55' [主队] Player 黄牌",
+        }
+        self.assertEqual(event_identity_key(synthetic), event_identity_key(concrete))
 
     def test_yellow_card_stat_increase_creates_live_event(self):
         generated = synthesize_yellow_card_events(
