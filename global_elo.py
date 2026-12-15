@@ -1333,6 +1333,7 @@ def apply_global_elo_lambda_adjustment(
     tier_goal_diff_prior = None
     tier_goal_diff_blend_weight = 0.0
     tier_overlap_discount = 1.0
+    tier_prior_conflict_discount = 1.0
     base_goal_diff = home_lambda - away_lambda
     target_goal_diff = base_goal_diff
 
@@ -1379,8 +1380,12 @@ def apply_global_elo_lambda_adjustment(
                 league_assignment_confidence["away"],
             )
             prior_source = "fresh_current_tier_pair"
-            blend_base = CROSS_LEAGUE_ELO_GOAL_DIFF_BLEND_BASE
-            blend_max = CROSS_LEAGUE_ELO_GOAL_DIFF_BLEND_MAX
+            # A domestic tier is structural context, not a match verdict.
+            # Form, confirmed XI, player availability and fatigue already
+            # shape the incoming lambdas, so hierarchy-only evidence must
+            # remain a moderate prior unless direct cross-tier matches support it.
+            blend_base = 0.35
+            blend_max = 0.55
         elif use_historical_cross_league_prior:
             # Use a country-specific fit only when both historical league
             # labels belong to that same domestic pyramid; otherwise use the
@@ -1412,8 +1417,10 @@ def apply_global_elo_lambda_adjustment(
             country = home_tier_info[0]
             blend_confidence = tier_proxy_confidence
             prior_source = "dated_domestic_tier_proxy"
-            blend_base = CROSS_LEAGUE_ELO_GOAL_DIFF_BLEND_BASE
-            blend_max = CROSS_LEAGUE_ELO_GOAL_DIFF_BLEND_MAX
+            # Historical tier inference is weaker than a verified current
+            # assignment and must never dominate observed squad/form signals.
+            blend_base = 0.20
+            blend_max = 0.40
         elif use_same_league_prior:
             # Same-competition clubs share a common historical rating scale.
             country = (
@@ -1465,8 +1472,21 @@ def apply_global_elo_lambda_adjustment(
             0.65,
             1.0 - CROSS_LEAGUE_LOCAL_OVERLAP_DISCOUNT * local_confidence,
         )
+        # If the already-built pre-match lambdas (recent form, player/lineup
+        # context, fatigue and matchup evidence) point against the structural
+        # tier prior, shrink that prior further. This lets a strong lower-tier
+        # XI or a heavily rotated top-tier side retain its evidence-backed edge.
+        if use_current_tier_prior or use_historical_tier_proxy_prior:
+            if base_goal_diff * tier_goal_diff_prior < 0.0:
+                conflict_strength = abs(base_goal_diff) / (abs(base_goal_diff) + 0.60)
+                tier_prior_conflict_discount = max(
+                    0.35, 1.0 - 0.65 * conflict_strength
+                )
         tier_goal_diff_blend_weight = (
-            calibrated_blend * blend_confidence * tier_overlap_discount
+            calibrated_blend
+            * blend_confidence
+            * tier_overlap_discount
+            * tier_prior_conflict_discount
         )
         target_goal_diff = (
             base_goal_diff
@@ -1611,6 +1631,11 @@ def apply_global_elo_lambda_adjustment(
         "target_goal_difference": round(target_goal_diff, 4),
         "club_strength_blend_weight": round(tier_goal_diff_blend_weight, 4),
         "cup_goal_diff_blend_weight": round(tier_goal_diff_blend_weight, 4),
+        "tier_prior_conflict_discount": round(tier_prior_conflict_discount, 4),
+        "current_evidence_opposes_tier_prior": bool(
+            tier_goal_diff_prior is not None
+            and base_goal_diff * tier_goal_diff_prior < 0.0
+        ),
         "transition_bridge_matches": transition_link_counts,
         "transition_bridge_path_support": transition_bridge_supports,
         "weakest_required_pair_matches": weakest_link_count,
