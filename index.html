@@ -482,16 +482,31 @@
 
     function getMatchDatePickerKeys() {
       const today = new Date();
+      const todayKey = getLocalDayKey(today);
       const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-      const keys = [];
+      const keys = new Set();
 
-      // The fixture feed is only available three days ahead: today + the next three days.
+      // Keep all past dates present in the loaded match history.
+      // Upcoming fixtures are only available through today + 3 days.
+      (allMatches || []).forEach(match => {
+        const date = new Date(match?.match_date || "");
+        if (Number.isNaN(date.getTime())) return;
+        const dayKey = getLocalDayKey(date);
+        if (dayKey <= todayKey) keys.add(dayKey);
+        else {
+          const maxFuture = new Date(todayStart);
+          maxFuture.setDate(maxFuture.getDate() + 3);
+          if (date < maxFuture || dayKey === getLocalDayKey(maxFuture)) keys.add(dayKey);
+        }
+      });
+
+      // Always show today and the next three selectable days, even if there are no fixtures.
       for (let offset = 0; offset <= 3; offset++) {
         const date = new Date(todayStart);
         date.setDate(date.getDate() + offset);
-        keys.push(getLocalDayKey(date));
+        keys.add(getLocalDayKey(date));
       }
-      return keys;
+      return [...keys].sort();
     }
 
     function renderMatchDateScroller() {
