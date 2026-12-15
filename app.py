@@ -43,6 +43,7 @@ from live_update_scheduler import (
     unreported_events_from_snapshots,
     reconcile_score_from_events,
     reconcile_clock_from_events,
+    is_halftime_status,
 )
 from update_priority import ManualPriorityGate
 from player_performance import extract_player_match_performances, build_archived_player_profiles
@@ -8057,7 +8058,10 @@ async def execute_single_match_update(
         norm_status = "FINISHED"
     elif live_candidate:
         state_raw, detail_raw, status_obj = live_candidate
-        norm_status = "PAUSED" if "HALFTIME" in detail_raw else "IN_PLAY"
+        # ESPN often keeps type.name=STATUS_IN_PROGRESS while exposing
+        # halftime only through description/detail/shortDetail. Inspect every
+        # status text field instead of relying on the enum name alone.
+        norm_status = "PAUSED" if is_halftime_status(status_obj) else "IN_PLAY"
     else:
         fallback_candidate = state_candidates[0] if state_candidates else ("pre", "", {})
         state_raw, detail_raw, status_obj = fallback_candidate

@@ -5,6 +5,27 @@ import re
 
 
 
+def is_halftime_status(status_obj):
+    """Recognize ESPN halftime across type.name/description/detail variants."""
+    if not isinstance(status_obj, dict):
+        return False
+    status_type = status_obj.get("type") or {}
+    fields = []
+    if isinstance(status_type, dict):
+        fields.extend(
+            status_type.get(key)
+            for key in ("name", "description", "detail", "shortDetail", "state")
+        )
+    fields.extend(
+        status_obj.get(key)
+        for key in ("name", "description", "detail", "shortDetail", "displayClock")
+    )
+    text = " ".join(str(value or "") for value in fields).upper()
+    text = re.sub(r"[_-]+", " ", text)
+    return bool(re.search(r"\bHALF\s*TIME\b|\bHALFTIME\b|中场休息", text))
+
+
+
 def select_unseen_event_batch(events):
     """Select one reportable event class, leaving other classes for later ticks."""
     rows = [event for event in (events or []) if isinstance(event, dict)]

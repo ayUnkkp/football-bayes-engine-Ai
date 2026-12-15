@@ -7,6 +7,7 @@ from live_update_scheduler import (
     unreported_events_from_snapshots,
     reconcile_score_from_events,
     reconcile_clock_from_events,
+    is_halftime_status,
 )
 
 
@@ -197,3 +198,55 @@ class LiveEventReconciliationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class HalftimeStatusDetectionTests(unittest.TestCase):
+    def test_detects_halftime_in_description_when_name_stays_in_progress(self):
+        status = {
+            "period": 1,
+            "type": {
+                "name": "STATUS_IN_PROGRESS",
+                "description": "Halftime",
+                "detail": "Halftime",
+                "shortDetail": "HT",
+                "state": "in",
+            },
+        }
+        self.assertTrue(is_halftime_status(status))
+
+    def test_detects_halftime_in_detail_field(self):
+        status = {
+            "type": {
+                "name": "STATUS_IN_PROGRESS",
+                "detail": "Half Time",
+                "state": "in",
+            }
+        }
+        self.assertTrue(is_halftime_status(status))
+
+    def test_does_not_pause_normal_first_half(self):
+        status = {
+            "period": 1,
+            "type": {
+                "name": "STATUS_IN_PROGRESS",
+                "description": "In Progress",
+                "detail": "12:34",
+                "shortDetail": "13'",
+                "state": "in",
+            },
+        }
+        self.assertFalse(is_halftime_status(status))
+
+    def test_does_not_pause_second_half(self):
+        status = {
+            "period": 2,
+            "type": {
+                "name": "STATUS_IN_PROGRESS",
+                "description": "In Progress",
+                "detail": "Second Half",
+                "shortDetail": "47'",
+                "state": "in",
+            },
+        }
+        self.assertFalse(is_halftime_status(status))

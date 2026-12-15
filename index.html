@@ -2870,9 +2870,23 @@
       return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
     }
 
+    function freezeMatchClock(match, now = Date.now()) {
+      if (!match?.match_id) return;
+      const state = matchClockStates[match.match_id];
+      if (state) {
+        // Reset the interpolation anchor throughout PAUSED so the entire
+        // halftime interval is never added when the second half resumes.
+        state.lastAt = now;
+      }
+    }
+
     function updateMatchClockDisplay() {
       // Keep the scheduled kickoff time large; update only the countdown below it.
       const detailMatch = (allMatches || []).find(item => item.match_id === selectedMatchId);
+      const now = Date.now();
+      if (detailMatch && String(detailMatch.status || "").toUpperCase() === "PAUSED") {
+        freezeMatchClock(detailMatch, now);
+      }
       const detailLabel = document.querySelector("[data-detail-match-label]");
       if (detailLabel && detailMatch) detailLabel.textContent = getPreMatchDateLabel(detailMatch);
       const detailCountdown = document.querySelector("[data-detail-match-countdown]");
@@ -2898,6 +2912,8 @@
         const match = (allMatches || []).find(item => item.match_id === matchId);
         if (match && String(match.status || "").toUpperCase() === "IN_PLAY") {
           node.textContent = `● ${getMatchClockText(match)}`;
+        } else if (match && String(match.status || "").toUpperCase() === "PAUSED") {
+          freezeMatchClock(match, now);
         }
       });
     }

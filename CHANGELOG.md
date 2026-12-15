@@ -1,5 +1,16 @@
 # DFIS Changelog
 
+## Halftime clock synchronization — 2026-12-15
+
+### Fixed
+- ESPN halftime detection now checks type.name, description, detail and shortDetail. It no longer assumes the enum name itself contains HALFTIME.
+- The live clock interpolation anchor is refreshed while a match is PAUSED, preventing the halftime duration from being added as elapsed match time when play resumes.
+
+### Unchanged
+- One-minute lightweight polling, 15-minute probability snapshots, key-event-triggered updates and the final-15-minute cadence remain separate and unchanged.
+
+---
+
 ## Live timeline and chart reliability — 2026-12-15
 
 ### Fixed
