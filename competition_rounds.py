@@ -118,8 +118,16 @@ def extract_cup_round_label(event: Any, league_slug: str | None) -> str | None:
 
     competitions = event.get("competitions") or []
     competition = competitions[0] if isinstance(competitions, list) and competitions and isinstance(competitions[0], dict) else {}
-    for candidate in _candidate_texts(event, competition):
+    candidates = list(_candidate_texts(event, competition))
+    for candidate in candidates:
         label = _normalize_round_text(candidate)
-        if label:
+        if not label:
+            continue
+        if " · " in label:
             return label
+        leg = next((_LEG_PATTERN.search(text) for text in candidates if _LEG_PATTERN.search(text)), None)
+        if leg:
+            leg_label = "首回合" if leg.group(1).lower() in {"first", "1st"} else "次回合"
+            return f"{label} · {leg_label}"
+        return label
     return None
