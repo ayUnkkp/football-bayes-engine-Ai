@@ -2566,8 +2566,15 @@ def extract_all_boxscore_stats(summary_data: Dict[str, Any], home_team_id: str) 
             stats["away_starters"] = starters_list[:11]
             stats["away_bench"] = bench_list[:12]
 
-    if starter_count >= 20:
-        stats["lineup_confirmed"] = True
+    # Confirm the official XI only when BOTH teams have a complete starting eleven.
+    # A combined threshold (e.g. 11 + 9) can incorrectly mark an incomplete lineup as confirmed.
+    home_starter_count = len(stats["home_starters"])
+    away_starter_count = len(stats["away_starters"])
+    stats["home_starter_count"] = home_starter_count
+    stats["away_starter_count"] = away_starter_count
+    stats["lineup_confirmed"] = (
+        home_starter_count >= 11 and away_starter_count >= 11
+    )
 
     for inj_group in summary_data.get("injuries") or []:
         if not isinstance(inj_group, dict):
