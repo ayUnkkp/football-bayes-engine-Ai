@@ -178,7 +178,7 @@ def synthesize_yellow_card_events(stats, prev_meta, minute, clock_label, existin
         delta = max(0, int(current - previous))
         for offset in range(delta):
             clock = str(clock_label or f"{minute}'")
-            identity = ("yellow_card", side_key, re.sub(r"\s+", "", clock).lower())
+            identity = ("yellow_card", side_key, str(_event_clock_minute(clock)))
             if identity in existing:
                 continue
             side = "主队" if side_key == "HOME" else "客队"
