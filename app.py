@@ -10318,9 +10318,13 @@ async def _backfill_recent_historical_match_logos(
                     }, flush=True)
                     return {"matched": 0, "updated": 0, "errors": 1}
 
+        # Bound each pass to at most eight scoreboard requests. The six-hour
+        # cooldown lets the next pass continue with still-missing rows, without
+        # adding a large burst of work to the regular prediction scheduler.
+        selected_groups = list(grouped.items())[:8]
         results = await asyncio.gather(*[
             repair_group(slug, day, targets)
-            for (slug, day), targets in grouped.items()
+            for (slug, day), targets in selected_groups
         ])
         for result in results:
             matched += result["matched"]
@@ -10330,7 +10334,8 @@ async def _backfill_recent_historical_match_logos(
         summary = {
             "status": "completed_with_errors" if errors else "ok",
             "rows_checked": len(rows),
-            "groups": len(grouped),
+            "groups_total": len(grouped),
+            "groups_processed": len(selected_groups),
             "fixtures_matched": matched,
             "rows_updated": updated,
             "errors": errors,
@@ -10861,3 +10866,27 @@ async def run_tick():
         }
     async with _match_update_lock:
         return await _run_tick_impl()
+
+
+@app.get("/repair-historical-logos")
+async def repair_historical_logos():
+    """Run only the finished-match crest backfill; never run prediction or learning."""
+    if _match_update_lock.locked():
+        return {
+            "status": "skipped",
+            "reason": "another DFIS match update is already running",
+            "operation": "metadata_only_logo_repair",
+        }
+    async with _match_update_lock:
+        now_utc = datetime.now(timezone.utc)
+        async with httpx.AsyncClient(timeout=90.0) as client:
+            identity_context = await _load_team_identity_context(client)
+            result = await _backfill_recent_historical_match_logos(
+                client, identity_context, now_utc
+            )
+        return {
+            "operation": "metadata_only_logo_repair",
+            "prediction_changed": False,
+            "learning_changed": False,
+            **result,
+        }
