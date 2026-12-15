@@ -200,6 +200,29 @@ class AllCompetitionsScheduleTests(unittest.TestCase):
         self.assertEqual(slug, "esp.copa_del_rey")
         self.assertEqual(elo_league_for_schedule_slug(slug), None)
 
+    def test_actual_competition_overrides_the_requested_schedule_namespace(self):
+        cases = (
+            ({"season": {"name": "Premier League"}}, "eng.4", "eng.1"),
+            ({"season": {"name": "EFL Cup"}}, "eng.4", "eng.efl_cup"),
+            ({"season": {"name": "Carabao Cup"}}, "eng.3", "eng.efl_cup"),
+            ({"season": {"name": "Serie A"}}, "ita.2", "ita.1"),
+            ({"season": {"name": "Bundesliga"}}, "ger.2", "ger.1"),
+            ({"season": {"name": "Ligue 1"}}, "fra.2", "fra.1"),
+        )
+        for event, requested_slug, expected_slug in cases:
+            with self.subTest(event=event, requested_slug=requested_slug):
+                actual_slug, _ = schedule_event_competition_slug(
+                    event, fallback_slug=""
+                )
+                self.assertEqual(actual_slug, expected_slug)
+
+    def test_efl_cup_is_not_a_domestic_league_tier(self):
+        for label in ("EFL Cup", "Carabao Cup", "English Football League Cup"):
+            with self.subTest(label=label):
+                slug = competition_slug_from_label(label)
+                self.assertEqual(slug, "eng.efl_cup")
+                self.assertIsNone(elo_league_for_schedule_slug(slug))
+
     def test_unknown_all_schedule_event_remains_unclassified(self):
         slug, label = schedule_event_competition_slug({
             "season": {"name": "Unknown Tournament"}
