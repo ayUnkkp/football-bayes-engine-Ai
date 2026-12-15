@@ -35,11 +35,13 @@ from global_elo import (build_global_elo_ratings, apply_global_elo_lambda_adjust
 from opponent_learning import build_opponent_strength_context, condition_process_evidence
 from tactical_matchup import build_tactical_matchup_context, build_tactical_matchup_learning_record
 from recent_form_utils import (
+    DOMESTIC_SCHEDULE_SLUGS, SCHEDULE_SLUG_TO_ELO_LEAGUE,
     related_recent_schedule_slugs, elo_league_for_schedule_slug,
     competition_slug_from_label, recent_fixture_key, recent_competition_weight,
     is_recent_domestic_assignment_fresh, schedule_event_competition_slug,
     resolve_espn_team_id_from_payload, espn_team_lookup_query_variants,
     current_domestic_elo_league_for_team, find_matching_team_competitor,
+    team_names_equivalent,
 )
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -119,6 +121,8 @@ _TEAM_SCHEDULE_CACHE_LOCKS: Dict[str, asyncio.Lock] = {}
 _TEAM_ID_CACHE: Dict[str, Tuple[datetime, str]] = {}
 _TEAM_ID_CACHE_POSITIVE_TTL = timedelta(hours=12)
 _TEAM_ID_CACHE_NEGATIVE_TTL = timedelta(minutes=10)
+_INJURY_REPORT_CACHE: Dict[str, Tuple[datetime, List[Dict[str, Any]]]] = {}
+_INJURY_REPORT_CACHE_TTL = timedelta(minutes=15)
 
 # The Elo layer is a slow pre-match prior rebuilt from normalized historical results.
 # It is intentionally process-cached and never writes to the existing learning tables.
@@ -1734,7 +1738,8 @@ def extract_all_boxscore_stats(summary_data: Dict[str, Any], home_team_id: str) 
         "home_bench": [],
         "away_bench": [],
         "espn_injuries": [],
-        "injury_data_available": isinstance(summary_data.get("injuries"), list),
+        "espn_injury_records": [],
+        "injury_data_available": False,
         "player_ids": {},
     }
 
@@ -1805,13 +1810,64 @@ def extract_all_boxscore_stats(summary_data: Dict[str, Any], home_team_id: str) 
         stats["lineup_confirmed"] = True
 
     for inj_group in summary_data.get("injuries") or []:
-        t_name = ((inj_group.get("team") or {}).get("displayName")) or ""
+        if not isinstance(inj_group, dict):
+            continue
+        team_obj = inj_group.get("team") or {}
+        if not isinstance(team_obj, dict):
+            team_obj = {}
+        t_name = str(
+            team_obj.get("displayName") or team_obj.get("display_name")
+            or inj_group.get("displayName") or inj_group.get("display_name")
+            or inj_group.get("name") or ""
+        ).strip()
         for item in inj_group.get("injuries") or []:
-            ath_name = ((item.get("athlete") or {}).get("displayName")) or ""
-            st_txt = str(item.get("status") or "")
-            if ath_name:
+            if not isinstance(item, dict):
+                continue
+            athlete = item.get("athlete") or item.get("player") or {}
+            if not isinstance(athlete, dict):
+                athlete = {}
+            ath_name = str(
+                athlete.get("displayName") or athlete.get("display_name")
+                or athlete.get("fullName") or athlete.get("shortName")
+                or item.get("displayName") or item.get("display_name")
+                or item.get("name") or ""
+            ).strip()
+            status_obj = item.get("status")
+            if isinstance(status_obj, dict):
+                st_txt = str(
+                    status_obj.get("displayName") or status_obj.get("name")
+                    or status_obj.get("type") or ""
+                )
+            else:
+                fantasy = item.get("fantasy") or {}
+                if not isinstance(fantasy, dict):
+                    fantasy = {}
+                st_txt = str(status_obj or fantasy.get("status") or "")
+            if ath_name and t_name:
                 stats["espn_injuries"].append(f"{t_name}: {ath_name} ({st_txt})")
+                stats["espn_injury_records"].append({
+                    "team_name": t_name,
+                    "athlete_name": ath_name,
+                    "athlete_id": str(
+                        athlete.get("id") or item.get("athleteId")
+                        or item.get("athlete_id") or ""
+                    ).strip(),
+                    "position": (
+                        (athlete.get("position") or {}).get("abbreviation")
+                        if isinstance(athlete.get("position"), dict)
+                        else athlete.get("position")
+                    ),
+                    "status": st_txt,
+                    "injury_type": (
+                        (item.get("type") or {}).get("description")
+                        if isinstance(item.get("type"), dict) else item.get("type")
+                    ),
+                    "details": str(item.get("details") or item.get("detail") or item.get("location") or ""),
+                    "date": item.get("date"),
+                    "source": "espn_match_summary",
+                })
 
+    stats["injury_data_available"] = bool(stats["espn_injury_records"])
     return stats
 
 
@@ -2192,7 +2248,9 @@ async def fetch_espn_player_profiles(
         cache_key = f"{league_slug}:{athlete_id}:defense-merge-v2"
         cached = _PLAYER_PROFILE_CACHE.get(cache_key)
         if cached and now - cached[0] < _PLAYER_PROFILE_CACHE_TTL:
-            result[name] = cached[1]
+            cached_profile = dict(cached[1])
+            cached_profile.setdefault("athlete_id", athlete_id)
+            result[name] = cached_profile
             return
 
         # Durable season-profile cache survives Render restarts. These rows are
@@ -2212,8 +2270,9 @@ async def fetch_espn_player_profiles(
                 saved = db_resp.json()[0]
                 collected_at = _parse_iso_utc(str(saved.get("collected_at") or ""), fallback=now)
                 if now - collected_at < timedelta(hours=24):
-                    saved_profile = saved.get("profile_data") or {}
+                    saved_profile = dict(saved.get("profile_data") or {})
                     if saved_profile:
+                        saved_profile.setdefault("athlete_id", athlete_id)
                         _PLAYER_PROFILE_CACHE[cache_key] = (now, saved_profile)
                         result[name] = saved_profile
                         return
@@ -2259,6 +2318,8 @@ async def fetch_espn_player_profiles(
 
         profile = _build_player_performance_profile(combined)
         if profile:
+            profile["athlete_id"] = athlete_id
+            profile["player_name"] = name
             defensive_keys = {
                 "tackles", "totaltackles", "wontackles", "tackleswon",
                 "interceptions", "totalinterceptions", "clearances",
@@ -4190,6 +4251,198 @@ def _strip_html(raw: str) -> str:
     return re.sub(r"\s+", " ", txt).strip()
 
 
+def _parse_espn_league_injury_payload(payload: Any, source_slug: str) -> List[Dict[str, Any]]:
+    """Parse ESPN's league-wide soccer injury report into named team/player rows."""
+    if isinstance(payload, list):
+        rows = payload
+    elif isinstance(payload, dict):
+        rows = None
+        for key in ("injuries", "teams", "items", "entries"):
+            candidate = payload.get(key)
+            if isinstance(candidate, list):
+                rows = candidate
+                break
+        if rows is None:
+            rows = []
+    else:
+        rows = []
+
+    parsed: List[Dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        team_obj = row.get("team") or {}
+        if not isinstance(team_obj, dict):
+            team_obj = {}
+        team_name = str(
+            team_obj.get("displayName") or team_obj.get("display_name")
+            or row.get("displayName") or row.get("display_name")
+            or row.get("teamName") or row.get("team_name") or ""
+        ).strip()
+        items = row.get("injuries")
+        if not isinstance(items, list):
+            items = [row] if (row.get("athlete") or row.get("player")) else []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            athlete = item.get("athlete") or item.get("player") or {}
+            if not isinstance(athlete, dict):
+                athlete = {}
+            athlete_name = str(
+                athlete.get("displayName") or athlete.get("display_name")
+                or athlete.get("fullName") or athlete.get("shortName")
+                or item.get("displayName") or item.get("display_name")
+                or item.get("athleteName") or item.get("athlete_name") or item.get("name") or ""
+            ).strip()
+            status_obj = item.get("status")
+            if isinstance(status_obj, dict):
+                status = str(
+                    status_obj.get("displayName") or status_obj.get("name")
+                    or status_obj.get("type") or ""
+                ).strip()
+            else:
+                status = str(status_obj or (item.get("fantasy") or {}).get("status") or "").strip()
+            if not team_name or not athlete_name or not status:
+                continue
+            position_obj = athlete.get("position") or item.get("position") or {}
+            position = (
+                position_obj.get("abbreviation") or position_obj.get("displayName")
+                if isinstance(position_obj, dict) else position_obj
+            )
+            injury_type = item.get("type") or {}
+            if isinstance(injury_type, dict):
+                injury_type = injury_type.get("description") or injury_type.get("name") or injury_type.get("abbreviation")
+            parsed.append({
+                "team_name": team_name,
+                "athlete_name": athlete_name,
+                "athlete_id": str(athlete.get("id") or item.get("athleteId") or "").strip(),
+                "position": str(position or ""),
+                "status": status,
+                "injury_type": str(injury_type or ""),
+                "details": str(item.get("details") or item.get("detail") or item.get("location") or ""),
+                "date": item.get("date"),
+                "source": f"espn_league_injuries:{source_slug}",
+            })
+    return parsed
+
+
+async def _fetch_espn_league_injury_report(
+    client: httpx.AsyncClient,
+    league_slug: str,
+) -> List[Dict[str, Any]]:
+    """Fetch/cache ESPN's league-wide injury report; empty soccer feeds stay unknown."""
+    slug = str(league_slug or "").strip()
+    if not slug:
+        return []
+    now = datetime.now(timezone.utc)
+    cached = _INJURY_REPORT_CACHE.get(slug)
+    if cached and now - cached[0] < _INJURY_REPORT_CACHE_TTL:
+        return cached[1]
+    records: List[Dict[str, Any]] = []
+    try:
+        response = await client.get(
+            f"{ESPN_BASE}/{slug}/injuries",
+            timeout=5.0,
+            headers=ESPN_HEADERS,
+        )
+        if response.status_code == 200:
+            records = _parse_espn_league_injury_payload(response.json(), slug)
+    except Exception:
+        records = []
+    _INJURY_REPORT_CACHE[slug] = (now, records)
+    if len(_INJURY_REPORT_CACHE) > 80:
+        stale = [
+            key for key, (cached_at, _) in _INJURY_REPORT_CACHE.items()
+            if now - cached_at >= _INJURY_REPORT_CACHE_TTL
+        ]
+        for key in stale:
+            _INJURY_REPORT_CACHE.pop(key, None)
+    return records
+
+
+def _injury_report_league_slugs(
+    league_slug: str,
+    home_form: Optional[Dict[str, Any]],
+    away_form: Optional[Dict[str, Any]],
+) -> List[str]:
+    """Resolve at most two verified domestic league injury feeds for the clubs."""
+    domestic_slugs = {
+        slug for values in DOMESTIC_SCHEDULE_SLUGS.values() for slug in values
+    }
+    reverse = {
+        league_name: slug
+        for slug, league_name in SCHEDULE_SLUG_TO_ELO_LEAGUE.items()
+        if slug in domestic_slugs
+    }
+    found: List[str] = []
+    for form in (home_form or {}, away_form or {}):
+        current_league = str(form.get("latest_domestic_elo_league") or "").strip()
+        slug = reverse.get(current_league)
+        if slug:
+            found.append(slug)
+    if found:
+        return list(dict.fromkeys(found))[:2]
+
+    # When a domestic league itself is the target competition, it is safe to
+    # query that league's report. Cup/UEFA fixtures without a verified current
+    # division do not guess a team's domestic league.
+    if league_slug in domestic_slugs:
+        return [league_slug]
+    return []
+
+
+async def fetch_pre_match_injury_context(
+    client: httpx.AsyncClient,
+    league_slug: str,
+    home_team: str,
+    away_team: str,
+    home_form: Optional[Dict[str, Any]],
+    away_form: Optional[Dict[str, Any]],
+    box_stats: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Join official ESPN injury rows to the two clubs by full team identity."""
+    records = list(box_stats.get("espn_injury_records") or [])
+    report_slugs = _injury_report_league_slugs(league_slug, home_form, away_form)
+    report_batches = await asyncio.gather(*(
+        _fetch_espn_league_injury_report(client, slug) for slug in report_slugs
+    )) if report_slugs else []
+    for batch in report_batches:
+        records.extend(batch)
+
+    # Deduplicate the match-summary and league report versions of the same injury.
+    unique: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for item in records:
+        if not isinstance(item, dict):
+            continue
+        team_name = str(item.get("team_name") or "").strip()
+        player_name = str(item.get("athlete_name") or "").strip()
+        if not team_name or not player_name:
+            continue
+        identity = str(item.get("athlete_id") or re.sub(r"[^a-z0-9]+", "", player_name.casefold()))
+        unique[(re.sub(r"[^a-z0-9]+", "", team_name.casefold()), identity)] = item
+
+    home_records: List[Dict[str, Any]] = []
+    away_records: List[Dict[str, Any]] = []
+    for item in unique.values():
+        team_name = item.get("team_name") or ""
+        if team_names_equivalent(home_team, team_name):
+            home_records.append(item)
+        elif team_names_equivalent(away_team, team_name):
+            away_records.append(item)
+
+    sources = sorted({str(item.get("source") or "") for item in unique.values() if item.get("source")})
+    available = bool(home_records or away_records)
+    return {
+        "available": available,
+        "source": ";".join(sources) if sources else ("espn_league_injuries_empty" if report_slugs else "espn_injury_feed_unavailable"),
+        "report_slugs": report_slugs,
+        "home": {"count": len(home_records), "players": home_records},
+        "away": {"count": len(away_records), "players": away_records},
+        "reported_total": len(unique),
+        "unmatched_team_records": max(0, len(unique) - len(home_records) - len(away_records)),
+    }
+
+
 async def fetch_free_prematch_news(
     client: httpx.AsyncClient,
     home_team: str,
@@ -4533,8 +4786,16 @@ async def generate_narrative_analysis_with_ai(
         "- 0.96 ~ 0.98：仅在确认核心球员伤停/停赛，且本地首发数据尚未反映时使用；不得按球员名气猜测。\n"
         "- 1.01 ~ 1.04：仅在确认核心球员复出且本地首发数据尚未反映时使用。\n"
         "- total_goals_mod 仅允许 0.98 ~ 1.02；除非有明确、可核实的比赛环境信息，否则必须为 1.00。\n"
+        "- 球员伤停/停赛的数值影响由 DFIS 数值引擎单独负责；===MOD=== 绝不可重复反映任何伤停/停赛影响，只能在 LONG/SHORT 中客观描述。\n"
         "- 绝不把轮换人数、杯赛身份、主场优势、球队排名或比赛重要性重复换算成战力系数。"
     )
+
+    if box_stats.get("injury_records_present") or box_stats.get("injury_adjustment_applied"):
+        mod_calibration_rule += (
+            "\\n- 本场已由 DFIS 球员级伤停模型将确认伤停折算进 λ；"
+            "===MOD=== 不得再次因同一伤停调整 home_mod、away_mod 或 total_goals_mod，"
+            "这些数值若仅由伤停驱动必须输出 1.00。"
+        )
 
     events_timeline_str = "\n".join(f"- {e['text_cn']}" for e in all_events) if all_events else "暂无关键事件记录"
     new_events_str = "\n".join(f"- {e['text_cn']}" for e in new_events) if new_events else "无新增进球/红黄牌/换人"
@@ -5847,9 +6108,9 @@ def estimate_base_lambdas(
         away_schedule=(match_context or {}).get("away_schedule"),
         home_lineup=(match_context or {}).get("home_lineup"),
         away_lineup=(match_context or {}).get("away_lineup"),
-    )
-    context_result["injury_context"] = (match_context or {}).get(
-        "injury_context", {"available": False, "home": {}, "away": {}}
+        injury_context=(match_context or {}).get("injury_context"),
+        player_profiles=(match_context or {}).get("player_profiles"),
+        lineup_confirmed=bool((match_context or {}).get("lineup_confirmed")),
     )
     context_result["lineup_confirmed"] = bool((match_context or {}).get("lineup_confirmed"))
     lam_h = float(context_result["lambda_home"])
@@ -7241,10 +7502,52 @@ async def execute_single_match_update(
             float(season_profile.get("reliability") or 0.0),
             float(archived_profile.get("reliability") or 0.0),
         )
+        merged["minutes"] = max(
+            float(season_profile.get("minutes") or 0.0),
+            float(archived_profile.get("minutes") or 0.0),
+        )
+        merged["appearances"] = max(
+            float(season_profile.get("appearances") or 0.0),
+            float(archived_profile.get("appearances") or 0.0),
+        )
         merged["source"] = "merged_espn_season_and_archived_match_profiles"
+        merged["athlete_id"] = season_profile.get("athlete_id") or archived_profile.get("athlete_id")
         merged["archive_source"] = archived_profile.get("source")
         player_profiles[player_key] = merged
     box_stats["archived_player_profile_count"] = len(archived_player_profiles)
+
+    # Pull explicit ESPN injury reports only for scheduled matches. The
+    # provider's match-summary injury array remains the first source; domestic
+    # league reports fill the pre-match gap when the fixture itself is a cup.
+    if norm_status == "SCHEDULED":
+        injury_context = await fetch_pre_match_injury_context(
+            client=client,
+            league_slug=league_slug,
+            home_team=home_team,
+            away_team=away_team,
+            home_form=home_form,
+            away_form=away_form,
+            box_stats=box_stats,
+        )
+    else:
+        injury_context = {
+            "available": False,
+            "source": "pre_match_injury_feed_not_polled_for_live_match",
+            "home": {"count": 0, "players": []},
+            "away": {"count": 0, "players": []},
+        }
+    box_stats["injury_context"] = injury_context
+    box_stats["injury_records_present"] = bool(
+        (injury_context.get("home") or {}).get("players")
+        or (injury_context.get("away") or {}).get("players")
+    )
+    box_stats["injury_data_available"] = bool(injury_context.get("available"))
+    for side, team_name in (("home", home_team), ("away", away_team)):
+        for injury in (injury_context.get(side) or {}).get("players") or []:
+            label = f"{team_name}: {injury.get('athlete_name')} ({injury.get('status')})"
+            if injury.get("athlete_name") and label not in box_stats["espn_injuries"]:
+                box_stats["espn_injuries"].append(label)
+
     all_events = extract_concrete_events(summary_data, home_team_id, home_team, away_team)
 
     # Keep visible live shot counters coherent with the goal-event ledger.
@@ -7309,19 +7612,8 @@ async def execute_single_match_update(
             "home_schedule": team_schedule_context(home_team, match_id, match_date, existing_matches),
             "away_schedule": team_schedule_context(away_team, match_id, match_date, existing_matches),
             "lineup_confirmed": bool(box_stats.get("lineup_confirmed")),
-            "injury_context": {
-                "available": bool(box_stats.get("injury_data_available")),
-                "home": {"count": (
-                    sum(1 for item in (box_stats.get("espn_injuries") or [])
-                        if str(item).casefold().startswith(f"{home_team}:".casefold()))
-                    if box_stats.get("injury_data_available") else None
-                )},
-                "away": {"count": (
-                    sum(1 for item in (box_stats.get("espn_injuries") or [])
-                        if str(item).casefold().startswith(f"{away_team}:".casefold()))
-                    if box_stats.get("injury_data_available") else None
-                )},
-            },
+            "injury_context": injury_context,
+            "player_profiles": player_profiles,
             "home_lineup": asdict(calculate_live_lineup_strength(
                 starters=box_stats["home_starters"], bench=box_stats["home_bench"],
                 all_events=[], side_key="HOME", minute=0, rotated_count=home_rot["rotated_count"],
@@ -7339,6 +7631,13 @@ async def execute_single_match_update(
             )),
         },
     )
+
+    matchup_audit = (ratings_map or {}).get("_matchup_context_by_match", {}).get(str(match_id))
+    injury_diagnostics = (
+        (matchup_audit or {}).get("pre_match_context") or {}
+    ).get("injury_context") or {}
+    box_stats["injury_adjustment_applied"] = bool(injury_diagnostics.get("applied"))
+    box_stats["injury_adjustment_diagnostics"] = injury_diagnostics
 
     # Auditable bridge: prove which archived player profiles matched the announced
     # XI/bench and record the actual lineup factors passed into the lambda model.
@@ -7625,6 +7924,11 @@ async def execute_single_match_update(
     h_mod = float(prev_match.get("ai_home_mod") or 1.0)
     a_mod = float(prev_match.get("ai_away_mod") or 1.0)
     tot_mod = float(prev_match.get("total_goals_mod") or 1.0)
+    if box_stats.get("injury_records_present") or box_stats.get("injury_adjustment_applied"):
+        # Old narrative scalars may have encoded these injuries before the
+        # structured, player-profile-backed modifier existed.
+        h_mod = a_mod = tot_mod = 1.0
+        box_stats["legacy_ai_mods_reset_for_injury"] = True
 
     pressure_payload = compute_late_pressure_warning(
         minute=minute_val,
@@ -7780,6 +8084,11 @@ async def execute_single_match_update(
     )
 
     mods_updated = False
+    # Do not apply a second un-auditable LLM scalar when structured injury
+    # losses have already modified prematch lambda; retain the narrative text.
+    if box_stats.get("injury_records_present") or box_stats.get("injury_adjustment_applied"):
+        ai_mods = {}
+        box_stats["injury_ai_mods_suppressed"] = True
     # Official XI and local lineup-strength logic already account for confirmed starters.
     # Do not let a second AI opinion apply the same lineup information again.
     if ai_mods and narrative_mode in ("PREMATCH_INITIAL", "PREMATCH_6H", "PREMATCH_INTEL"):
