@@ -71,6 +71,8 @@ class GlobalEloCachePolicyTests(unittest.TestCase):
 
 class GlobalEloTests(unittest.TestCase):
     def test_low_sample_team_elo_is_shrunk_toward_global_league_baseline(self):
+        import math
+
         data = {
             "teams": {
                 "lower tier club": {
@@ -100,8 +102,10 @@ class GlobalEloTests(unittest.TestCase):
             },
         )
         diag = result["diagnostics"]
-        low_reliability = 2.0 / 14.0 * math.exp(-8.0 / 900.0)
-        high_reliability = 180.0 / 192.0 * math.exp(-8.0 / 900.0)
+        age_days = 32.0 / 24.0
+        freshness = math.exp(-age_days / 900.0)
+        low_reliability = 2.0 / 14.0 * freshness
+        high_reliability = 180.0 / 192.0 * freshness
         self.assertAlmostEqual(diag["home_elo_sample_reliability"], low_reliability, places=4)
         self.assertAlmostEqual(diag["away_elo_sample_reliability"], high_reliability, places=4)
         expected_home_elo = 1500.0 + 400.0 * low_reliability
