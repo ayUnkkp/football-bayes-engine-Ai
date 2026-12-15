@@ -27,7 +27,8 @@ _TEXT_KEYS = {
     "round", "roundname", "round_name", "rounddisplayname", "round_display_name",
     "stage", "stagename", "stage_name", "stagedisplayname", "stage_display_name",
     "phase", "phasename", "phase_name", "headline", "text", "shorttext",
-    "short_text", "description", "displayname", "display_name", "name", "abbreviation",\n    "title", "label", "value", "shortname",
+    "short_text", "description", "displayname", "display_name", "name", "abbreviation",
+    "title", "label", "value", "shortname",
 }
 _CONTAINER_KEYS = {
     "competitions", "notes", "season", "week", "round", "stage", "phase",
