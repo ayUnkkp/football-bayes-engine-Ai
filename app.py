@@ -4769,11 +4769,11 @@ async def generate_narrative_analysis_with_ai(
         "- 0.96 ~ 0.98：仅在确认核心球员伤停/停赛，且本地首发数据尚未反映时使用；不得按球员名气猜测。\n"
         "- 1.01 ~ 1.04：仅在确认核心球员复出且本地首发数据尚未反映时使用。\n"
         "- total_goals_mod 仅允许 0.98 ~ 1.02；除非有明确、可核实的比赛环境信息，否则必须为 1.00。\n"
-        "- 伤停若没有结构化官方球员记录、明确状态和可匹配的历史出场档案，不得仅依据新闻报道或球员名气调整 MOD。\n"
+        "- 球员伤停/停赛的数值影响由 DFIS 数值引擎单独负责；===MOD=== 绝不可重复反映任何伤停/停赛影响，只能在 LONG/SHORT 中客观描述。\n"
         "- 绝不把轮换人数、杯赛身份、主场优势、球队排名或比赛重要性重复换算成战力系数。"
     )
 
-    if box_stats.get("injury_adjustment_applied"):
+    if box_stats.get("injury_records_present") or box_stats.get("injury_adjustment_applied"):
         mod_calibration_rule += (
             "\\n- 本场已由 DFIS 球员级伤停模型将确认伤停折算进 λ；"
             "===MOD=== 不得再次因同一伤停调整 home_mod、away_mod 或 total_goals_mod，"
@@ -7520,6 +7520,10 @@ async def execute_single_match_update(
             "away": {"count": 0, "players": []},
         }
     box_stats["injury_context"] = injury_context
+    box_stats["injury_records_present"] = bool(
+        (injury_context.get("home") or {}).get("players")
+        or (injury_context.get("away") or {}).get("players")
+    )
     box_stats["injury_data_available"] = bool(injury_context.get("available"))
     for side, team_name in (("home", home_team), ("away", away_team)):
         for injury in (injury_context.get(side) or {}).get("players") or []:
@@ -7903,8 +7907,8 @@ async def execute_single_match_update(
     h_mod = float(prev_match.get("ai_home_mod") or 1.0)
     a_mod = float(prev_match.get("ai_away_mod") or 1.0)
     tot_mod = float(prev_match.get("total_goals_mod") or 1.0)
-    if box_stats.get("injury_adjustment_applied"):
-        # Old narrative scalars may have encoded the same injury before the
+    if box_stats.get("injury_records_present") or box_stats.get("injury_adjustment_applied"):
+        # Old narrative scalars may have encoded these injuries before the
         # structured, player-profile-backed modifier existed.
         h_mod = a_mod = tot_mod = 1.0
         box_stats["legacy_ai_mods_reset_for_injury"] = True
@@ -8065,7 +8069,7 @@ async def execute_single_match_update(
     mods_updated = False
     # Do not apply a second un-auditable LLM scalar when structured injury
     # losses have already modified prematch lambda; retain the narrative text.
-    if box_stats.get("injury_adjustment_applied"):
+    if box_stats.get("injury_records_present") or box_stats.get("injury_adjustment_applied"):
         ai_mods = {}
         box_stats["injury_ai_mods_suppressed"] = True
     # Official XI and local lineup-strength logic already account for confirmed starters.
