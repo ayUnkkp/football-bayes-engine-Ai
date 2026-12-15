@@ -1576,10 +1576,11 @@ def apply_global_elo_lambda_adjustment(
         # promotion transition are valid club-history evidence, but do not
         # calibrate a different current division pair.
         if use_current_tier_prior:
-            bridge_evidence_count = max(
-                matchup_bridge_support,
-                league_offset_support,
-            )
+            # Only actual matches between these exact current divisions can
+            # calibrate their structural tier gap. Indirect league paths and
+            # league-wide offset samples may be useful for other Elo tasks,
+            # but are not evidence about this specific division pairing.
+            bridge_evidence_count = matchup_pair_count
         else:
             bridge_evidence_count = max(
                 [
