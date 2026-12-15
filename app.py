@@ -10757,6 +10757,9 @@ async def _run_tick_impl():
                         "status", "home_score", "away_score",
                     )
                 }
+                # Never erase a previously confirmed round when a later scoreboard
+                # payload omits optional tournament metadata.
+                row["round_label"] = state.get("round_label") or (prev or {}).get("round_label")
                 # PostgREST bulk upserts require identical object keys in every row.
                 # Preserve any existing URL when this fixture has no provider logo.
                 for logo_key in ("home_logo_url", "away_logo_url", "league_logo_url"):
