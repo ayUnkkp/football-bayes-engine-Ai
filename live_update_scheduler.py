@@ -28,16 +28,29 @@ def is_halftime_status(status_obj):
 
 
 
+def _event_clock_minute(clock):
+    """Normalize regular/stoppage-time labels to their base match minute."""
+    text = re.sub(r"\s+", "", str(clock or "")).strip().lower()
+    match = re.match(r"^(\d+)(?:\+\d+)?(?:['’].*)?$", text)
+    return int(match.group(1)) if match else text
+
+
 def event_identity_key(event):
     """Stable semantic identity for a match event, independent of provider IDs."""
     if not isinstance(event, dict):
         return ""
-    # Provider wording/player labels can vary between polling cycles. The
-    # event class, match minute and side form the stable identity; this also
-    # lets a stat-derived yellow-card fallback match its later concrete row.
+    event_type = str(event.get("type") or "").strip().lower()
+    clock = event.get("clock") or ""
+    # Cumulative stats may report "90'" before the detailed feed publishes
+    # "90'+1". For yellow cards these are the same side/minute event.
+    clock_key = (
+        str(_event_clock_minute(clock))
+        if event_type == "yellow_card"
+        else re.sub(r"\s+", "", str(clock)).lower()
+    )
     return "|".join((
-        str(event.get("type") or "").strip().lower(),
-        re.sub(r"\s+", "", str(event.get("clock") or "")).lower(),
+        event_type,
+        clock_key,
         str(event.get("side_key") or "").strip().upper(),
     ))
 
@@ -150,8 +163,9 @@ def synthesize_yellow_card_events(stats, prev_meta, minute, clock_label, existin
     A later concrete event for the same side/minute shares the same semantic key.
     """
     existing = {
-        (str(event.get("type") or ""), str(event.get("side_key") or "").upper(),
-         re.sub(r"\s+", "", str(event.get("clock") or "")).lower())
+        (str(event.get("type") or "").lower(),
+         str(event.get("side_key") or "").upper(),
+         str(_event_clock_minute(event.get("clock") or "")))
         for event in (existing_events or []) if isinstance(event, dict)
     }
     generated = []
