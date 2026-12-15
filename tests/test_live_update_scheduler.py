@@ -9,6 +9,7 @@ from live_update_scheduler import (
     event_identity_key,
     reconcile_score_from_events,
     reconcile_clock_from_events,
+    synthesize_yellow_card_events,
     is_halftime_status,
 )
 
@@ -153,6 +154,29 @@ class LiveEventReconciliationTests(unittest.TestCase):
         a = dict(self.goal, uid="id-a", text_cn="⚽ 33' [客队] Player 进球")
         b = dict(self.goal, uid="id-b", text_cn="⚽ 33' [客队] Player 进球")
         self.assertEqual(event_identity_key(a), event_identity_key(b))
+
+    def test_yellow_card_stat_increase_creates_live_event(self):
+        generated = synthesize_yellow_card_events(
+            stats={"yellow_h": 2, "yellow_a": 1},
+            prev_meta={"yellow_h": 1, "yellow_a": 1},
+            minute=55,
+            clock_label="55'",
+        )
+        self.assertEqual(len(generated), 1)
+        self.assertEqual(generated[0]["type"], "yellow_card")
+        self.assertEqual(generated[0]["side_key"], "HOME")
+        self.assertIn("55'", generated[0]["text_cn"])
+
+    def test_yellow_card_fallback_does_not_duplicate_concrete_event(self):
+        concrete = {"type": "yellow_card", "side_key": "HOME", "clock": "55'"}
+        generated = synthesize_yellow_card_events(
+            stats={"yellow_h": 2, "yellow_a": 1},
+            prev_meta={"yellow_h": 1, "yellow_a": 1},
+            minute=55,
+            clock_label="55'",
+            existing_events=[concrete],
+        )
+        self.assertEqual(generated, [])
 
     def test_previously_reported_penalty_award_is_not_recovered_again(self):
         award = {"uid": "penalty-award-50", "type": "penalty_awarded",

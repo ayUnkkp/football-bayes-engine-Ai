@@ -45,6 +45,7 @@ from live_update_scheduler import (
     event_identity_key,
     reconcile_score_from_events,
     reconcile_clock_from_events,
+    synthesize_yellow_card_events,
     is_halftime_status,
 )
 from update_priority import ManualPriorityGate
@@ -2241,7 +2242,10 @@ def extract_concrete_events(
 
     for idx, ev in enumerate(raw_events):
         ev_type_obj = ev.get("type") or {}
-        type_text = str(ev_type_obj.get("text") or ev_type_obj.get("type") or "").lower()
+        type_text = str(
+            ev_type_obj.get("text") or ev_type_obj.get("type")
+            or ev_type_obj.get("abbreviation") or ev_type_obj.get("shortName") or ""
+        ).lower()
         raw_text = str(ev.get("text") or ev.get("shortText") or "").strip()
         clock = str((ev.get("clock") or {}).get("displayValue") or "").strip()
 
@@ -2324,7 +2328,16 @@ def extract_concrete_events(
                 "clock": clock, "side": side, "text_cn": detail,
             })
 
-        elif ev.get("yellowCard") or "yellow card" in type_text or "yellow card" in low_raw:
+        elif (
+            ev.get("yellowCard")
+            or "yellow card" in type_text
+            or "yellow card" in low_raw
+            or "booking" in type_text
+            or "booking" in low_raw
+            or "caution" in type_text
+            or "caution" in low_raw
+            or type_text.strip() in ("yc", "yellow")
+        ):
             player = names[0] if names else "未知球员"
             detail = f"🟨 {clock} [{side}] {player} 黄牌"
             parsed.append({
@@ -8820,6 +8833,16 @@ async def execute_single_match_update(
     # Deduplicate semantically as well as by provider UID: rolling event feeds
     # can reissue one goal under a changed/missing provider ID.
     new_events = select_unseen_event_batch(list(event_candidates_by_identity.values()))
+    # Some feeds update cumulative yellow-card totals before publishing the
+    # corresponding key-event row. Preserve that event as a side/minute-level
+    # alert so it is not silently lost while waiting for the detailed row.
+    new_events.extend(synthesize_yellow_card_events(
+        stats=box_stats,
+        prev_meta=prev_meta,
+        minute=minute_val,
+        clock_label=clock_label,
+        existing_events=new_events,
+    ))
     current_seen_uids = sorted(
         prev_seen_uids | {str(event.get("uid") or "") for event in new_events}
     )

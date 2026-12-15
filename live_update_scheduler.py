@@ -168,6 +168,43 @@ def unreported_events_from_snapshots(snaps):
     return [event for key, event in ledger.items() if key not in reported_keys]
 
 
+def synthesize_yellow_card_events(stats, prev_meta, minute, clock_label, existing_events=None):
+    """Create a side-level yellow-card event when cumulative card stats advance
+    before the provider's concrete event feed exposes the card details.
+    A later concrete event for the same side/minute shares the same semantic key.
+    """
+    existing = {
+        (str(event.get("type") or ""), str(event.get("side_key") or "").upper(),
+         re.sub(r"\\s+", "", str(event.get("clock") or "")).lower())
+        for event in (existing_events or []) if isinstance(event, dict)
+    }
+    generated = []
+    for side_key, stat_key in (("HOME", "yellow_h"), ("AWAY", "yellow_a")):
+        try:
+            current = float(stats.get(stat_key))
+            previous = float(prev_meta.get(stat_key))
+        except (TypeError, ValueError):
+            continue
+        delta = max(0, int(current - previous))
+        for offset in range(delta):
+            clock = str(clock_label or f"{minute}'")
+            identity = ("yellow_card", side_key, re.sub(r"\\s+", "", clock).lower())
+            if identity in existing:
+                continue
+            side = "主队" if side_key == "HOME" else "客队"
+            generated.append({
+                "uid": f"stat-yellow-{side_key.lower()}-{minute}-{offset}",
+                "type": "yellow_card",
+                "side_key": side_key,
+                "clock": clock,
+                "side": side,
+                "text_cn": f"🟨 {clock} [{side}] 新增黄牌",
+                "source": "cumulative_card_stat",
+            })
+            existing.add(identity)
+    return generated
+
+
 def reconcile_score_from_events(home_score, away_score, events):
     """Raise stale provider scores to the minimum supported by credited goal events."""
     try:
