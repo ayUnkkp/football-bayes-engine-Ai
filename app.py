@@ -4764,10 +4764,17 @@ async def generate_narrative_analysis_with_ai(
             )
             return txt, f"首发拆解：{home_team} {p_h*100:.1f}% vs {away_team} {p_a*100:.1f}%", sub_note, fallback_mods, f"FALLBACK:{reason_tag}"
 
+        if mode == "PREMATCH_CYCLE":
+            txt = (
+                f"【赛前周期情报】{time_hint}。目前可核实的伤停与备战信息：{inj_note}\\n"
+                f"本轮周期核查未发现足以改变初盘判断的已确认增量，当前{home_team}赢面 {p_h*100:.1f}%，平局 {p_d*100:.1f}%，{away_team}赢面 {p_a*100:.1f}%。"
+            )
+            return txt, f"周期情报核查：主 {p_h*100:.1f}% / 客 {p_a*100:.1f}%", sub_note, {}, f"FALLBACK:{reason_tag}"
+
         if mode == "PREMATCH_6H":
             txt = (
-                f"【赛前6小时最新动态】{time_hint}，重点核查临场伤停与大名单变化：{inj_note}\n"
-                f"结合近6小时情报对初盘进行微调后，目前{home_team}赢面 {p_h*100:.1f}%（{dh:+.1f}%），平局 {p_d*100:.1f}%，{away_team}赢面 {p_a*100:.1f}%（{da:+.1f}%）。"
+                f"【赛前6小时最新动态】{time_hint}，重点核查临近开赛的已确认伤停与大名单变化：{inj_note}\\n"
+                f"结合已核实的最新情报，目前{home_team}赢面 {p_h*100:.1f}%（{dh:+.1f}%），平局 {p_d*100:.1f}%，{away_team}赢面 {p_a*100:.1f}%（{da:+.1f}%）。"
             )
             return txt, f"6小时情报更新：主 {p_h*100:.1f}% ({dh:+.1f}%)", sub_note, {}, f"FALLBACK:{reason_tag}"
 
@@ -4928,6 +4935,40 @@ async def generate_narrative_analysis_with_ai(
 【战力与胜算微调】对比初盘判断，说明最新消息对哪一方的排兵布阵影响最大，以及胜算倾向是否发生偏移。
 ===SHORT===
 写一句28字以内的赛前情报校准摘要
+===SUB===
+===MOD===
+{{"home_mod": {cur_h_mod}, "away_mod": {cur_a_mod}, "total_goals_mod": {cur_tot_mod}}}
+"""
+
+    elif mode == "PREMATCH_CYCLE":
+        inj_str = "；".join(box_stats.get("espn_injuries") or []) or "暂无新增官方伤停"
+        h_news_str, a_news_str = await fetch_free_prematch_news(
+            client=client, home_team=home_team, away_team=away_team,
+            league_slug=box_stats.get("league_slug", ""), window_token="3d",
+        )
+        time_hint = _format_time_to_kickoff_hint(match_date_str)
+        prompt = f"""你是一位负责赛前周期情报核查的足球分析师，不是比赛现场记者。现在分析 {league_cn} {home_team}（主）vs {away_team}（客），开赛时间：{match_date_str}。
+{time_hint}。这是距离开赛仍超过6小时的常规周期核查，不是临场报道。
+【时间与事实边界】只能描述有来源支持的已发生事实。严禁声称球员正在球场热身、已经入场、更衣室准备、即将开球、现场气氛升温或比赛已经开始；不得把常规训练写成赛前最后训练。新闻没有明确时间或无法确认属于这两支球队时，不得包装成最新突发消息。若没有可靠新增消息，必须明确写“本轮未发现可核实的重要新增情报”，不得为了写满篇幅而编造动态。
+{common_ban_rule}
+{mod_calibration_rule}
+
+【此前初盘判断摘要】
+{prior_digest}
+
+【本轮可核查信息】
+- 官方伤停名单：{inj_str}
+- {home_team} 新闻与动态：{h_news_str}
+- {away_team} 新闻与动态：{a_news_str}
+- 当前战力系数：主队={cur_h_mod}，客队={cur_a_mod}，总进球倾向={cur_tot_mod}
+- {prob_context}
+
+请输出 **300~450字** 的赛前周期情报核查：
+===LONG===
+【本轮新增事实】只列出本轮能核实、且此前档案没有的信息；没有则明确说明没有重要新增。
+【对原判断的影响】说明新增事实是否足以改变阵容判断或胜算；证据不足时明确保持原判断，不得为了制造变化而调整。
+===SHORT===
+写一句28字以内的周期核查摘要
 ===SUB===
 ===MOD===
 {{"home_mod": {cur_h_mod}, "away_mod": {cur_a_mod}, "total_goals_mod": {cur_tot_mod}}}
