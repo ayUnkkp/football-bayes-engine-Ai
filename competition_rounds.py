@@ -55,12 +55,30 @@ _LEG_PATTERN = re.compile(r"\b(first|1st|second|2nd)\s+leg\b", re.I)
 
 
 def _candidate_texts(event: dict[str, Any], competition: dict[str, Any]) -> Iterator[str]:
-    """Yield only text-bearing fields in known ESPN round/competition containers."""
-    stack: list[tuple[Any, int]] = [(event, 0), (competition, 0)]
+    """Yield text only from explicit tournament-round metadata containers.
+
+    Do not scan the whole ESPN event: unrelated season/league/qualification
+    metadata can otherwise be mistaken for the fixture's actual round.
+    """
+    roots: list[Any] = []
+    if isinstance(competition, dict):
+        roots.append(competition)
+    if isinstance(event, dict):
+        # Some ESPN payloads expose round notes alongside the competition.
+        for key in ("round", "stage", "phase", "notes"):
+            value = event.get(key)
+            if isinstance(value, (dict, list)):
+                roots.append(value)
+
+    stack: list[tuple[Any, int]] = [(node, 0) for node in roots]
     visited: set[int] = set()
+    allowed_containers = {
+        "notes", "round", "stage", "phase", "week",
+        "series", "tournament", "bracket", "competitions",
+    }
     while stack:
         node, depth = stack.pop()
-        if depth > 5 or not isinstance(node, (dict, list)):
+        if depth > 4 or not isinstance(node, (dict, list)):
             continue
         node_id = id(node)
         if node_id in visited:
@@ -68,7 +86,7 @@ def _candidate_texts(event: dict[str, Any], competition: dict[str, Any]) -> Iter
         visited.add(node_id)
 
         if isinstance(node, list):
-            stack.extend((item, depth + 1) for item in node[:30])
+            stack.extend((item, depth + 1) for item in node[:20])
             continue
 
         for key, value in node.items():
@@ -82,13 +100,8 @@ def _candidate_texts(event: dict[str, Any], competition: dict[str, Any]) -> Iter
                         child = value.get(child_key)
                         if isinstance(child, str) and child.strip():
                             yield child.strip()
-            # ESPN's summary/header schema is not fully consistent across competitions.
-            # Walk nested metadata containers (bounded depth/array width) so round
-            # text under notes, week, season, series, or provider-specific wrappers
-            # is not silently missed.
-            if isinstance(value, (dict, list)):
+            if normalized_key in allowed_containers and isinstance(value, (dict, list)):
                 stack.append((value, depth + 1))
-
 
 def _normalize_round_text(value: str) -> str | None:
     text = re.sub(r"[\u2010-\u2015_]+", " ", value or "")
