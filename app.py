@@ -10417,8 +10417,10 @@ async def _run_tick_impl():
             prev = state_map.get(match_id)
             changed = not prev or any(
                 str(prev.get(key) if prev else None) != str(state.get(key))
-                for key in ("match_date", "status", "home_score", "away_score",
-                            "home_logo_url", "away_logo_url", "league_logo_url")
+                for key in ("match_date", "status", "home_score", "away_score")
+            ) or any(
+                state.get(key) and str(prev.get(key) if prev else None) != str(state.get(key))
+                for key in ("home_logo_url", "away_logo_url", "league_logo_url")
             )
             if changed:
                 row = {
