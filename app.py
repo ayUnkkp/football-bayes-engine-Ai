@@ -7732,8 +7732,8 @@ async def execute_single_match_update(
             extra["lineup_attack_index_a"] = round(lineup_a.attack_index, 4)
             extra["lineup_defense_index_h"] = round(lineup_h.defense_index, 4)
             extra["lineup_defense_index_a"] = round(lineup_a.defense_index, 4)
-            extra["lineup_rate_adjustment_log_h"] = round(_lineup_absolute_quality_log_rate_adjustment(lineup_h, lineup_a), 5)
-            extra["lineup_rate_adjustment_log_a"] = round(_lineup_absolute_quality_log_rate_adjustment(lineup_a, lineup_h), 5)
+            extra["lineup_rate_adjustment_log_h"] = round(_lineup_log_rate_adjustment(lineup_h, lineup_a), 5)
+            extra["lineup_rate_adjustment_log_a"] = round(_lineup_log_rate_adjustment(lineup_a, lineup_h), 5)
             extra["lineup_confidence_h"] = lineup_h.confidence
             extra["lineup_confidence_a"] = lineup_a.confidence
             # The full distribution is consumed here; do not duplicate it inside every persisted snapshot.
