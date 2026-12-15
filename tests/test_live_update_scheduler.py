@@ -82,6 +82,16 @@ class AutomaticLiveUpdateTests(unittest.TestCase):
         )
         self.assertEqual(result, ("下半场开球节点", "LIVE_TICK"))
 
+    def test_minute_75_plus_update_uses_closing_minute_label_not_periodic_node(self):
+        result = self.select(
+            norm_status="IN_PLAY",
+            periodic_live_tick=False,
+            due_periodic_node=None,
+            late_game_tick=True,
+            clock_label="89'",
+        )
+        self.assertEqual(result, ("75分钟后逐分钟战况更新 (89')", "LIVE_TICK"))
+
     def test_periodic_node_is_used_when_no_higher_priority_trigger_exists(self):
         result = self.select(
             norm_status="IN_PLAY",
