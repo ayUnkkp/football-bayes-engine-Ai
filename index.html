@@ -1632,16 +1632,30 @@
       if (teamLogoDirectoryPromise) return teamLogoDirectoryPromise;
       teamLogoDirectoryPromise = fetchAllSupabaseRows(
         "football_team_logo_directory",
-        "normalized_alias,logo_url",
-        "normalized_alias.asc",
+        "team_id,alias_name,logo_url",
+        "alias_name.asc",
         1000
       ).then(rows => {
         const next = Object.create(null);
+        const ownerByAlias = Object.create(null);
+        const ambiguousAliases = new Set();
         for (const row of (Array.isArray(rows) ? rows : [])) {
-          const key = String(row?.normalized_alias || "").trim();
+          const key = normalizeFootballLogoAlias(row?.alias_name);
+          const teamId = String(row?.team_id || "").trim();
           const url = String(row?.logo_url || "").trim();
-          if (key && /^https:\/\//i.test(url)) next[key] = url;
+          if (!key || !teamId) continue;
+          if (ownerByAlias[key] && ownerByAlias[key] !== teamId) {
+            ambiguousAliases.add(key);
+            delete next[key];
+            continue;
+          }
+          ownerByAlias[key] = teamId;
+          if (url && /^https:\/\//i.test(url) && !ambiguousAliases.has(key)) {
+            next[key] = url;
+          }
         }
+        // A short/common label linked to multiple clubs is never auto-matched.
+        for (const key of ambiguousAliases) delete next[key];
         teamLogoByAlias = next;
         // The directory is deliberately loaded in the background. Repaint only
         // after it arrives so it never delays the match list or probability data.
