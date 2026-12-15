@@ -1996,8 +1996,7 @@
       return teamLogoDirectoryPromise;
     }
 
-    function renderMatchCardHTML(m) {
-      const snaps = snapshotsByMatch[m.match_id] || [];
+    function renderMatchCardHTML(m) {      const snaps = snapshotsByMatch[m.match_id] || [];
       const latest = snaps[snaps.length - 1] || {};
       const active = m.match_id === selectedMatchId;
       const isFin = m.status === "FINISHED";
@@ -3960,13 +3959,13 @@
       <div class="space-y-3 text-sm">
         <div class="rounded-xl border border-slate-700 bg-slate-950/70 p-3">
           <div class="text-xs text-slate-400">用户界面版本</div>
-          <div class="mt-1 font-semibold text-emerald-300">V3.9.1 Beta</div>
+          <div class="mt-1 font-semibold text-emerald-300">V3.9.3 Beta</div>
         </div>
         <div class="rounded-xl border border-slate-700 bg-slate-950/70 p-3">
           <div class="text-xs text-slate-400">内部构建编号</div>
           <div class="mt-1 font-mono text-lg font-bold tracking-wide text-sky-300">DFIS-20261215.11</div>
         </div>
-        <div class="rounded-xl border border-slate-700 bg-slate-950/70 p-3"><div class="text-xs text-slate-400">本次更新</div><div class="mt-1 text-sm font-medium text-slate-200">新增按赛事分组的比赛列表，支持展开与收起；修复队徽缺失时球队名称横向偏移；将更新公告与使用说明/免责入口分开。</div><div class="mt-2 text-xs text-slate-400">预测引擎：本次未变更</div></div><p class="text-xs leading-relaxed text-slate-400">每次发布新前端版本时都会更新内部构建编号。刷新后点击顶部版本标识，即可确认当前加载的版本。</p>
+<p class="text-xs leading-relaxed text-slate-400">每次发布新前端版本时都会更新内部构建编号。刷新后点击顶部版本标识，即可确认当前加载的版本。</p>
       </div>
       <button type="button" onclick="closeVersionInfo()" class="mt-5 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-200 hover:bg-slate-700">知道了</button>
     </section>
