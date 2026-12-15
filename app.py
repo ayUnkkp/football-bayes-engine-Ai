@@ -10232,6 +10232,27 @@ async def _run_tick_impl():
                     }
                     state["league_logo_source"] = _extract_espn_logo_url(league_logo_payload)
 
+        # Persist every configured competition crest independently of team identity
+        # resolution. A league badge must not depend on either club being newly mapped.
+        persisted_competition_logos: Dict[str, str] = {}
+        for league_slug, _league_cn, league_ok, _events, _err, _complete, logo_payload in league_results:
+            if not league_ok or not isinstance(logo_payload, dict):
+                continue
+            if not _extract_espn_logo_url(logo_payload):
+                continue
+            persisted_url = await _persist_football_logo_asset(
+                client, f"competition:{league_slug}", logo_payload
+            )
+            if persisted_url:
+                persisted_competition_logos[league_slug] = persisted_url
+
+        for item in event_records.values():
+            slug = str(item.get("league_slug") or "")
+            logo_url = persisted_competition_logos.get(slug)
+            if logo_url:
+                state = item.get("state") or {}
+                state["league_logo_url"] = logo_url
+
         scanned_count = len(event_records)
 
         # Register every team visible in the compact scoreboard scan, including
