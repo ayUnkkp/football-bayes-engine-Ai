@@ -72,36 +72,11 @@ def reported_event_identity_keys(snaps):
 
 
 def select_unseen_event_batch(events):
-    """Select one reportable event class, leaving other classes for later ticks."""
+    """Keep every unseen event in one report batch so mixed events cannot be lost."""
     rows = [event for event in (events or []) if isinstance(event, dict)]
-    if not rows:
-        return []
-
-    types_present = {str(event.get("type") or "") for event in rows}
-    if "penalty_awarded" in types_present:
-        selected = [
-            event for event in rows
-            if event.get("type") == "penalty_awarded"
-            or (event.get("type") == "goal" and event.get("is_penalty"))
-        ]
-    elif "goal" in types_present:
-        selected = [event for event in rows if event.get("type") == "goal"]
-    elif "red_card" in types_present:
-        selected = [event for event in rows if event.get("type") == "red_card"]
-    elif any(event.get("is_injury") for event in rows):
-        selected = [
-            event for event in rows
-            if event.get("type") == "sub" and event.get("is_injury")
-        ]
-    elif "sub" in types_present:
-        selected = [event for event in rows if event.get("type") == "sub"]
-    elif "yellow_card" in types_present:
-        selected = [event for event in rows if event.get("type") == "yellow_card"]
-    else:
-        first_type = str(rows[0].get("type") or "")
-        selected = [event for event in rows if str(event.get("type") or "") == first_type]
-    return selected
-
+    # Preserve the penalty-award + penalty-goal pair as two linked facts; the
+    # commentary layer can describe the award and outcome without inventing a cause.
+    return rows
 
 def events_from_snapshots(snaps):
     """Return one deduplicated copy of every concrete event stored in snapshots."""

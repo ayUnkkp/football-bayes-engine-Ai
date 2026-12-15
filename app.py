@@ -8889,7 +8889,11 @@ async def execute_single_match_update(
         if new_events:
             types_present = {e["type"] for e in new_events}
             has_injury = any(e.get("is_injury") for e in new_events)
-            if "penalty_awarded" in types_present:
+            # A mixed batch is one combined event update. Marking it generic is
+            # essential: every included event is then persisted as reported.
+            if len(types_present) > 1:
+                new_event_reason = "关键事件战况更新"
+            elif "penalty_awarded" in types_present:
                 new_event_reason = "点球判罚战况更新"
             elif "goal" in types_present:
                 new_event_reason = "进球战况更新"

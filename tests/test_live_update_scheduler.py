@@ -122,20 +122,18 @@ class LiveEventReconciliationTests(unittest.TestCase):
             "clock": "38'",
         }
 
-    def test_penalty_award_and_penalty_goal_are_grouped_once(self):
+    def test_mixed_events_are_kept_in_one_report_batch(self):
         award = {"uid": "penalty-award-50", "type": "penalty_awarded",
                  "side_key": "HOME", "clock": "50'", "penalty_reason_category": "handball"}
         penalty_goal = {"uid": "penalty-goal-51", "type": "goal",
                         "side_key": "HOME", "clock": "51'", "is_penalty": True}
         selected = select_unseen_event_batch([award, penalty_goal, self.yellow])
         self.assertEqual([event["uid"] for event in selected],
-                         ["penalty-award-50", "penalty-goal-51"])
+                         ["penalty-award-50", "penalty-goal-51", "yellow-38"])
 
-    def test_goal_and_yellow_are_reported_in_separate_batches(self):
-        first = select_unseen_event_batch([self.goal, self.yellow])
-        self.assertEqual([event["uid"] for event in first], ["goal-33"])
-        second = select_unseen_event_batch([self.yellow])
-        self.assertEqual([event["uid"] for event in second], ["yellow-38"])
+    def test_goal_and_yellow_are_both_preserved_in_same_batch(self):
+        selected = select_unseen_event_batch([self.goal, self.yellow])
+        self.assertEqual([event["uid"] for event in selected], ["goal-33", "yellow-38"])
 
     def test_reported_goal_is_not_replayed_when_provider_uid_changes(self):
         old_goal = dict(self.goal, uid="old-provider-id", text_cn="⚽ 33' [客队] Player 进球")
