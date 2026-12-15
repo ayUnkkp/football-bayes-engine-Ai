@@ -3117,14 +3117,18 @@
           if (label.includes("黄牌警告战况更新")) return type === "yellow_card";
           return false;
         };
+        // An event is visually reported as soon as its badge appears in any
+        // timeline snapshot, even if that snapshot's narrative stage was for a
+        // different event class (e.g. goal + yellow card in one polling batch).
+        // Keep the first chronological owner so historical recovery cannot
+        // print the same yellow/red card or goal again in a later report.
         const eventReportOwners = new Map();
         snaps.forEach((snap, snapIdx) => {
           const snapMeta = getMeta(snap);
           if (snapMeta.is_manual_force) return;
-          const stageLabel = String(snap.stage_label || "");
           for (const event of (snapMeta.new_events || [])) {
             const uid = String(event?.uid || "");
-            if (uid && eventMatchesReportStage(event, stageLabel)) {
+            if (uid && !eventReportOwners.has(uid)) {
               eventReportOwners.set(uid, snapIdx);
             }
           }
@@ -3164,12 +3168,16 @@
               const clockTag = meta.clock_label
                 ? meta.clock_label
                 : (Number(s.minute || 0) > 0 ? `${s.minute}'` : "赛前");
+              const seenEventUidsInSnapshot = new Set();
               const visibleEventMeta = {
                 ...meta,
                 new_events: (meta.new_events || []).filter(event => {
                   const uid = String(event?.uid || "");
-                  const reportOwner = uid ? eventReportOwners.get(uid) : undefined;
-                  return reportOwner === undefined || reportOwner === idx;
+                  if (!uid) return true;
+                  if (seenEventUidsInSnapshot.has(uid)) return false;
+                  seenEventUidsInSnapshot.add(uid);
+                  const reportOwner = eventReportOwners.get(uid);
+                  return reportOwner === idx;
                 }),
               };
               const eventBadgesHTML = buildEventBadgesHTML(visibleEventMeta);
