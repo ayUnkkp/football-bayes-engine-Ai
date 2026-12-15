@@ -11,6 +11,13 @@ def test_verified_cross_competition_aliases_share_one_identity():
     assert canonical_team_key("Inter") == canonical_team_key("Internazionale")
     assert canonical_team_key("Atl. Madrid") == canonical_team_key("Atlético Madrid")
     assert canonical_team_key("Ath Bilbao") == canonical_team_key("Athletic Club")
+    assert canonical_team_key("Ath Madrid") == canonical_team_key("Atlético Madrid")
+    assert canonical_team_key("Barça") == canonical_team_key("Barcelona")
+    assert canonical_team_key("Bayern") == canonical_team_key("Bayern Munich")
+    assert canonical_team_key("Feyenoord") == canonical_team_key("Feyenoord Rotterdam")
+    assert canonical_team_key("Viking") == canonical_team_key("Viking FK")
+    assert canonical_team_key("Slavia Praha") == canonical_team_key("Slavia Prague")
+    assert canonical_team_key("PAE AEK") == canonical_team_key("AEK Athens")
 
 
 def test_common_provider_spellings_resolve_without_fuzzy_matching():
