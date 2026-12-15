@@ -1810,31 +1810,48 @@ def extract_all_boxscore_stats(summary_data: Dict[str, Any], home_team_id: str) 
         stats["lineup_confirmed"] = True
 
     for inj_group in summary_data.get("injuries") or []:
+        if not isinstance(inj_group, dict):
+            continue
         team_obj = inj_group.get("team") or {}
-        t_name = str(team_obj.get("displayName") or inj_group.get("displayName") or inj_group.get("name") or "")
+        if not isinstance(team_obj, dict):
+            team_obj = {}
+        t_name = str(
+            team_obj.get("displayName") or team_obj.get("display_name")
+            or inj_group.get("displayName") or inj_group.get("display_name")
+            or inj_group.get("name") or ""
+        ).strip()
         for item in inj_group.get("injuries") or []:
+            if not isinstance(item, dict):
+                continue
             athlete = item.get("athlete") or item.get("player") or {}
+            if not isinstance(athlete, dict):
+                athlete = {}
             ath_name = str(
-                athlete.get("displayName") or athlete.get("fullName")
-                or athlete.get("shortName") or item.get("displayName") or item.get("name") or ""
+                athlete.get("displayName") or athlete.get("display_name")
+                or athlete.get("fullName") or athlete.get("shortName")
+                or item.get("displayName") or item.get("display_name")
+                or item.get("name") or ""
             ).strip()
             status_obj = item.get("status")
             if isinstance(status_obj, dict):
-                st_txt = str(status_obj.get("displayName") or status_obj.get("name") or status_obj.get("type") or "")
+                st_txt = str(
+                    status_obj.get("displayName") or status_obj.get("name")
+                    or status_obj.get("type") or ""
+                )
             else:
-                st_txt = str(status_obj or (item.get("fantasy") or {}).get("status") or "")
+                fantasy = item.get("fantasy") or {}
+                if not isinstance(fantasy, dict):
+                    fantasy = {}
+                st_txt = str(status_obj or fantasy.get("status") or "")
             if ath_name and t_name:
                 stats["espn_injuries"].append(f"{t_name}: {ath_name} ({st_txt})")
                 stats["espn_injury_records"].append({
                     "team_name": t_name,
                     "athlete_name": ath_name,
-                    # Do not treat an injury-row or team-row generic "id" as
-                # an athlete ID. Only explicit athlete identifiers may join
-                # to historical player profiles.
-                "athlete_id": str(
-                    athlete.get("id") or item.get("athleteId")
-                    or item.get("athlete_id") or ""
-                ).strip(),
+                    "athlete_id": str(
+                        athlete.get("id") or item.get("athleteId")
+                        or item.get("athlete_id") or ""
+                    ).strip(),
                     "position": (
                         (athlete.get("position") or {}).get("abbreviation")
                         if isinstance(athlete.get("position"), dict)
