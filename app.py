@@ -1828,7 +1828,10 @@ def extract_all_boxscore_stats(summary_data: Dict[str, Any], home_team_id: str) 
                 stats["espn_injury_records"].append({
                     "team_name": t_name,
                     "athlete_name": ath_name,
-                    "athlete_id": str(athlete.get("id") or item.get("athleteId") or "").strip(),
+                    "athlete_id": str(
+                    athlete.get("id") or item.get("athleteId")
+                    or item.get("athlete_id") or item.get("id") or ""
+                ).strip(),
                     "position": (
                         (athlete.get("position") or {}).get("abbreviation")
                         if isinstance(athlete.get("position"), dict)
@@ -4249,10 +4252,12 @@ def _parse_espn_league_injury_payload(payload: Any, source_slug: str) -> List[Di
         if not isinstance(row, dict):
             continue
         team_obj = row.get("team") or {}
+        if not isinstance(team_obj, dict):
+            team_obj = {}
         team_name = str(
             team_obj.get("displayName") or team_obj.get("display_name")
             or row.get("displayName") or row.get("display_name")
-            or row.get("teamName") or row.get("name") or ""
+            or row.get("teamName") or row.get("team_name") or ""
         ).strip()
         items = row.get("injuries")
         if not isinstance(items, list):
@@ -4264,9 +4269,10 @@ def _parse_espn_league_injury_payload(payload: Any, source_slug: str) -> List[Di
             if not isinstance(athlete, dict):
                 athlete = {}
             athlete_name = str(
-                athlete.get("displayName") or athlete.get("fullName")
-                or athlete.get("shortName") or item.get("displayName")
-                or item.get("athleteName") or item.get("name") or ""
+                athlete.get("displayName") or athlete.get("display_name")
+                or athlete.get("fullName") or athlete.get("shortName")
+                or item.get("displayName") or item.get("display_name")
+                or item.get("athleteName") or item.get("athlete_name") or item.get("name") or ""
             ).strip()
             status_obj = item.get("status")
             if isinstance(status_obj, dict):
@@ -4760,6 +4766,7 @@ async def generate_narrative_analysis_with_ai(
         "- 0.96 ~ 0.98：仅在确认核心球员伤停/停赛，且本地首发数据尚未反映时使用；不得按球员名气猜测。\n"
         "- 1.01 ~ 1.04：仅在确认核心球员复出且本地首发数据尚未反映时使用。\n"
         "- total_goals_mod 仅允许 0.98 ~ 1.02；除非有明确、可核实的比赛环境信息，否则必须为 1.00。\n"
+        "- 伤停若没有结构化官方球员记录、明确状态和可匹配的历史出场档案，不得仅依据新闻报道或球员名气调整 MOD。\n"
         "- 绝不把轮换人数、杯赛身份、主场优势、球队排名或比赛重要性重复换算成战力系数。"
     )
 
@@ -7893,6 +7900,11 @@ async def execute_single_match_update(
     h_mod = float(prev_match.get("ai_home_mod") or 1.0)
     a_mod = float(prev_match.get("ai_away_mod") or 1.0)
     tot_mod = float(prev_match.get("total_goals_mod") or 1.0)
+    if box_stats.get("injury_adjustment_applied"):
+        # Old narrative scalars may have encoded the same injury before the
+        # structured, player-profile-backed modifier existed.
+        h_mod = a_mod = tot_mod = 1.0
+        box_stats["legacy_ai_mods_reset_for_injury"] = True
 
     pressure_payload = compute_late_pressure_warning(
         minute=minute_val,
