@@ -1647,24 +1647,35 @@
       const storedFallback = namespace
         ? `${SUPABASE_URL}/storage/v1/object/public/dfis-football-assets/competition_${namespace.replace(/[^a-zA-Z0-9_-]+/g, "_")}.png`
         : "";
-      const safeUrl = String(url || storedFallback).trim();
-      if (!/^https:\/\//i.test(safeUrl)) return "";
-      const escapedUrl = safeUrl.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+      // Never let a provider's generic/misidentified badge override the
+      // league-specific persisted asset. The provider URL is only a last resort.
+      const primaryUrl = String((namespace && storedFallback) || url || "").trim();
+      const fallbackUrl = String(url || "").trim();
+      if (!/^https:\/\//i.test(primaryUrl)) return "";
+      const escapedUrl = primaryUrl.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+      const escapedFallback = fallbackUrl && fallbackUrl !== primaryUrl
+        ? fallbackUrl.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")
+        : "";
       const escapedLabel = String(label || "Competition logo").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
-      return `<img src="${escapedUrl}" alt="${escapedLabel}" loading="lazy" decoding="async"
+      return `<img src="${escapedUrl}" data-fallback="${escapedFallback}" alt="${escapedLabel}" loading="lazy" decoding="async"
         referrerpolicy="no-referrer" class="${sizeClass} object-contain shrink-0"
-        onerror="this.style.display='none'" />`;
+        onerror="if(this.dataset.fallback){this.src=this.dataset.fallback;this.dataset.fallback='';}else{this.style.display='none';}" />`;
     }
 
     function footballLogoHTML(url, label, sizeClass = "w-7 h-7") {
       const lookupKey = normalizeFootballLogoAlias(label);
-      const safeUrl = String(url || teamLogoByAlias[lookupKey] || "").trim();
-      if (!/^https:\/\//i.test(safeUrl)) return "";
-      const escapedUrl = safeUrl.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+      const directoryUrl = String(teamLogoByAlias[lookupKey] || "").trim();
+      const primaryUrl = String(url || directoryUrl || "").trim();
+      const fallbackUrl = directoryUrl && directoryUrl !== primaryUrl ? directoryUrl : "";
+      if (!/^https:\/\//i.test(primaryUrl)) return "";
+      const escapedUrl = primaryUrl.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+      const escapedFallback = fallbackUrl
+        ? fallbackUrl.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")
+        : "";
       const escapedLabel = String(label || "Football crest").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
-      return `<img src="${escapedUrl}" alt="${escapedLabel}" loading="lazy" decoding="async"
+      return `<img src="${escapedUrl}" data-fallback="${escapedFallback}" alt="${escapedLabel}" loading="lazy" decoding="async"
         referrerpolicy="no-referrer" class="${sizeClass} object-contain shrink-0"
-        onerror="this.style.display='none'" />`;
+        onerror="if(this.dataset.fallback){this.src=this.dataset.fallback;this.dataset.fallback='';}else{this.style.display='none';}" />`;
     }
 
     function loadTeamLogoDirectoryOnce() {
