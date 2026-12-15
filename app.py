@@ -1738,7 +1738,8 @@ def extract_all_boxscore_stats(summary_data: Dict[str, Any], home_team_id: str) 
         "home_bench": [],
         "away_bench": [],
         "espn_injuries": [],
-        "injury_data_available": isinstance(summary_data.get("injuries"), list),
+        "espn_injury_records": [],
+        "injury_data_available": False,
         "player_ids": {},
     }
 
@@ -1809,13 +1810,41 @@ def extract_all_boxscore_stats(summary_data: Dict[str, Any], home_team_id: str) 
         stats["lineup_confirmed"] = True
 
     for inj_group in summary_data.get("injuries") or []:
-        t_name = ((inj_group.get("team") or {}).get("displayName")) or ""
+        team_obj = inj_group.get("team") or {}
+        t_name = str(team_obj.get("displayName") or inj_group.get("displayName") or inj_group.get("name") or "")
         for item in inj_group.get("injuries") or []:
-            ath_name = ((item.get("athlete") or {}).get("displayName")) or ""
-            st_txt = str(item.get("status") or "")
-            if ath_name:
+            athlete = item.get("athlete") or item.get("player") or {}
+            ath_name = str(
+                athlete.get("displayName") or athlete.get("fullName")
+                or athlete.get("shortName") or item.get("displayName") or item.get("name") or ""
+            ).strip()
+            status_obj = item.get("status")
+            if isinstance(status_obj, dict):
+                st_txt = str(status_obj.get("displayName") or status_obj.get("name") or status_obj.get("type") or "")
+            else:
+                st_txt = str(status_obj or (item.get("fantasy") or {}).get("status") or "")
+            if ath_name and t_name:
                 stats["espn_injuries"].append(f"{t_name}: {ath_name} ({st_txt})")
+                stats["espn_injury_records"].append({
+                    "team_name": t_name,
+                    "athlete_name": ath_name,
+                    "athlete_id": str(athlete.get("id") or item.get("athleteId") or "").strip(),
+                    "position": (
+                        (athlete.get("position") or {}).get("abbreviation")
+                        if isinstance(athlete.get("position"), dict)
+                        else athlete.get("position")
+                    ),
+                    "status": st_txt,
+                    "injury_type": (
+                        (item.get("type") or {}).get("description")
+                        if isinstance(item.get("type"), dict) else item.get("type")
+                    ),
+                    "details": str(item.get("details") or item.get("detail") or item.get("location") or ""),
+                    "date": item.get("date"),
+                    "source": "espn_match_summary",
+                })
 
+    stats["injury_data_available"] = bool(stats["espn_injury_records"])
     return stats
 
 
