@@ -814,23 +814,25 @@ async def _get_team_season_membership(
     return dict(record) if record else None
 
 
-def _extract_espn_logo_url(payload: Any) -> str:
+def _extract_espn_logo_url(payload: Any, fallback_provider_id: str = "") -> str:
     """Return a verified HTTPS ESPN image URL from a provider payload."""
-    if not isinstance(payload, dict):
-        return ""
     candidates = []
-    for key in ("logo", "logos", "images"):
-        value = payload.get(key)
-        if isinstance(value, str):
-            candidates.append(value)
-        elif isinstance(value, list):
-            for item in value:
-                if isinstance(item, str):
-                    candidates.append(item)
-                elif isinstance(item, dict):
-                    candidates.extend([item.get("href"), item.get("url")])
-        elif isinstance(value, dict):
-            candidates.extend([value.get("href"), value.get("url")])
+    if isinstance(payload, dict):
+        for key in ("logo", "logos", "images"):
+            value = payload.get(key)
+            if isinstance(value, str):
+                candidates.append(value)
+            elif isinstance(value, list):
+                for item in value:
+                    if isinstance(item, str):
+                        candidates.append(item)
+                    elif isinstance(item, dict):
+                        candidates.extend([item.get("href"), item.get("url")])
+            elif isinstance(value, dict):
+                candidates.extend([
+                    value.get("href"), value.get("url"),
+                    value.get("light"), value.get("dark"),
+                ])
     for candidate in candidates:
         url = str(candidate or "").strip()
         parsed = urllib.parse.urlparse(url)
@@ -839,6 +841,12 @@ def _extract_espn_logo_url(payload: Any) -> str:
             host == "espncdn.com" or host.endswith(".espncdn.com")
         ):
             return url
+
+    # ESPN scoreboard competitors sometimes omit inline logo metadata.
+    # Their provider team ID is still an exact identity key, not a name guess.
+    provider_id = str(fallback_provider_id or "").strip()
+    if provider_id.isdigit():
+        return f"https://a.espncdn.com/i/teamlogos/soccer/500/{provider_id}.png"
     return ""
 
 
@@ -846,9 +854,10 @@ async def _persist_football_logo_asset(
     client: httpx.AsyncClient,
     asset_key: str,
     source_payload: Any,
+    fallback_provider_id: str = "",
 ) -> str:
     """Download a provider crest once and persist it in public Supabase Storage."""
-    source_url = _extract_espn_logo_url(source_payload)
+    source_url = _extract_espn_logo_url(source_payload, fallback_provider_id)
     if not source_url or not SUPABASE_URL or not SUPABASE_KEY or not asset_key:
         return ""
     now = datetime.now(timezone.utc)
@@ -959,7 +968,10 @@ async def _ensure_espn_team_lifecycle(
                 if not team_id:
                     continue
                 logo_url = await _persist_football_logo_asset(
-                    client, f"team:{team_id}", team_payload
+                    client,
+                    f"team:{team_id}",
+                    team_payload,
+                    fallback_provider_id=str(team_payload.get("id") or ""),
                 )
                 if logo_url:
                     record["logo_url"] = logo_url
