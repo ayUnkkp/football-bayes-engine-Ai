@@ -38,7 +38,7 @@ def global_elo_cache_needs_refresh(
     return now_utc - dirty_at >= debounce
 
 
-ELO_VERSION = "DFIS-global-elo-v8-empirical-tier-blend"
+ELO_VERSION = "DFIS-global-elo-v9-hierarchical-sample-shrink"
 DEFAULT_ELO = 1500.0
 ELO_K = 12.0
 HOME_ADVANTAGE_ELO = 45.0
@@ -1377,6 +1377,7 @@ def apply_global_elo_lambda_adjustment(
         historical: str,
         current: str,
         assignment_confidence: float,
+        rating_reliability: float,
         display_side: str,
     ) -> Optional[float]:
         raw_team_rating = _number(record.get("team_rating"))
@@ -1386,6 +1387,14 @@ def apply_global_elo_lambda_adjustment(
                 return None
             historical_offset = _number(offsets.get(historical))
             raw_team_rating = published_rating - (historical_offset or 0.0)
+        # Hierarchical Elo shrinkage (MatchLab-style): domestic club ratings
+        # are noisy estimates of deviation from their league's 1500 baseline.
+        # Shrink that deviation by sample size and recency before comparing
+        # clubs across divisions. The current-division prior below remains an
+        # independent source of evidence and is not shrunk with club samples.
+        raw_team_rating = DEFAULT_ELO + (
+            raw_team_rating - DEFAULT_ELO
+        ) * max(0.0, min(1.0, rating_reliability))
         current_offset = _number(offsets.get(current))
         # For a fresh, verified cross-tier matchup, a league-wide offset
         # learned against unrelated divisions is not evidence for this exact
@@ -1409,13 +1418,15 @@ def apply_global_elo_lambda_adjustment(
         # offset toward neutral instead of treating it as today's division.
         return raw_team_rating + (current_offset or 0.0) * assignment_confidence
 
+    home_conf = _team_age_reliability(home_record, target)
+    away_conf = _team_age_reliability(away_record, target)
     home_rating = effective_rating(
         home_record, home_historical_league, home_current_league,
-        league_assignment_confidence["home"], "home",
+        league_assignment_confidence["home"], home_conf, "home",
     )
     away_rating = effective_rating(
         away_record, away_historical_league, away_current_league,
-        league_assignment_confidence["away"], "away",
+        league_assignment_confidence["away"], away_conf, "away",
     )
     if home_rating is None or away_rating is None:
         return unchanged(
@@ -1426,8 +1437,6 @@ def apply_global_elo_lambda_adjustment(
             away_current_league=away_current_league,
         )
 
-    home_conf = _team_age_reliability(home_record, target)
-    away_conf = _team_age_reliability(away_record, target)
     # Keep team-rating freshness separate from division-label freshness. A
     # stale league assignment must not erase a well-supported club Elo gap.
     team_pair_confidence = math.sqrt(max(0.0, home_conf * away_conf))
@@ -1755,6 +1764,9 @@ def apply_global_elo_lambda_adjustment(
         "away_league_rebased": away_rebased,
         "home_reliability": round(home_conf, 4),
         "away_reliability": round(away_conf, 4),
+        "home_elo_sample_reliability": round(home_conf, 4),
+        "away_elo_sample_reliability": round(away_conf, 4),
+        "elo_sample_shrinkage_method": "league_baseline_1500_sample_and_recency",
         "cross_league_confidence": round(cross_confidence, 4),
         "cross_league_confidence_source": cross_confidence_source,
         "league_pair_cross_games": matchup_pair_count,
