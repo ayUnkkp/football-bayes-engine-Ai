@@ -10895,9 +10895,14 @@ async def _run_tick_impl():
                     full_due_ids.add(match_id)
                     if mins_to_ko <= 95 and not bool(prev.get("lineup_confirmed")):
                         lineup_poll_ids.add(match_id)
-                elif mins_to_ko <= 95 and not bool(prev.get("lineup_confirmed")) and age >= timedelta(minutes=15):
-                    full_due_ids.add(match_id)
-                    lineup_poll_ids.add(match_id)
+                elif mins_to_ko <= 95 and not bool(prev.get("lineup_confirmed")):
+                    # Lineup polling is independent from the 15-minute probability cadence.
+                    # Near kickoff the official XI can appear at any moment, so check more
+                    # frequently without creating a prediction snapshot unless XI is confirmed.
+                    lineup_retry_minutes = 5 if mins_to_ko <= 60 else 10
+                    if age >= timedelta(minutes=lineup_retry_minutes):
+                        full_due_ids.add(match_id)
+                        lineup_poll_ids.add(match_id)
 
         # Also retry finished/unlearned records that ESPN no longer lists on today's scoreboard,
         # but cap retries at one attempt per 10 minutes using the existing last_pred_at field.
