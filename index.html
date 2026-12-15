@@ -4057,7 +4057,9 @@
     // Changing this ID publishes a new announcement and makes it appear once to every user.
     const DFIS_ANNOUNCEMENT_ID = "DFIS-20261215-COLLAPSIBLE-COMPETITIONS-02";
     const DFIS_ANNOUNCEMENT_STORAGE_KEY = "dfis_last_seen_announcement";
-    const DFIS_DISCLAIMER_STORAGE_KEY = "dfis_disclaimer_acknowledged_v1";
+    // 仅当免责说明版本号变化时，才要求用户重新确认。
+    const DFIS_DISCLAIMER_ID = "DFIS-DISCLAIMER-20261215-01";
+    const DFIS_DISCLAIMER_STORAGE_KEY = "dfis_last_seen_disclaimer";
 
     function openAnnouncementModal() {
       const modal = document.getElementById("announcementModal");
@@ -4091,7 +4093,7 @@
       let disclaimerAcknowledged = false;
       try {
         seenAnnouncement = localStorage.getItem(DFIS_ANNOUNCEMENT_STORAGE_KEY) || "";
-        disclaimerAcknowledged = localStorage.getItem(DFIS_DISCLAIMER_STORAGE_KEY) === "1";
+        disclaimerAcknowledged = localStorage.getItem(DFIS_DISCLAIMER_STORAGE_KEY) === DFIS_DISCLAIMER_ID;
       } catch (_) {}
 
       // 首次访问：公告与免责说明都显示；免责弹窗位于最上层，关闭后露出公告。
@@ -4123,7 +4125,7 @@
       modal.classList.remove("flex");
       modal.setAttribute("aria-hidden", "true");
       try {
-        localStorage.setItem(DFIS_DISCLAIMER_STORAGE_KEY, "1");
+        localStorage.setItem(DFIS_DISCLAIMER_STORAGE_KEY, DFIS_DISCLAIMER_ID);
       } catch (_) {}
       const announcement = document.getElementById("announcementModal");
       const disclaimer = document.getElementById("disclaimerModal");
