@@ -292,9 +292,14 @@
           刷新数据
         </button>
         <button type="button" id="announcementButton" onclick="openAnnouncementModal()"
-                class="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full border border-amber-400/60 bg-amber-400/15 text-amber-500 text-base font-black shadow-sm hover:bg-amber-400/25 active:scale-95 transition touch-manipulation"
-                title="查看更新公告与重要说明" aria-label="查看更新公告与重要说明">
-          !
+                class="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full border border-sky-400/50 bg-sky-400/10 text-sky-300 text-base shadow-sm hover:bg-sky-400/20 active:scale-95 transition touch-manipulation"
+                title="查看 DFIS 更新公告" aria-label="查看 DFIS 更新公告">
+          📢
+        </button>
+        <button type="button" id="disclaimerButton" onclick="openDisclaimerModal()"
+                class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-500/60 bg-slate-700/40 text-slate-200 text-sm font-bold shadow-sm hover:bg-slate-700 active:scale-95 transition touch-manipulation"
+                title="查看使用说明与免责" aria-label="查看使用说明与免责">
+          i
         </button>
       </div>
     </header>
@@ -2045,14 +2050,18 @@
             </div>
           </div>
           <div class="flex items-center justify-between gap-2 text-sm font-semibold text-white">
-            <span class="flex items-center gap-1.5 min-w-0">
-              ${footballLogoHTML(m.home_logo_url, m.home_team, "w-7 h-7 sm:w-8 sm:h-8")}
-              <span class="truncate">${m.home_team}</span>
+            <span class="flex flex-1 items-center gap-1.5 min-w-0">
+              <span class="flex h-7 w-7 sm:h-8 sm:w-8 shrink-0 items-center justify-center">
+                ${footballLogoHTML(m.home_logo_url, m.home_team, "w-7 h-7 sm:w-8 sm:h-8")}
+              </span>
+              <span class="min-w-0 truncate">${m.home_team}</span>
             </span>
             <span class="shrink-0 px-2">${scoreText}</span>
-            <span class="flex items-center justify-end gap-1.5 min-w-0 text-right">
-              <span class="truncate">${m.away_team}</span>
-              ${footballLogoHTML(m.away_logo_url, m.away_team, "w-7 h-7 sm:w-8 sm:h-8")}
+            <span class="flex flex-1 items-center justify-end gap-1.5 min-w-0 text-right">
+              <span class="min-w-0 truncate">${m.away_team}</span>
+              <span class="flex h-7 w-7 sm:h-8 sm:w-8 shrink-0 items-center justify-center">
+                ${footballLogoHTML(m.away_logo_url, m.away_team, "w-7 h-7 sm:w-8 sm:h-8")}
+              </span>
             </span>
           </div>
           ${extraFooterHTML}
@@ -3946,13 +3955,13 @@
       <div class="space-y-3 text-sm">
         <div class="rounded-xl border border-slate-700 bg-slate-950/70 p-3">
           <div class="text-xs text-slate-400">用户界面版本</div>
-          <div class="mt-1 font-semibold text-emerald-300">V3.9.0 Beta</div>
+          <div class="mt-1 font-semibold text-emerald-300">V3.9.1 Beta</div>
         </div>
         <div class="rounded-xl border border-slate-700 bg-slate-950/70 p-3">
           <div class="text-xs text-slate-400">内部构建编号</div>
-          <div class="mt-1 font-mono text-lg font-bold tracking-wide text-sky-300">DFIS-20261215.08</div>
+          <div class="mt-1 font-mono text-lg font-bold tracking-wide text-sky-300">DFIS-20261215.09</div>
         </div>
-        <div class="rounded-xl border border-slate-700 bg-slate-950/70 p-3"><div class="text-xs text-slate-400">本次更新</div><div class="mt-1 text-sm font-medium text-slate-200">新增可滑动赛事日期选择；改进球队与联赛标识、赛事排序及移动端交互；增加可重复查看的更新公告与数据覆盖说明。</div><div class="mt-2 text-xs text-slate-400">预测引擎：本次未变更</div></div><p class="text-xs leading-relaxed text-slate-400">每次发布新前端版本时都会更新内部构建编号。刷新后点击顶部版本标识，即可确认当前加载的版本。</p>
+        <div class="rounded-xl border border-slate-700 bg-slate-950/70 p-3"><div class="text-xs text-slate-400">本次更新</div><div class="mt-1 text-sm font-medium text-slate-200">新增按赛事分组的比赛列表，支持展开与收起；修复队徽缺失时球队名称横向偏移；将更新公告与使用说明/免责入口分开。</div><div class="mt-2 text-xs text-slate-400">预测引擎：本次未变更</div></div><p class="text-xs leading-relaxed text-slate-400">每次发布新前端版本时都会更新内部构建编号。刷新后点击顶部版本标识，即可确认当前加载的版本。</p>
       </div>
       <button type="button" onclick="closeVersionInfo()" class="mt-5 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-200 hover:bg-slate-700">知道了</button>
     </section>
@@ -3980,7 +3989,9 @@
           <ul class="mt-2 space-y-2 pl-4 list-disc text-slate-300 text-[13px] leading-relaxed">
             <li>赛事列表新增横向可滑动的日期栏，可查看已加载的历史比赛，并选择今天至未来 3 天的赛程。</li>
             <li>日期筛选可与全部、滚球、未赛及完赛状态组合使用；选择历史日期时，当天比赛会直接显示。</li>
-            <li>继续优化球队与联赛标识、同时间赛事排序及移动端浏览体验。</li>
+            <li>比赛列表新增按赛事分组的展开/收起展示，原有比赛卡片与预测内容保持不变。</li>
+            <li>修复球队队徽缺失时名称位置发生偏移的问题，队徽占位固定，左右球队名称不会因图片缺失而跳动。</li>
+            <li>公告入口与使用说明/免责入口分离，可分别查看。</li>
           </ul>
         </section>
 
@@ -3994,16 +4005,34 @@
           </p>
         </section>
 
-        <section class="rounded-xl border border-slate-700 bg-slate-950/50 p-3.5 sm:p-4">
-          <h3 class="font-semibold text-white">使用说明与免责</h3>
-          <p class="mt-2 text-[13px] leading-relaxed text-slate-300">
-            DFIS 展示的是基于当前可获取数据生成的统计估计，不代表比赛结果，也不保证预测准确。数据缺失、来源延迟、阵容变化及比赛中的突发事件均可能影响分析与概率。所有内容仅供信息参考，不构成投注建议或结果承诺；请勿将概率数值理解为确定性结论。
-          </p>
-        </section>
       </div>
 
       <button type="button" onclick="closeAnnouncementModal()"
               class="mt-5 w-full rounded-xl bg-sky-600 px-4 py-3 text-sm font-semibold text-white hover:bg-sky-500 active:scale-[0.99] transition touch-manipulation">
+        我已了解
+      </button>
+    </section>
+  </div>
+
+  <div id="disclaimerModal" class="hidden fixed inset-0 z-[11001] items-center justify-center bg-slate-950/75 backdrop-blur-sm p-3 sm:p-5"
+       role="dialog" aria-modal="true" aria-labelledby="disclaimerTitle" aria-hidden="true"
+       onclick="if(event.target===this) closeDisclaimerModal()">
+    <section class="w-full max-w-xl rounded-2xl border border-slate-700 bg-slate-900 p-4 sm:p-6 shadow-2xl">
+      <div class="flex items-start justify-between gap-4">
+        <div>
+          <div class="inline-flex h-7 w-7 items-center justify-center rounded-full border border-slate-500/60 bg-slate-700/40 text-sm font-bold text-slate-200">i</div>
+          <h2 id="disclaimerTitle" class="mt-3 text-lg sm:text-xl font-bold text-white">使用说明与免责</h2>
+          <p class="mt-1 text-xs text-slate-400">DFIS · 数据与预测使用提示</p>
+        </div>
+        <button type="button" onclick="closeDisclaimerModal()"
+                class="shrink-0 rounded-lg px-2.5 py-1.5 text-slate-400 hover:bg-slate-800 hover:text-white transition"
+                aria-label="关闭使用说明">✕</button>
+      </div>
+      <p class="mt-5 text-[13px] leading-relaxed text-slate-300">
+        DFIS 展示的是基于当前可获取数据生成的统计估计，不代表比赛结果，也不保证预测准确。数据缺失、来源延迟、阵容变化及比赛中的突发事件均可能影响分析与概率。所有内容仅供信息参考，不构成投注建议或结果承诺；请勿将概率数值理解为确定性结论。
+      </p>
+      <button type="button" onclick="closeDisclaimerModal()"
+              class="mt-5 w-full rounded-xl bg-slate-700 px-4 py-3 text-sm font-semibold text-white hover:bg-slate-600 transition touch-manipulation">
         我已了解
       </button>
     </section>
@@ -4024,7 +4053,7 @@
     }
 
     // Changing this ID publishes a new announcement and makes it appear once to every user.
-    const DFIS_ANNOUNCEMENT_ID = "DFIS-20261215-DATA-COVERAGE-01";
+    const DFIS_ANNOUNCEMENT_ID = "DFIS-20261215-COLLAPSIBLE-COMPETITIONS-02";
     const DFIS_ANNOUNCEMENT_STORAGE_KEY = "dfis_last_seen_announcement";
 
     function openAnnouncementModal() {
@@ -4071,10 +4100,30 @@
       }
     }
 
+    function openDisclaimerModal() {
+      const modal = document.getElementById("disclaimerModal");
+      if (!modal) return;
+      modal.classList.remove("hidden");
+      modal.classList.add("flex");
+      modal.setAttribute("aria-hidden", "false");
+      document.body.classList.add("overflow-hidden");
+    }
+
+    function closeDisclaimerModal() {
+      const modal = document.getElementById("disclaimerModal");
+      if (!modal) return;
+      modal.classList.add("hidden");
+      modal.classList.remove("flex");
+      modal.setAttribute("aria-hidden", "true");
+      document.body.classList.remove("overflow-hidden");
+    }
+
     document.addEventListener("keydown", event => {
       if (event.key === "Escape") {
         const modal = document.getElementById("announcementModal");
+        const disclaimer = document.getElementById("disclaimerModal");
         if (modal && !modal.classList.contains("hidden")) closeAnnouncementModal();
+        if (disclaimer && !disclaimer.classList.contains("hidden")) closeDisclaimerModal();
       }
     });
 
