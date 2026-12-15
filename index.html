@@ -2079,14 +2079,19 @@
       for (const match of (matches || [])) {
         const leagueName = String(match?.league || "其他赛事").trim() || "其他赛事";
         const leagueKey = leagueName.toLocaleLowerCase();
-        if (!groups.has(leagueKey)) {
-          groups.set(leagueKey, { name: leagueName, matches: [] });
+        const roundLabel = String(match?.round_label || "").trim();
+        const roundKey = roundLabel.toLocaleLowerCase();
+        // Keep unknown-round fixtures in the competition's ordinary group.
+        // When the provider supplies a stage, split only that competition by its explicit round.
+        const groupKey = roundKey ? `${leagueKey}::${roundKey}` : leagueKey;
+        if (!groups.has(groupKey)) {
+          groups.set(groupKey, { name: leagueName, roundLabel, matches: [] });
         }
-        groups.get(leagueKey).matches.push(match);
+        groups.get(groupKey).matches.push(match);
       }
 
-      return [...groups.entries()].map(([leagueKey, group]) => {
-        const stateKey = encodeURIComponent(`${sectionKey}:${leagueKey}`);
+      return [...groups.entries()].map(([groupKey, group]) => {
+        const stateKey = encodeURIComponent(`${sectionKey}:${groupKey}`);
         const collapsed = collapsedCompetitionGroups.has(stateKey);
         const firstWithLogo = group.matches.find(match => match?.league_logo_url) || group.matches[0];
         const logoHTML = footballCompetitionLogoHTML(
@@ -2105,9 +2110,10 @@
                     onclick="toggleCompetitionGroup(this.dataset.groupKey)"
                     aria-expanded="${!collapsed}"
                     class="w-full px-3 py-2.5 rounded-xl bg-slate-800/85 hover:bg-slate-800 border border-slate-700/80 text-left flex items-center justify-between gap-3 transition touch-manipulation">
-              <span class="flex items-center gap-2 min-w-0">
+              <span class="flex items-center gap-2 min-w-0 flex-wrap">
                 ${logoHTML}
                 <span class="text-sm font-semibold text-slate-200 truncate">${group.name}</span>
+                ${group.roundLabel ? `<span class="shrink-0 rounded-md border border-indigo-500/30 bg-indigo-950/40 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-300">${group.roundLabel}</span>` : ""}
                 <span class="shrink-0 text-[11px] text-slate-400">${group.matches.length} 场</span>
               </span>
               <span class="shrink-0 text-xs text-slate-400">${collapsed ? "展开 ▼" : "收起 ▲"}</span>
