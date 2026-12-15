@@ -512,7 +512,7 @@ class LeaguePairAndFreshnessTests(unittest.TestCase):
 class EuropeanTierCoverageTests(unittest.TestCase):
     def test_untracked_clubs_receive_same_country_tier_prior_across_supported_pyramids(self):
         cases = (
-            ("Segunda Federación Club", "La Liga Club", "segunda federacion", "la liga", 3),
+            ("Real Ávila", "Real Madrid", "segunda federacion", "la liga", 3),
             ("National League North Club", "Premier League Club", "national league north", "premier league", 5),
             ("Serie D Club", "Serie A Club", "serie d", "serie a", 3),
             ("Oberliga Club", "Bundesliga Club", "oberliga", "bundesliga", 4),
