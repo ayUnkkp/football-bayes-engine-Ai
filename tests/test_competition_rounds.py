@@ -52,6 +52,26 @@ class CompetitionRoundLabelTests(unittest.TestCase):
         event = {"competitions": [{"notes": [{"headline": "Cup match"}]}]}
         self.assertIsNone(extract_cup_round_label(event, "ita.coppa_italia"))
 
+    def test_unrelated_season_qualification_metadata_is_not_a_round(self):
+        event = {
+            "season": {"name": "Qualification rounds"},
+            "competitions": [{
+                "competitors": [],
+                "status": {"type": {"name": "STATUS_SCHEDULED"}},
+            }],
+        }
+        self.assertIsNone(extract_cup_round_label(event, "ita.coppa_italia"))
+
+    def test_explicit_competition_round_still_wins_over_unrelated_metadata(self):
+        event = {
+            "season": {"name": "Qualification rounds"},
+            "competitions": [{
+                "round": {"displayName": "Round of 16"},
+                "notes": [],
+            }],
+        }
+        self.assertEqual(extract_cup_round_label(event, "ita.coppa_italia"), "16强")
+
     def test_league_competitions_do_not_receive_cup_round_labels(self):
         event = {"competitions": [{"notes": [{"headline": "Round of 16"}]}]}
         self.assertIsNone(extract_cup_round_label(event, "ita.1"))
