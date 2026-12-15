@@ -274,7 +274,7 @@
           <span>DFIS 足球战况与胜算看板</span>
           
         </h1>
-        <button type="button" id="versionBadge" onclick="showVersionInfo()" title="点击查看内部版本号" class="absolute right-0 top-0 sm:static sm:inline-flex text-[10px] sm:text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 active:scale-95 transition">V3.9.1 Beta · 版本</button>
+        <button type="button" id="versionBadge" onclick="showVersionInfo()" title="点击查看内部版本号" class="absolute right-0 top-0 sm:static sm:inline-flex text-[10px] sm:text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 active:scale-95 transition">V3.9.2 Beta · 版本</button>
         <p class="text-xs text-slate-400 mt-0.5">赛前实力评估 · 多维攻防与对手匹配 · 实时概率演化 · 赛后持续学习</p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
@@ -3959,7 +3959,7 @@
         </div>
         <div class="rounded-xl border border-slate-700 bg-slate-950/70 p-3">
           <div class="text-xs text-slate-400">内部构建编号</div>
-          <div class="mt-1 font-mono text-lg font-bold tracking-wide text-sky-300">DFIS-20261215.09</div>
+          <div class="mt-1 font-mono text-lg font-bold tracking-wide text-sky-300">DFIS-20261215.10</div>
         </div>
         <div class="rounded-xl border border-slate-700 bg-slate-950/70 p-3"><div class="text-xs text-slate-400">本次更新</div><div class="mt-1 text-sm font-medium text-slate-200">新增按赛事分组的比赛列表，支持展开与收起；修复队徽缺失时球队名称横向偏移；将更新公告与使用说明/免责入口分开。</div><div class="mt-2 text-xs text-slate-400">预测引擎：本次未变更</div></div><p class="text-xs leading-relaxed text-slate-400">每次发布新前端版本时都会更新内部构建编号。刷新后点击顶部版本标识，即可确认当前加载的版本。</p>
       </div>
@@ -3995,16 +3995,6 @@
           </ul>
         </section>
 
-        <section class="rounded-xl border border-amber-400/40 bg-amber-400/10 p-3.5 sm:p-4">
-          <div class="flex items-center gap-2">
-            <span class="text-amber-400 text-base" aria-hidden="true">!</span>
-            <h3 class="font-semibold text-amber-300">数据覆盖提示：欧联杯 / 欧协联</h3>
-          </div>
-          <p class="mt-2 text-[13px] leading-relaxed text-slate-300">
-            目前欧联杯及欧协联的数据覆盖尚不完整，部分场次可能缺少足够的历史比赛样本、球队阵容信息或实时比赛统计；已获取的数据也可能存在延迟或字段缺失。因此，系统对这两项赛事的实力评估与概率输出暂不具备稳定的可靠性保障，相关结果请谨慎参考，不宜视为可靠结论。
-          </p>
-        </section>
-
       </div>
 
       <button type="button" onclick="closeAnnouncementModal()"
@@ -4014,10 +4004,10 @@
     </section>
   </div>
 
-  <div id="disclaimerModal" class="hidden fixed inset-0 z-[11001] items-center justify-center bg-slate-950/75 backdrop-blur-sm p-3 sm:p-5"
+  <div id="disclaimerModal" class="hidden fixed inset-0 z-[11001] items-center justify-center bg-slate-950/75 backdrop-blur-sm p-3 sm:p-5 overflow-y-auto"
        role="dialog" aria-modal="true" aria-labelledby="disclaimerTitle" aria-hidden="true"
        onclick="if(event.target===this) closeDisclaimerModal()">
-    <section class="w-full max-w-xl rounded-2xl border border-slate-700 bg-slate-900 p-4 sm:p-6 shadow-2xl">
+    <section class="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-4 sm:p-6 shadow-2xl">
       <div class="flex items-start justify-between gap-4">
         <div>
           <div class="inline-flex h-7 w-7 items-center justify-center rounded-full border border-slate-500/60 bg-slate-700/40 text-sm font-bold text-slate-200">i</div>
@@ -4031,6 +4021,18 @@
       <p class="mt-5 text-[13px] leading-relaxed text-slate-300">
         DFIS 展示的是基于当前可获取数据生成的统计估计，不代表比赛结果，也不保证预测准确。数据缺失、来源延迟、阵容变化及比赛中的突发事件均可能影响分析与概率。所有内容仅供信息参考，不构成投注建议或结果承诺；请勿将概率数值理解为确定性结论。
       </p>
+
+      <div class="mt-4">
+                <section class="rounded-xl border border-amber-400/40 bg-amber-400/10 p-3.5 sm:p-4">
+                  <div class="flex items-center gap-2">
+                    <span class="text-amber-400 text-base" aria-hidden="true">!</span>
+                    <h3 class="font-semibold text-amber-300">数据覆盖提示：欧联杯 / 欧协联</h3>
+                  </div>
+                  <p class="mt-2 text-[13px] leading-relaxed text-slate-300">
+                    目前欧联杯及欧协联的数据覆盖尚不完整，部分场次可能缺少足够的历史比赛样本、球队阵容信息或实时比赛统计；已获取的数据也可能存在延迟或字段缺失。因此，系统对这两项赛事的实力评估与概率输出暂不具备稳定的可靠性保障，相关结果请谨慎参考，不宜视为可靠结论。
+                  </p>
+                </section>
+      </div>
       <button type="button" onclick="closeDisclaimerModal()"
               class="mt-5 w-full rounded-xl bg-slate-700 px-4 py-3 text-sm font-semibold text-white hover:bg-slate-600 transition touch-manipulation">
         我已了解
