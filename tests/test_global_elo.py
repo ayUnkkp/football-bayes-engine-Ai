@@ -962,6 +962,31 @@ class LowSampleCurrentTierPriorTests(unittest.TestCase):
         self.assertLess(result["lambda_home"], 1.58)
         self.assertGreater(result["lambda_away"], 1.17)
 
+    def test_strong_lower_tier_match_evidence_is_not_overruled_by_tier_prior(self):
+        data = {
+            "teams": {},
+            "league_offsets": {},
+            "league_pair_cross_games": {},
+        }
+        # The lower-tier side's strong XI/recent form is already reflected in
+        # its pre-Elo lambda. Tier is context, not a rule that it must lose.
+        result = apply_global_elo_lambda_adjustment(
+            2.20, 0.80, "Lower Tier Club", "Top Tier Club", data,
+            target_date="2026-12-14T20:00:00+00:00",
+            current_league_overrides={
+                "Lower Tier Club": "primera federacion",
+                "Top Tier Club": "la liga",
+            },
+        )
+
+        diag = result["diagnostics"]
+        self.assertTrue(diag["current_evidence_opposes_tier_prior"])
+        self.assertLess(diag["tier_prior_conflict_discount"], 1.0)
+        self.assertLess(diag["club_strength_blend_weight"], 0.25)
+        # The structural tier prior must not erase the already evidence-backed
+        # advantage of the lower-tier side.
+        self.assertGreater(result["lambda_home"], result["lambda_away"])
+
     def test_elo_strength_factor_is_reliability_shrunk_and_time_safe(self):
         strong = {
             "rating": 1800.0, "matches": 120,
