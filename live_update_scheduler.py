@@ -274,20 +274,3 @@ def select_automatic_live_update(
     if late_game_tick:
         return f"75分钟后逐分钟战况更新 ({clock_label})", "LIVE_TICK"
     return None
-
-
-def pending_periodic_nodes_for_minute(elapsed_minute, completed_nodes, nodes=(15, 30, 45, 60)):
-    """Return only fresh 15-minute checkpoints; never replay stale missed nodes.
-
-    A checkpoint remains eligible until the next 15-minute boundary. At minute
-    75 the scheduler switches to its per-minute closing phase, so 75 is not a
-    separate periodic checkpoint.
-    """
-    minute = int(elapsed_minute)
-    if minute < 0:
-        raise ValueError("elapsed_minute cannot be negative")
-    completed = {int(node) for node in (completed_nodes or set())}
-    return tuple(
-        node for node in nodes
-        if node <= minute < node + 15 and node not in completed
-    )
