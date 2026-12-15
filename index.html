@@ -268,39 +268,44 @@
 
   <div class="max-w-7xl mx-auto px-3 sm:px-4 py-4 sm:py-5">
     <!-- 顶部栏 -->
-    <header id="topHeader" class="relative flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-800">
-      <div>
+    <header id="topHeader" class="relative flex flex-col items-stretch gap-3 pb-4 border-b border-slate-800">
+      <div class="relative min-w-0">
         <h1 class="text-lg sm:text-xl font-bold tracking-tight text-white flex flex-wrap items-center gap-2 pr-24 sm:pr-0">
           <span>DFIS 足球战况与胜算看板</span>
           
         </h1>
-        <button type="button" id="versionBadge" onclick="showVersionInfo()" title="点击查看内部版本号" class="absolute right-0 top-0 sm:static sm:inline-flex text-[10px] sm:text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 active:scale-95 transition">V3.9.2 Beta · 版本</button>
+        <button type="button" id="versionBadge" onclick="showVersionInfo()" title="点击查看内部版本号" class="absolute right-0 top-0 sm:static sm:inline-flex text-[10px] sm:text-xs font-normal px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 active:scale-95 transition">V3.9.3 Beta · 版本</button>
         <p class="text-xs text-slate-400 mt-0.5">赛前实力评估 · 多维攻防与对手匹配 · 实时概率演化 · 赛后持续学习</p>
       </div>
-      <div class="flex flex-wrap items-center gap-2">
-        <span id="lastSyncText" class="text-xs text-slate-400">尚未同步</span>
-        <button type="button" id="themeToggleBtn" onclick="toggleTheme()" title="切换明亮/黑暗模式"
-                class="px-2.5 py-1.5 text-xs font-medium rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 transition touch-manipulation">
-          ☀️ 明亮模式
-        </button>
-        <button type="button" onclick="configureBackendUrl()" title="配置后端接口地址"
-                class="px-2.5 py-1.5 text-xs font-medium rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 transition touch-manipulation">
-          后端地址
-        </button>
-        <button type="button" onclick="loadAllData(true)"
-                class="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition touch-manipulation">
-          刷新数据
-        </button>
-        <button type="button" id="announcementButton" onclick="openAnnouncementModal()"
-                class="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full border border-sky-400/50 bg-sky-400/10 text-sky-300 text-base shadow-sm hover:bg-sky-400/20 active:scale-95 transition touch-manipulation"
-                title="查看 DFIS 更新公告" aria-label="查看 DFIS 更新公告">
-          📢
-        </button>
-        <button type="button" id="disclaimerButton" onclick="openDisclaimerModal()"
-                class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-500/60 bg-slate-700/40 text-slate-200 text-sm font-bold shadow-sm hover:bg-slate-700 active:scale-95 transition touch-manipulation"
-                title="查看使用说明与免责" aria-label="查看使用说明与免责">
-          i
-        </button>
+
+      <div class="flex min-w-0 flex-col items-stretch gap-2">
+        <div class="flex min-h-5 min-w-0 items-center">
+          <span id="lastSyncText" class="block w-full min-w-0 text-xs leading-5 text-slate-400">尚未同步</span>
+        </div>
+        <div id="topHeaderActions" class="flex flex-wrap items-center gap-2">
+          <button type="button" id="themeToggleBtn" onclick="toggleTheme()" title="切换明亮/黑暗模式"
+                  class="px-2.5 py-1.5 text-xs font-medium rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 transition touch-manipulation">
+            ☀️ 明亮模式
+          </button>
+          <button type="button" onclick="configureBackendUrl()" title="配置后端接口地址"
+                  class="px-2.5 py-1.5 text-xs font-medium rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 transition touch-manipulation">
+            后端地址
+          </button>
+          <button type="button" onclick="loadAllData(true)"
+                  class="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition touch-manipulation">
+            刷新数据
+          </button>
+          <button type="button" id="announcementButton" onclick="openAnnouncementModal()"
+                  class="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full border border-sky-400/50 bg-sky-400/10 text-sky-300 text-base shadow-sm hover:bg-sky-400/20 active:scale-95 transition touch-manipulation"
+                  title="查看 DFIS 更新公告" aria-label="查看 DFIS 更新公告">
+            📢
+          </button>
+          <button type="button" id="disclaimerButton" onclick="openDisclaimerModal()"
+                  class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-500/60 bg-slate-700/40 text-slate-200 text-sm font-bold shadow-sm hover:bg-slate-700 active:scale-95 transition touch-manipulation"
+                  title="查看使用说明与免责" aria-label="查看使用说明与免责">
+            i
+          </button>
+        </div>
       </div>
     </header>
 
@@ -3959,7 +3964,7 @@
         </div>
         <div class="rounded-xl border border-slate-700 bg-slate-950/70 p-3">
           <div class="text-xs text-slate-400">内部构建编号</div>
-          <div class="mt-1 font-mono text-lg font-bold tracking-wide text-sky-300">DFIS-20261215.10</div>
+          <div class="mt-1 font-mono text-lg font-bold tracking-wide text-sky-300">DFIS-20261215.11</div>
         </div>
         <div class="rounded-xl border border-slate-700 bg-slate-950/70 p-3"><div class="text-xs text-slate-400">本次更新</div><div class="mt-1 text-sm font-medium text-slate-200">新增按赛事分组的比赛列表，支持展开与收起；修复队徽缺失时球队名称横向偏移；将更新公告与使用说明/免责入口分开。</div><div class="mt-2 text-xs text-slate-400">预测引擎：本次未变更</div></div><p class="text-xs leading-relaxed text-slate-400">每次发布新前端版本时都会更新内部构建编号。刷新后点击顶部版本标识，即可确认当前加载的版本。</p>
       </div>
