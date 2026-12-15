@@ -7473,6 +7473,35 @@ async def execute_single_match_update(
         merged["archive_source"] = archived_profile.get("source")
         player_profiles[player_key] = merged
     box_stats["archived_player_profile_count"] = len(archived_player_profiles)
+
+    # Pull explicit ESPN injury reports only for scheduled matches. The
+    # provider's match-summary injury array remains the first source; domestic
+    # league reports fill the pre-match gap when the fixture itself is a cup.
+    if norm_status == "SCHEDULED":
+        injury_context = await fetch_pre_match_injury_context(
+            client=client,
+            league_slug=league_slug,
+            home_team=home_team,
+            away_team=away_team,
+            home_form=home_form,
+            away_form=away_form,
+            box_stats=box_stats,
+        )
+    else:
+        injury_context = {
+            "available": False,
+            "source": "pre_match_injury_feed_not_polled_for_live_match",
+            "home": {"count": 0, "players": []},
+            "away": {"count": 0, "players": []},
+        }
+    box_stats["injury_context"] = injury_context
+    box_stats["injury_data_available"] = bool(injury_context.get("available"))
+    for side, team_name in (("home", home_team), ("away", away_team)):
+        for injury in (injury_context.get(side) or {}).get("players") or []:
+            label = f"{team_name}: {injury.get('athlete_name')} ({injury.get('status')})"
+            if injury.get("athlete_name") and label not in box_stats["espn_injuries"]:
+                box_stats["espn_injuries"].append(label)
+
     all_events = extract_concrete_events(summary_data, home_team_id, home_team, away_team)
 
     # Keep visible live shot counters coherent with the goal-event ledger.
@@ -7537,19 +7566,8 @@ async def execute_single_match_update(
             "home_schedule": team_schedule_context(home_team, match_id, match_date, existing_matches),
             "away_schedule": team_schedule_context(away_team, match_id, match_date, existing_matches),
             "lineup_confirmed": bool(box_stats.get("lineup_confirmed")),
-            "injury_context": {
-                "available": bool(box_stats.get("injury_data_available")),
-                "home": {"count": (
-                    sum(1 for item in (box_stats.get("espn_injuries") or [])
-                        if str(item).casefold().startswith(f"{home_team}:".casefold()))
-                    if box_stats.get("injury_data_available") else None
-                )},
-                "away": {"count": (
-                    sum(1 for item in (box_stats.get("espn_injuries") or [])
-                        if str(item).casefold().startswith(f"{away_team}:".casefold()))
-                    if box_stats.get("injury_data_available") else None
-                )},
-            },
+            "injury_context": injury_context,
+            "player_profiles": player_profiles,
             "home_lineup": asdict(calculate_live_lineup_strength(
                 starters=box_stats["home_starters"], bench=box_stats["home_bench"],
                 all_events=[], side_key="HOME", minute=0, rotated_count=home_rot["rotated_count"],
