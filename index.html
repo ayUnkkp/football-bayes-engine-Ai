@@ -1082,8 +1082,7 @@
       const count = predicate => list.filter(predicate).length;
       const exactScoreHitCount = count(x => x.ev.exactRank0 === 1);
       const top6CoverageCount = count(x => x.ev.exactRank0 !== null && x.ev.exactRank0 <= 6);
-      const unexpectedDrawCount = count(x => x.ev.surpriseType === "unexpected_draw");
-      const normalDrawCount = count(x => x.ev.surpriseType === "normal_draw");
+      const drawCount = count(x => Number(x.ev.hs) === Number(x.ev.as));
       const recent = list.slice(0, 10);
       let currentStreak = 0;
       for (const item of list) {
@@ -1102,7 +1101,7 @@
         hitCount: count(x => x.ev.hitInitial),
         bigUpsetCount: count(x => x.ev.surpriseType === "major_upset"),
         mildUpsetCount: count(x => x.ev.surpriseType === "mild_upset"),
-        unexpectedDrawCount, normalDrawCount,
+        drawCount,
         underdogWinCount: count(x => x.ev.isUnderdogWin),
         chalkCount: count(x => x.ev.surpriseType === "favorite_win"),
         top6CoverageCount, exactScoreHitCount,
@@ -1651,15 +1650,9 @@
       let surpriseBadgeClass = "bg-sky-500/20 text-sky-300 border-sky-500/40";
       let surpriseType = "normal";
       if (actualOutcome === "DRAW") {
-        if (pD0 < 0.12) {
-          surpriseTag = "意外平局";
-          surpriseBadgeClass = "bg-amber-500/20 text-amber-300 border-amber-500/40";
-          surpriseType = "unexpected_draw";
-        } else {
-          surpriseTag = "正常平局";
-          surpriseBadgeClass = "bg-sky-500/20 text-sky-300 border-sky-500/40";
-          surpriseType = "normal_draw";
-        }
+        surpriseTag = "平局";
+        surpriseBadgeClass = "bg-sky-500/20 text-sky-300 border-sky-500/40";
+        surpriseType = "draw";
       } else if (!isUnderdogWin) {
         surpriseTag = favoriteGap < 0.08 ? "均势一方获胜" : "正路兑现";
         surpriseBadgeClass = "bg-emerald-500/20 text-emerald-300 border-emerald-500/40";
@@ -1779,9 +1772,9 @@
       const hitRatePct = totalEval ? (hitCount / totalEval) * 100 : 0;
       const bigUpsetCount = Number(aggregate.bigUpsetCount || 0);
       const mildUpsetCount = Number(aggregate.mildUpsetCount || 0);
-      const unexpectedDrawCount = Number(aggregate.unexpectedDrawCount || 0);
-      const normalDrawCount = Number(aggregate.normalDrawCount || 0);
-      const totalDrawCount = unexpectedDrawCount + normalDrawCount;
+      const totalDrawCount = Number(aggregate.drawCount ?? (
+        Number(aggregate.unexpectedDrawCount || 0) + Number(aggregate.normalDrawCount || 0)
+      ));
       const underdogWinCount = Number(aggregate.underdogWinCount || 0);
       const chalkCount = Number(aggregate.chalkCount || 0);
       const top6CoverageCount = Number(aggregate.top6CoverageCount || 0);
@@ -1835,7 +1828,7 @@
               <span class="text-[11px] text-amber-300">${mildUpsetCount} 场偏冷</span>
             </div>
             <div class="text-[11px] text-slate-400">
-              平局共 <strong class="text-slate-200">${totalDrawCount}</strong> 场（正常 <strong class="text-slate-200">${normalDrawCount}</strong> · 意外 <strong class="text-amber-300">${unexpectedDrawCount}</strong>） · 弱势方胜出共 <strong class="text-slate-200">${underdogWinCount}</strong> 场 · 正路兑现 <strong class="text-emerald-300">${chalkCount}</strong> 场
+              平局 <strong class="text-slate-200">${totalDrawCount}</strong> 场 · 弱势方胜出共 <strong class="text-slate-200">${underdogWinCount}</strong> 场 · 正路兑现 <strong class="text-emerald-300">${chalkCount}</strong> 场
             </div>
           </div>
 
