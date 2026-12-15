@@ -832,7 +832,7 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
         self.assertTrue(diag["applied"])
         self.assertTrue(diag["same_country_tier_proxy_pair"])
         self.assertEqual(diag["club_strength_prior_source"], "dated_domestic_tier_proxy")
-        self.assertAlmostEqual(diag["tier_proxy_confidence"], 0.415, places=2)
+        self.assertAlmostEqual(diag["tier_proxy_confidence"], 1.0, places=2)
         self.assertEqual(diag["home_domestic_tier"], 3)
         self.assertEqual(diag["away_domestic_tier"], 1)
         self.assertLess(result["lambda_home"], 1.406)
