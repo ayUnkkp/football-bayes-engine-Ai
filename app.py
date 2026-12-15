@@ -1828,9 +1828,12 @@ def extract_all_boxscore_stats(summary_data: Dict[str, Any], home_team_id: str) 
                 stats["espn_injury_records"].append({
                     "team_name": t_name,
                     "athlete_name": ath_name,
-                    "athlete_id": str(
+                    # Do not treat an injury-row or team-row generic "id" as
+                # an athlete ID. Only explicit athlete identifiers may join
+                # to historical player profiles.
+                "athlete_id": str(
                     athlete.get("id") or item.get("athleteId")
-                    or item.get("athlete_id") or item.get("id") or ""
+                    or item.get("athlete_id") or ""
                 ).strip(),
                     "position": (
                         (athlete.get("position") or {}).get("abbreviation")
