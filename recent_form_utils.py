@@ -185,6 +185,14 @@ _register_current_season_teams("primera federacion", (
     "UE Sant Andreu", "Villarreal CF B", "Villarreal B",
 ))
 
+# Verified current-season entry: Real Ávila competes in Segunda Federación
+# (Grupo 5) in 2026/27. This explicit registry entry prevents an unrelated
+# /all schedule event from assigning it another country's top division.
+_register_current_season_teams("segunda federacion", (
+    "Real Avila", "Real Ávila", "Real Avila CF", "Real Ávila CF",
+    "Real Avila Club de Futbol", "Real Ávila Club de Fútbol",
+))
+
 
 def current_domestic_elo_league_for_team(
     team_name: Any,
@@ -219,12 +227,68 @@ def espn_team_lookup_query_variants(league_slug: str) -> list[str]:
     return variants
 
 
+def _club_core_name(value: Any) -> str:
+    """Normalize a club name while removing only standard trailing legal suffixes."""
+    tokens = _normalise_label(value).split()
+    suffixes = (
+        ("football", "club"),
+        ("club", "de", "futbol"),
+        ("futbol", "club"),
+        ("afc",),
+        ("fc",),
+        ("cf",),
+        ("sc",),
+        ("club",),
+    )
+    changed = True
+    while changed and len(tokens) > 1:
+        changed = False
+        for suffix in suffixes:
+            if len(tokens) > len(suffix) and tuple(tokens[-len(suffix):]) == suffix:
+                tokens = tokens[:-len(suffix)]
+                changed = True
+                break
+    return " ".join(tokens)
+
+
+def team_names_equivalent(expected_name: Any, observed_name: Any) -> bool:
+    """Match only the same full club name or a standard trailing club suffix variant."""
+    expected = _normalise_label(expected_name)
+    observed = _normalise_label(observed_name)
+    if not expected or not observed:
+        return False
+    return expected == observed or _club_core_name(expected) == _club_core_name(observed)
+
+
+def find_matching_team_competitor(competitors: Any, team_name: str) -> Optional[dict]:
+    """Find a club in an event by identity, never by a league-scoped numeric ID alone.
+
+    ESPN team IDs are opaque and can be reused between competition namespaces.
+    The /all schedule endpoint therefore needs a name check against each event's
+    competitor before that result can be attributed to the requested club.
+    Ambiguous/missing names fail closed.
+    """
+    if not isinstance(competitors, list):
+        return None
+    matches = []
+    for competitor in competitors:
+        if not isinstance(competitor, dict):
+            continue
+        team = competitor.get("team") or {}
+        if not isinstance(team, dict):
+            continue
+        names = (team.get("displayName"), team.get("name"))
+        if any(team_names_equivalent(team_name, value) for value in names if value):
+            matches.append(competitor)
+    return matches[0] if len(matches) == 1 else None
+
+
 def resolve_espn_team_id_from_payload(payload: Any, team_name: str) -> str:
     """Resolve a team ID only when ESPN provides an unambiguous name match.
 
     A substring match is unsafe for clubs sharing generic words such as
     "Real", "United" or "City". In particular, location/nickname fields are
-    fragments, not reliable identities. Accept exact display/short names and
+    fragments, not reliable identities. Accept exact display names and
     well-known trailing club suffix variants (for example "Real Avila CF").
     If more than one team fits, return no ID rather than borrowing another
     club's schedule and form.
@@ -232,28 +296,6 @@ def resolve_espn_team_id_from_payload(payload: Any, team_name: str) -> str:
     target = _normalise_label(team_name)
     if not target:
         return ""
-
-    def core_name(value: Any) -> str:
-        tokens = _normalise_label(value).split()
-        suffixes = (
-            ("football", "club"),
-            ("club", "de", "futbol"),
-            ("futbol", "club"),
-            ("afc",),
-            ("fc",),
-            ("cf",),
-            ("sc",),
-            ("club",),
-        )
-        changed = True
-        while changed and len(tokens) > 1:
-            changed = False
-            for suffix in suffixes:
-                if len(tokens) > len(suffix) and tuple(tokens[-len(suffix):]) == suffix:
-                    tokens = tokens[:-len(suffix)]
-                    changed = True
-                    break
-        return " ".join(tokens)
 
     candidates: Dict[str, Dict[str, Any]] = {}
 
@@ -265,11 +307,7 @@ def resolve_espn_team_id_from_payload(payload: Any, team_name: str) -> str:
                 display = str(team.get("displayName") or team.get("name") or "").strip()
                 if team_id and display:
                     entry = candidates.setdefault(team_id, {"display": display, "names": set()})
-                    for value in (
-                        team.get("displayName"),
-                        team.get("name"),
-                        team.get("shortDisplayName"),
-                    ):
+                    for value in (team.get("displayName"), team.get("name")):
                         normalized = _normalise_label(value)
                         if normalized:
                             entry["names"].add(normalized)
@@ -284,8 +322,7 @@ def resolve_espn_team_id_from_payload(payload: Any, team_name: str) -> str:
         return ""
 
     exact_ids = {
-        team_id
-        for team_id, candidate in candidates.items()
+        team_id for team_id, candidate in candidates.items()
         if target in candidate["names"]
     }
     if len(exact_ids) == 1:
@@ -293,13 +330,12 @@ def resolve_espn_team_id_from_payload(payload: Any, team_name: str) -> str:
     if len(exact_ids) > 1:
         return ""
 
-    target_core = core_name(target)
+    target_core = _club_core_name(target)
     if not target_core:
         return ""
     suffix_ids = {
-        team_id
-        for team_id, candidate in candidates.items()
-        if any(core_name(name) == target_core for name in candidate["names"])
+        team_id for team_id, candidate in candidates.items()
+        if any(_club_core_name(name) == target_core for name in candidate["names"])
     }
     return next(iter(suffix_ids)) if len(suffix_ids) == 1 else ""
 

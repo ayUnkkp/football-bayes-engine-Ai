@@ -11,6 +11,8 @@ from recent_form_utils import (
     resolve_espn_team_id_from_payload,
     espn_team_lookup_query_variants,
     current_domestic_elo_league_for_team,
+    find_matching_team_competitor,
+    team_names_equivalent,
 )
 from datetime import datetime, timezone
 
@@ -56,6 +58,15 @@ class RecentFormUtilityTests(unittest.TestCase):
             current_domestic_elo_league_for_team("Málaga CF", target),
             "la liga",
         )
+
+    def test_current_season_roster_resolves_real_avila_as_segunda_federacion(self):
+        target = datetime(2026, 12, 15, tzinfo=timezone.utc)
+        for name in ("Real Ávila", "Real Avila CF", "Real Ávila CF"):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    current_domestic_elo_league_for_team(name, target),
+                    "segunda federacion",
+                )
 
     def test_current_season_roster_is_not_used_for_historical_or_future_seasons(self):
         self.assertIsNone(current_domestic_elo_league_for_team(
@@ -235,6 +246,41 @@ class EspnTeamResolutionTests(unittest.TestCase):
         self.assertEqual(
             resolve_espn_team_id_from_payload(payload, "Real Ávila"),
             "",
+        )
+
+    def test_team_identity_accepts_only_full_name_or_standard_suffix_variant(self):
+        self.assertTrue(team_names_equivalent("Real Ávila", "Real Avila CF"))
+        self.assertFalse(team_names_equivalent("Real Ávila", "Real Madrid"))
+        self.assertFalse(team_names_equivalent("Real Ávila", "Ávila"))
+
+    def test_schedule_event_rejects_reused_numeric_id_when_competitor_name_differs(self):
+        # ESPN IDs can be reused between league namespaces. A numeric ID match
+        # must not make PSG or Real Madrid look like Real Ávila in an /all feed.
+        competitors = [
+            {"team": {"id": "42", "displayName": "Paris Saint-Germain"}},
+            {"team": {"id": "42", "displayName": "Real Madrid"}},
+        ]
+        self.assertIsNone(
+            find_matching_team_competitor(competitors, "Real Ávila")
+        )
+
+    def test_schedule_event_matches_real_avila_by_competitor_identity(self):
+        competitors = [
+            {"team": {"id": "42", "displayName": "Real Ávila CF"}},
+            {"team": {"id": "77", "displayName": "Getafe CF"}},
+        ]
+        self.assertIs(
+            find_matching_team_competitor(competitors, "Real Ávila"),
+            competitors[0],
+        )
+
+    def test_schedule_event_rejects_ambiguous_same_name_competitors(self):
+        competitors = [
+            {"team": {"id": "42", "displayName": "Real Ávila CF"}},
+            {"team": {"id": "99", "displayName": "Real Avila"}},
+        ]
+        self.assertIsNone(
+            find_matching_team_competitor(competitors, "Real Ávila")
         )
 
 

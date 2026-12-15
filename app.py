@@ -39,7 +39,7 @@ from recent_form_utils import (
     competition_slug_from_label, recent_fixture_key, recent_competition_weight,
     is_recent_domestic_assignment_fresh, schedule_event_competition_slug,
     resolve_espn_team_id_from_payload, espn_team_lookup_query_variants,
-    current_domestic_elo_league_for_team,
+    current_domestic_elo_league_for_team, find_matching_team_competitor,
 )
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -3971,29 +3971,15 @@ async def fetch_team_recent_form(
             if len(competitors) < 2:
                 continue
 
-            my_c = next(
-                (x for x in competitors
-                 if str((x.get("team") or {}).get("id") or "") == schedule_team_id),
-                None,
-            )
-            # Some ESPN feeds omit the ID on an individual competitor object;
-            # use an exact normalized display-name fallback, never fuzzy matching.
-            if my_c is None:
-                target_team_key = normalize_team_key(team_name)
-                my_c = next(
-                    (x for x in competitors
-                     if normalize_team_key((x.get("team") or {}).get("displayName") or "")
-                     == target_team_key),
-                    None,
-                )
+            # Team IDs are not globally unique across ESPN competition
+            # namespaces. An ID match alone can attach another club's schedule
+            # (for example a /all endpoint collision) to this team. Attribute
+            # the fixture only when the competitor's own displayed club name
+            # matches the requested club exactly or by a standard FC/CF suffix.
+            my_c = find_matching_team_competitor(competitors, team_name)
             if my_c is None:
                 continue
-            my_team_id = str((my_c.get("team") or {}).get("id") or schedule_team_id)
-            opp_c = next(
-                (x for x in competitors
-                 if x is not my_c and str((x.get("team") or {}).get("id") or "") != my_team_id),
-                None,
-            )
+            opp_c = next((x for x in competitors if x is not my_c), None)
             if not my_c or not opp_c:
                 continue
 

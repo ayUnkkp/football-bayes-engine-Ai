@@ -621,6 +621,48 @@ class HistoryEloSourceTests(unittest.TestCase):
 
 
 class CrossTierCupGoalDifferenceTests(unittest.TestCase):
+    def test_untracked_second_federation_club_uses_verified_tier_prior(self):
+        # Real Ávila has no reliable individual global-Elo sample in the
+        # current archive. Its verified current division must still prevent
+        # the model from treating it as a top-flight-equivalent neutral club.
+        data = {
+            "teams": {
+                "real madrid": {
+                    "name": "Real Madrid",
+                    "rating": 1769.2,
+                    "team_rating": 1769.2,
+                    "league": "la liga",
+                    "matches": 139,
+                    "last_match_at": "2026-12-14T01:55:36+00:00",
+                    "league_last_match_at": "2026-12-14T01:55:36+00:00",
+                },
+            },
+            "league_offsets": {},
+            "league_pair_cross_games": {},
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.405, 1.224, "Real Ávila", "Real Madrid", data,
+            target_date="2026-12-17T20:00:00+00:00",
+            current_league_overrides={
+                "Real Ávila": "segunda federacion",
+                "Real Madrid": "la liga",
+            },
+        )
+        diag = result["diagnostics"]
+        self.assertTrue(diag["applied"])
+        self.assertEqual(diag["home_elo_record_source"], "neutral_competition_prior")
+        self.assertEqual(diag["home_current_league"], "segunda federacion")
+        self.assertEqual(diag["away_current_league"], "la liga")
+        self.assertTrue(diag["same_country_tier_pair"])
+        self.assertEqual(diag["domestic_tier_gap"], 3)
+        self.assertEqual(
+            diag["adjustment_method"],
+            "global_elo_tier_goal_difference",
+        )
+        self.assertLess(result["lambda_home"], 1.405)
+        self.assertGreater(result["lambda_away"], 1.224)
+        self.assertLessEqual(diag["cup_goal_diff_blend_weight"], 0.55)
+
     def test_fresh_spanish_tier_assignments_use_empirical_cup_goal_difference(self):
         data = {
             "teams": {
