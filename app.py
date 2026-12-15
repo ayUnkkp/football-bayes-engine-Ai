@@ -207,6 +207,14 @@ class LineupStrengthReport:
     finishing_index: float = 1.0
     defense_index: float = 1.0
     progression_index: float = 1.0
+    # Cross-team player-quality evidence is separate from the relative-to-own-XI
+    # rotation indices above. It is neutral when player-level evidence is absent.
+    absolute_attack_index: float = 1.0
+    absolute_defense_index: float = 1.0
+    absolute_attack_confidence: float = 0.0
+    absolute_defense_confidence: float = 0.0
+    absolute_attack_players: int = 0
+    absolute_defense_players: int = 0
     bench_strength_index: float = 1.0
     bench_attack_index: float = 1.0
     bench_defense_index: float = 1.0
@@ -2411,7 +2419,17 @@ def calculate_live_lineup_strength(
     profile_map = player_profiles or {}
 
     def _player_data(raw_name: str) -> Optional[Dict[str, Any]]:
-        return profile_map.get(_clean_player_key(raw_name)) or profile_map.get(str(raw_name or "").strip().lower())
+        clean_name = _clean_player_key(raw_name)
+        raw_lower = str(raw_name or "").strip().lower()
+        # ESPN season profiles use lowercase display names, while archived
+        # match profiles use a compact alphanumeric key. Support both forms
+        # so previously learned player evidence actually reaches the XI model.
+        compact_name = re.sub(r"[^a-z0-9]+", "", clean_name.casefold())
+        return (
+            profile_map.get(clean_name)
+            or profile_map.get(raw_lower)
+            or profile_map.get(compact_name)
+        )
     if not starters and not bench:
         conf = DataConfidence.MISSING.value
         base_str = clamp(1.0 - (0.018 * float(rotated_count or 0)), 0.78, 1.03)
@@ -2462,6 +2480,105 @@ def calculate_live_lineup_strength(
             weighted_sum += w * s
             tot_w += w
         return weighted_sum / max(0.01, tot_w)
+
+    def _absolute_xi_quality(role_mode: str) -> Tuple[float, float, int]:
+        """Estimate cross-team XI quality from observed player profiles only.
+
+        Missing players are neutral, not weak. Player scores are normalized by
+        role-specific references upstream and shrunk toward neutral according
+        to profile coverage and sample reliability before reaching lambda.
+        """
+        if role_mode == "attack":
+            dimensions = (
+                ("attack", 0.34), ("finishing", 0.30),
+                ("creation", 0.22), ("progression", 0.14),
+            )
+            position_weights = {
+                "FW": 1.20, "AM": 1.15, "MF": 1.00,
+                "DM": 0.90, "CB": 0.70, "GK": 0.20,
+            }
+        else:
+            dimensions = (
+                ("defense", 0.60), ("progression", 0.20),
+                ("creation", 0.10), ("attack", 0.10),
+            )
+            position_weights = {
+                "GK": 1.30, "CB": 1.20, "DM": 1.10,
+                "MF": 1.00, "AM": 0.90, "FW": 0.75,
+            }
+
+        player_scores: List[Tuple[float, float, float]] = []
+        for player in starter_profiles:
+            data = _player_data(player.name)
+            if not isinstance(data, dict):
+                continue
+
+            # Goalkeepers are assessed with goalkeeper-specific evidence, not
+            # outfield defensive volume such as clearances or tackles.
+            candidates = (
+                (("goalkeeping", 1.0),)
+                if role_mode == "defense" and player.pos == "GK"
+                else dimensions
+            )
+            usable: List[Tuple[float, float, float]] = []
+            dimension_reliability = data.get("dimension_reliability") or {}
+            base_reliability = clamp(float(data.get("reliability") or 0.0), 0.0, 0.82)
+            for dimension, weight in candidates:
+                raw_value = data.get(dimension)
+                if raw_value is None:
+                    continue
+                try:
+                    value = float(raw_value)
+                except (TypeError, ValueError):
+                    continue
+                if not math.isfinite(value):
+                    continue
+                try:
+                    reliability = float(dimension_reliability.get(dimension, base_reliability))
+                except (TypeError, ValueError):
+                    reliability = base_reliability
+                reliability = clamp(reliability, 0.0, 0.82)
+                if reliability <= 0.0:
+                    continue
+                usable.append((value, weight, reliability))
+
+            if not usable:
+                continue
+            total_dimension_weight = sum(item[1] for item in usable)
+            player_score = sum(value * weight for value, weight, _ in usable) / total_dimension_weight
+            player_reliability = sum(rel * weight for _, weight, rel in usable) / total_dimension_weight
+            if player_reliability <= 0.0:
+                continue
+            position_weight = position_weights.get(player.pos, 1.0)
+            player_scores.append((player_score, position_weight, player_reliability))
+
+        player_count = len(player_scores)
+        if player_count < 3:
+            return 1.0, 0.0, player_count
+
+        total_position_weight = sum(weight for _, weight, _ in player_scores)
+        raw_mean = (
+            sum(score * weight for score, weight, _ in player_scores)
+            / max(0.01, total_position_weight)
+        )
+        mean_reliability = (
+            sum(reliability * weight for _, weight, reliability in player_scores)
+            / max(0.01, total_position_weight)
+        )
+        # Eight evidenced starters are sufficient for strong coverage; sparse
+        # profiles retain a proportionally smaller influence.
+        coverage = min(1.0, player_count / 8.0)
+        confidence = min(0.70, 0.70 * coverage * min(1.0, mean_reliability / 0.60))
+        raw_index = clamp(raw_mean / 0.72, 0.80, 1.20)
+        effective_index = clamp(1.0 + confidence * (raw_index - 1.0), 0.85, 1.15)
+        return round(effective_index, 4), round(confidence, 4), player_count
+
+    absolute_attack_index, absolute_attack_confidence, absolute_attack_players = (
+        _absolute_xi_quality("attack")
+    )
+    absolute_defense_index, absolute_defense_confidence, absolute_defense_players = (
+        _absolute_xi_quality("defense")
+    )
 
     full_ref = max(0.35, _xi_score(full_xi, "balanced", apply_fitness=False))
     initial_xi_score = _xi_score(starter_profiles, "balanced", apply_fitness=False)
@@ -2566,9 +2683,16 @@ def calculate_live_lineup_strength(
         rotation_count=int(rotated_count or 0),
         avg_fitness=avg_fit,
         key_starters_in_count=key_in_count,
+        absolute_attack_index=absolute_attack_index,
+        absolute_defense_index=absolute_defense_index,
+        absolute_attack_confidence=absolute_attack_confidence,
+        absolute_defense_confidence=absolute_defense_confidence,
+        absolute_attack_players=absolute_attack_players,
+        absolute_defense_players=absolute_defense_players,
         confidence=conf,
         note=(f"首发{len(starters)}人/替补{len(bench)}人，常规主力基准{len(full_xi)}人，"
               f"个人数据覆盖{measured_players}/{len(starter_profiles)}名首发，"
+              f"绝对实力档案覆盖攻{absolute_attack_players}人/守{absolute_defense_players}人，"
               f"核心登场{key_in_count}次，未能匹配换人{unmatched_sub_count}次，均体能{avg_fit:.2f}"),
     )
 
@@ -2836,7 +2960,7 @@ def _lineup_log_rate_adjustment(
     lineup_self: Optional[LineupStrengthReport],
     lineup_opp: Optional[LineupStrengthReport],
 ) -> float:
-    """Attack/creation/finishing/progression boost minus opposing defensive-XI effect."""
+    """Existing live-XI relative-strength adjustment; kept unchanged for in-play."""
     if lineup_self is None and lineup_opp is None:
         return 0.0
     own = lineup_self or LineupStrengthReport(confidence=DataConfidence.MISSING.value)
@@ -2852,6 +2976,28 @@ def _lineup_log_rate_adjustment(
     opp_def_log = -0.38 * math.log(clamp(opp.defense_index, 0.75, 1.15))
     adjustment = _lineup_confidence_scale(own) * own_log + _lineup_confidence_scale(opp) * opp_def_log
     return clamp(adjustment, -0.18, 0.18)
+
+
+def _lineup_absolute_quality_log_rate_adjustment(
+    lineup_self: Optional[LineupStrengthReport],
+    lineup_opp: Optional[LineupStrengthReport],
+) -> float:
+    """Scheduled-only player-level XI quality matchup correction.
+
+    Relative rotation strength is already present in the base lambda. This
+    separate function consumes only observed cross-team player profiles and
+    is deliberately not called by the in-play hazard path.
+    """
+    if lineup_self is None and lineup_opp is None:
+        return 0.0
+    own = lineup_self or LineupStrengthReport(confidence=DataConfidence.MISSING.value)
+    opp = lineup_opp or LineupStrengthReport(confidence=DataConfidence.MISSING.value)
+    own_attack = clamp(float(own.absolute_attack_index or 1.0), 0.85, 1.15)
+    opp_defense = clamp(float(opp.absolute_defense_index or 1.0), 0.85, 1.15)
+    # Small, symmetric, neutral-centred correction. Indices are already
+    # shrunk toward one according to player coverage and profile reliability.
+    adjustment = 0.24 * (math.log(own_attack) - math.log(opp_defense))
+    return clamp(adjustment, -0.08, 0.08)
 
 
 def _state_for_score_difference(
@@ -7203,7 +7349,8 @@ async def execute_single_match_update(
         matched = []
         for raw_name in names or []:
             clean_name = _clean_player_key(str(raw_name or ""))
-            if clean_name in archived_player_profiles:
+            compact_name = re.sub(r"[^a-z0-9]+", "", clean_name.casefold())
+            if clean_name in archived_player_profiles or compact_name in archived_player_profiles:
                 matched.append(str(raw_name))
         return matched
 
@@ -7496,8 +7643,13 @@ async def execute_single_match_update(
         adj_a = round(base_a * cur_a_mod * cur_tot_mod, 3)
 
         if norm_status == "SCHEDULED":
-            adj_h = round(adj_h * math.exp(_lineup_log_rate_adjustment(lineup_h, lineup_a)), 3)
-            adj_a = round(adj_a * math.exp(_lineup_log_rate_adjustment(lineup_a, lineup_h)), 3)
+            # The base lambda already contains the relative-to-own-XI rotation
+            # modifier from match_context.py. Apply only the independent
+            # player-profile matchup correction here.
+            lineup_abs_log_h = _lineup_absolute_quality_log_rate_adjustment(lineup_h, lineup_a)
+            lineup_abs_log_a = _lineup_absolute_quality_log_rate_adjustment(lineup_a, lineup_h)
+            adj_h = round(adj_h * math.exp(lineup_abs_log_h), 3)
+            adj_a = round(adj_a * math.exp(lineup_abs_log_a), 3)
             calibration = (ratings_map or {}).get("_scoreline_calibration", {})
             league_cal = calibration.get(league_slug) or {}
             if int(league_cal.get("sample_count") or 0) < 20:
@@ -7519,6 +7671,16 @@ async def execute_single_match_update(
                 (ratings_map or {}).get("_probability_calibrator"),
             )
             tail["probability_calibration"] = probability_calibration
+            tail["lineup_absolute_adjustment_log_h"] = round(lineup_abs_log_h, 5)
+            tail["lineup_absolute_adjustment_log_a"] = round(lineup_abs_log_a, 5)
+            tail["lineup_absolute_attack_index_h"] = lineup_h.absolute_attack_index
+            tail["lineup_absolute_attack_index_a"] = lineup_a.absolute_attack_index
+            tail["lineup_absolute_defense_index_h"] = lineup_h.absolute_defense_index
+            tail["lineup_absolute_defense_index_a"] = lineup_a.absolute_defense_index
+            tail["lineup_absolute_attack_confidence_h"] = lineup_h.absolute_attack_confidence
+            tail["lineup_absolute_attack_confidence_a"] = lineup_a.absolute_attack_confidence
+            tail["lineup_absolute_defense_confidence_h"] = lineup_h.absolute_defense_confidence
+            tail["lineup_absolute_defense_confidence_a"] = lineup_a.absolute_defense_confidence
             return adj_h, adj_a, adj_h, adj_a, ph, pd, pa, mat, tail
         elif norm_status == "FINISHED":
             ph = 1.0 if home_score > away_score else 0.0
