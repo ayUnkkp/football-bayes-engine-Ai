@@ -182,6 +182,69 @@
       background-color: rgba(255, 255, 255, 0.78) !important;
       border-color: #d1fae5 !important;
     }
+    /* Swipeable fixture date selector */
+    .match-date-scroller {
+      display: flex;
+      align-items: stretch;
+      gap: 4px;
+      width: 100%;
+      overflow-x: auto;
+      overflow-y: hidden;
+      padding: 2px 2px 9px;
+      margin-top: -1px;
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior-x: contain;
+      touch-action: pan-x pan-y;
+      scroll-snap-type: x mandatory;
+    }
+    .match-date-scroller::-webkit-scrollbar { display: none; }
+    .match-date-item {
+      position: relative;
+      display: flex;
+      flex: 0 0 76px;
+      min-width: 76px;
+      min-height: 57px;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      padding: 5px 4px 11px;
+      border: 0;
+      border-radius: 12px;
+      background: transparent;
+      color: #94a3b8;
+      scroll-snap-align: center;
+      transition: background-color .18s ease, color .18s ease;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .match-date-item:active { transform: scale(.97); }
+    .match-date-main { font-size: 13px; line-height: 1.15; font-weight: 600; white-space: nowrap; }
+    .match-date-sub { font-size: 10px; line-height: 1.1; color: #64748b; white-space: nowrap; }
+    .match-date-item.is-active {
+      color: #f8fafc;
+      background: rgba(51, 65, 85, .42);
+    }
+    .match-date-item.is-active .match-date-sub { color: #cbd5e1; }
+    .match-date-item.is-active::after {
+      content: "";
+      position: absolute;
+      left: calc(50% - 18px);
+      bottom: 2px;
+      width: 36px;
+      height: 4px;
+      border-radius: 999px;
+      background: #22c55e;
+    }
+    html.theme-light .match-date-item { color: #64748b; }
+    html.theme-light .match-date-sub { color: #94a3b8; }
+    html.theme-light .match-date-item.is-active {
+      color: #0f172a;
+      background: #f1f5f9;
+    }
+    html.theme-light .match-date-item.is-active .match-date-sub { color: #64748b; }
+
   </style>
   <script>
     // Apply the saved mobile detail layout before the first paint to avoid
@@ -251,6 +314,7 @@
             <button type="button" data-filter="FINISHED" class="filter-btn px-2 py-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700 touch-manipulation">完赛</button>
           </div>
         </div>
+        <div id="matchDateScroller" class="match-date-scroller" aria-label="按日期筛选赛事"></div>
         <div id="matchList" class="space-y-2.5 pb-6 lg:pb-0">
           <div class="text-xs text-slate-400 p-4 rounded-xl bg-slate-900/70 border border-slate-800">正在加载比赛...</div>
         </div>
@@ -291,6 +355,7 @@
     const snapshotLoadErrors = new Map();
     const SNAPSHOT_REFRESH_MS = 5 * 60 * 1000;
     let currentFilter = "ALL";
+    let selectedMatchDate = getLocalDayKey(new Date());
     let showArchivedHistory = false;
     let mobileDetailOpen = false;
     let probChartInstance = null;
@@ -319,6 +384,7 @@
         sessionStorage.setItem(UI_STATE_KEY, JSON.stringify({
           selectedMatchId,
           currentFilter,
+          selectedMatchDate,
           showArchivedHistory,
           mobileDetailOpen,
           pageScrollY: window.scrollY || 0,
@@ -336,6 +402,9 @@
       }
       if (["ALL", "IN_PLAY", "SCHEDULED", "FINISHED"].includes(saved.currentFilter)) {
         currentFilter = saved.currentFilter;
+      }
+      if (typeof saved.selectedMatchDate === "string" && /^\\d{4}-\\d{2}-\\d{2}$/.test(saved.selectedMatchDate)) {
+        selectedMatchDate = saved.selectedMatchDate;
       }
       showArchivedHistory = saved.showArchivedHistory === true;
       mobileDetailOpen = saved.mobileDetailOpen === true && !!selectedMatchId;
@@ -397,6 +466,99 @@
 
     function getLocalDayKey(dateObj) {
       return `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, "0")}-${String(dateObj.getDate()).padStart(2, "0")}`;
+    }
+
+    function parseLocalDayKey(dayKey) {
+      const parts = String(dayKey || "").split("-").map(Number);
+      if (parts.length !== 3 || parts.some(value => !Number.isFinite(value))) return null;
+      const date = new Date(parts[0], parts[1] - 1, parts[2]);
+      return Number.isNaN(date.getTime()) ? null : date;
+    }
+
+    function getMatchDatePickerKeys() {
+      const today = new Date();
+      const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+      const keys = new Set();
+
+      // Keep a useful swipe area around today, even when one of the days has no fixtures.
+      for (let offset = -3; offset <= 10; offset++) {
+        const date = new Date(todayStart);
+        date.setDate(date.getDate() + offset);
+        keys.add(getLocalDayKey(date));
+      }
+
+      // Include every date represented in the currently loaded fixture dataset.
+      (allMatches || []).forEach(match => {
+        const date = new Date(match?.match_date || "");
+        if (!Number.isNaN(date.getTime())) keys.add(getLocalDayKey(date));
+      });
+      if (selectedMatchDate) keys.add(selectedMatchDate);
+
+      const sortedKeys = [...keys].sort();
+      if (sortedKeys.length < 2) return sortedKeys;
+
+      // Fill gaps for compact schedules; for long archives keep only dates that matter
+      // rather than creating hundreds of empty day buttons.
+      const firstDate = parseLocalDayKey(sortedKeys[0]);
+      const lastDate = parseLocalDayKey(sortedKeys[sortedKeys.length - 1]);
+      if (!firstDate || !lastDate) return sortedKeys;
+      const spanDays = Math.round((lastDate - firstDate) / 86400000) + 1;
+      if (spanDays > 60) return sortedKeys;
+
+      const continuous = [];
+      const cursor = new Date(firstDate);
+      while (cursor <= lastDate) {
+        continuous.push(getLocalDayKey(cursor));
+        cursor.setDate(cursor.getDate() + 1);
+      }
+      return continuous;
+    }
+
+    function renderMatchDateScroller() {
+      const scroller = document.getElementById("matchDateScroller");
+      if (!scroller) return;
+
+      const today = new Date();
+      const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+      const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+      const html = getMatchDatePickerKeys().map(dayKey => {
+        const date = parseLocalDayKey(dayKey);
+        if (!date) return "";
+        const dayDiff = Math.round((date - todayStart) / 86400000);
+        const month = date.getMonth() + 1;
+        const day = date.getDate();
+        const weekday = weekdays[date.getDay()];
+        const mainLabel = dayDiff === 0 ? "今天"
+          : dayDiff === -1 ? "昨天"
+          : dayDiff === 1 ? "明天"
+          : (date.getFullYear() === today.getFullYear()
+            ? `${month}月${day}日`
+            : `${date.getFullYear()}年${month}月${day}日`);
+        const subLabel = dayDiff >= -1 && dayDiff <= 1
+          ? `${month}月${day}日 · ${weekday}`
+          : weekday;
+        const active = dayKey === selectedMatchDate;
+        return `<button type="button" class="match-date-item${active ? " is-active" : ""}" data-match-date="${dayKey}" aria-pressed="${active}" title="${dayKey}">
+          <span class="match-date-main">${mainLabel}</span>
+          <span class="match-date-sub">${subLabel}</span>
+        </button>`;
+      }).join("");
+
+      scroller.innerHTML = html;
+      const activeButton = scroller.querySelector(".match-date-item.is-active");
+      if (activeButton) {
+        const centeredLeft = activeButton.offsetLeft - (scroller.clientWidth - activeButton.offsetWidth) / 2;
+        scroller.scrollLeft = Math.max(0, centeredLeft);
+      }
+    }
+
+    function selectMatchDate(dayKey) {
+      if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(String(dayKey || ""))) return;
+      if (selectedMatchDate === dayKey) return;
+      selectedMatchDate = dayKey;
+      showArchivedHistory = false;
+      renderMatchList();
+      saveUiState();
     }
 
     function getMatchScheduleBucket(m, now = new Date()) {
@@ -1001,6 +1163,7 @@
               selectedMatchId = liveFirst.match_id;
             }
             if (["ALL", "IN_PLAY", "SCHEDULED", "FINISHED"].includes(saved.currentFilter)) currentFilter = saved.currentFilter;
+            if (typeof saved.selectedMatchDate === "string" && /^\\d{4}-\\d{2}-\\d{2}$/.test(saved.selectedMatchDate)) selectedMatchDate = saved.selectedMatchDate;
             showArchivedHistory = saved.showArchivedHistory === true;
             mobileDetailOpen = saved.mobileDetailOpen === true && !!selectedMatchId;
             document.querySelectorAll(".filter-btn").forEach(btn => {
@@ -1890,18 +2053,26 @@
 
     function renderMatchList() {
       const box = document.getElementById("matchList");
+      renderMatchDateScroller();
       const sortedMatches = sortMatchesByTimeAndLeague(allMatches || []);
       const filtered = sortedMatches.filter(m => {
+        const matchDate = new Date(m?.match_date || "");
+        if (Number.isNaN(matchDate.getTime()) || getLocalDayKey(matchDate) !== selectedMatchDate) return false;
         if (currentFilter === "ALL") return true;
         if (currentFilter === "IN_PLAY") return m.status === "IN_PLAY" || m.status === "PAUSED";
         return m.status === currentFilter;
       });
 
-      const activeOrRecent = filtered.filter(m => !isOlderThanOneDay(m));
-      const archivedOlder = filtered.filter(m => isOlderThanOneDay(m));
+      const viewingToday = selectedMatchDate === getLocalDayKey(new Date());
+      const activeOrRecent = viewingToday
+        ? filtered.filter(m => !isOlderThanOneDay(m))
+        : filtered;
+      const archivedOlder = viewingToday
+        ? filtered.filter(m => isOlderThanOneDay(m))
+        : [];
 
       if (!activeOrRecent.length && !archivedOlder.length) {
-        box.innerHTML = `<div class="text-xs text-slate-400 p-4 rounded-xl bg-slate-900/70 border border-slate-800">当前筛选下暂无比赛</div>`;
+        box.innerHTML = `<div class="text-xs text-slate-400 p-4 rounded-xl bg-slate-900/70 border border-slate-800">该日期暂无符合当前筛选的比赛</div>`;
         return;
       }
 
