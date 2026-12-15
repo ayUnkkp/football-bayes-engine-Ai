@@ -4148,8 +4148,17 @@ async def fetch_team_recent_form(
             continue
         home_name = str(row.get("home_team") or "").strip()
         away_name = str(row.get("away_team") or "").strip()
-        is_home = _recent_team_key(home_name) == target_name
-        is_away = _recent_team_key(away_name) == target_name
+        # Supabase history may use a legal club suffix (e.g. "Arosa SC")
+        # while the fixture provider uses the short display name ("Arosa").
+        # Accept only full-name/legal-suffix equivalence; never substring-match.
+        is_home = (
+            _recent_team_key(home_name) == target_name
+            or team_names_equivalent(home_name, team_name)
+        )
+        is_away = (
+            _recent_team_key(away_name) == target_name
+            or team_names_equivalent(away_name, team_name)
+        )
         if not is_home and not is_away:
             continue
         gf = _parse_score(row.get("home_score") if is_home else row.get("away_score"))
