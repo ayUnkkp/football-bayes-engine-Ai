@@ -1046,7 +1046,7 @@
         }
 
         payload = {
-          version: 2,
+          version: 3,
           checkedMatchIds: [...checkedIds],
           evaluations: [...evaluations.values()],
           stats: summarizeHistoryEvaluations([...evaluations.values()]),
@@ -1816,7 +1816,7 @@
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
           <div class="p-3 sm:p-3.5 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-1">
             <div class="flex items-center justify-between text-[11px] text-slate-400">
-              <span>首发后主方向命中率</span>
+              <span>赛前主方向命中率</span>
               <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">共 ${totalEval} 场</span>
             </div>
             <div class="text-xl sm:text-2xl font-extrabold ${hitRateColor}">${hitRatePct.toFixed(1)}%</div>
