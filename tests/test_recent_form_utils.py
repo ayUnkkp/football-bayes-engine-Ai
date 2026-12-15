@@ -59,6 +59,15 @@ class RecentFormUtilityTests(unittest.TestCase):
             "la liga",
         )
 
+    def test_current_season_roster_resolves_rayo_majadahonda_without_cf_prefix(self):
+        target = datetime(2026, 12, 15, tzinfo=timezone.utc)
+        for name in ("Rayo Majadahonda", "CF Rayo Majadahonda"):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    current_domestic_elo_league_for_team(name, target),
+                    "primera federacion",
+                )
+
     def test_current_season_roster_resolves_real_avila_as_segunda_federacion(self):
         target = datetime(2026, 12, 15, tzinfo=timezone.utc)
         for name in ("Real Ávila", "Real Avila CF", "Real Ávila CF"):

@@ -216,7 +216,20 @@ def current_domestic_elo_league_for_team(
         return None
     if not (_CURRENT_SEASON_START <= target_day <= _CURRENT_SEASON_END):
         return None
-    return _CURRENT_SEASON_TEAM_LEAGUES.get(_normalise_label(team_name))
+    exact = _CURRENT_SEASON_TEAM_LEAGUES.get(_normalise_label(team_name))
+    if exact:
+        return exact
+    # Provider display names often add/remove leading club-type prefixes
+    # (e.g. "CF Rayo Majadahonda" vs "Rayo Majadahonda"). Resolve these
+    # aliases only when the normalized club core maps to exactly one division.
+    core = _club_core_name(team_name)
+    if not core:
+        return None
+    matching_leagues = {
+        league for registered_name, league in _CURRENT_SEASON_TEAM_LEAGUES.items()
+        if _club_core_name(registered_name) == core
+    }
+    return next(iter(matching_leagues)) if len(matching_leagues) == 1 else None
 
 
 def espn_team_lookup_query_variants(league_slug: str) -> list[str]:
@@ -228,8 +241,10 @@ def espn_team_lookup_query_variants(league_slug: str) -> list[str]:
 
 
 def _club_core_name(value: Any) -> str:
-    """Normalize a club name while removing only standard trailing legal suffixes."""
+    """Normalize a club name while removing standard leading/trailing legal prefixes."""
     tokens = _normalise_label(value).split()
+    while len(tokens) > 1 and tokens[0] in {"cf", "fc", "sc", "afc"}:
+        tokens = tokens[1:]
     suffixes = (
         ("football", "club"),
         ("club", "de", "futbol"),
