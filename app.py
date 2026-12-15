@@ -6069,9 +6069,9 @@ def estimate_base_lambdas(
         away_schedule=(match_context or {}).get("away_schedule"),
         home_lineup=(match_context or {}).get("home_lineup"),
         away_lineup=(match_context or {}).get("away_lineup"),
-    )
-    context_result["injury_context"] = (match_context or {}).get(
-        "injury_context", {"available": False, "home": {}, "away": {}}
+        injury_context=(match_context or {}).get("injury_context"),
+        player_profiles=(match_context or {}).get("player_profiles"),
+        lineup_confirmed=bool((match_context or {}).get("lineup_confirmed")),
     )
     context_result["lineup_confirmed"] = bool((match_context or {}).get("lineup_confirmed"))
     lam_h = float(context_result["lambda_home"])
