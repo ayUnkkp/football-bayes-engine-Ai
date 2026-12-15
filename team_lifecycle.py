@@ -126,11 +126,20 @@ def scheduled_fixture_team_payloads(event_records: Any) -> list[dict]:
         if not kickoff_at:
             continue
         state_match_id = str(state.get("match_id") or "") if isinstance(state, Mapping) else ""
+        home_team_payload = dict(home[1])
+        away_team_payload = dict(away[1])
+        # Some ESPN scoreboards expose crest metadata on the competitor rather than
+        # inside its nested team object. Copy only image fields; identity stays unchanged.
+        for image_key in ("logo", "logos", "images"):
+            if not home_team_payload.get(image_key) and home[0].get(image_key):
+                home_team_payload[image_key] = home[0][image_key]
+            if not away_team_payload.get(image_key) and away[0].get(image_key):
+                away_team_payload[image_key] = away[0][image_key]
         fixtures.append({
             "match_id": state_match_id,
             "namespace": namespace,
-            "home_team_payload": home[1],
-            "away_team_payload": away[1],
+            "home_team_payload": home_team_payload,
+            "away_team_payload": away_team_payload,
             "kickoff_at": kickoff_at,
         })
     return fixtures
