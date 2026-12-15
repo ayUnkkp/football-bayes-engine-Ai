@@ -1224,6 +1224,12 @@
       return loadAllDataInFlight;
     }
 
+    // Delegate date-button clicks so re-rendering the strip never drops its handler.
+    document.getElementById("matchDateScroller")?.addEventListener("click", event => {
+      const button = event.target.closest("[data-match-date]");
+      if (button) selectMatchDate(button.dataset.matchDate);
+    });
+
     document.querySelectorAll(".filter-btn").forEach(btn => {
       btn.addEventListener("click", () => {
         currentFilter = btn.dataset.filter;
