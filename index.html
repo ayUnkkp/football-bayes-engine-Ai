@@ -34,6 +34,36 @@
     .custom-scroll::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.55); border-radius: 9999px; }
     .custom-scroll::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.85); }
     .probability-chart-wrap { position: relative; z-index: 1; }
+
+    /* Match cards use a momentary pressed state, never a persistent selected tint. */
+    .match-fixture-card {
+      -webkit-tap-highlight-color: transparent;
+      touch-action: manipulation;
+      outline: none;
+      transition: background-color .12s ease, border-color .12s ease,
+                  box-shadow .12s ease, transform .12s ease;
+    }
+    .match-fixture-card:active {
+      background-color: rgba(30, 41, 59, .96);
+      border-color: rgba(56, 189, 248, .78);
+      box-shadow: 0 5px 16px rgba(2, 132, 199, .16);
+      transform: scale(.992);
+    }
+    .match-fixture-card:focus:not(:focus-visible) { outline: none; }
+    .match-fixture-card:focus-visible {
+      outline: 2px solid rgba(56, 189, 248, .85);
+      outline-offset: 2px;
+    }
+    @media (hover: hover) and (pointer: fine) {
+      .match-fixture-card:hover:not(:active) {
+        border-color: rgba(100, 116, 139, .85);
+      }
+    }
+    html.theme-light .match-fixture-card:active {
+      background-color: #e0f2fe !important;
+      border-color: #38bdf8 !important;
+      box-shadow: 0 5px 16px rgba(2, 132, 199, .14);
+    }
     .probability-chart-canvas { position: relative; width: 100%; height: 288px; }
     .chart-tool-btn { min-width: 30px; height: 28px; padding: 0 8px; border: 1px solid rgba(100,116,139,.55); border-radius: 8px; background: rgba(30,41,59,.8); color: #e2e8f0; font-size: 12px; line-height: 1; }
     .chart-tool-btn:active { transform: scale(.96); }
@@ -1996,9 +2026,9 @@
       return teamLogoDirectoryPromise;
     }
 
-    function renderMatchCardHTML(m) {      const snaps = snapshotsByMatch[m.match_id] || [];
+    function renderMatchCardHTML(m) {
+      const snaps = snapshotsByMatch[m.match_id] || [];
       const latest = snaps[snaps.length - 1] || {};
-      const active = m.match_id === selectedMatchId;
       const isFin = m.status === "FINISHED";
       const isActiveMatch = m.status === "IN_PLAY" || m.status === "PAUSED";
       const kickoffLabel = fmtMatchDateTime(m.match_date);
@@ -2038,9 +2068,7 @@
         <button type="button"
              data-match-id="${m.match_id}"
              onclick="selectMatch('${m.match_id}', true)"
-             class="w-full text-left block p-3 rounded-xl border cursor-pointer touch-manipulation select-none transition active:scale-[0.99] ${active
-               ? "bg-slate-800/95 border-sky-500/70 shadow-lg shadow-sky-950/30"
-               : "bg-slate-900/75 border-slate-800 hover:border-slate-700"}">
+             class="match-fixture-card w-full text-left block p-3 rounded-xl border cursor-pointer touch-manipulation select-none bg-slate-900/75 border-slate-800">
           <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400 mb-1.5">
             <div class="flex items-center gap-1.5 min-w-0">
               ${footballCompetitionLogoHTML(m.league_logo_url, m.league || "League", "w-4 h-4")}
