@@ -10442,9 +10442,11 @@ async def _run_tick_impl():
                         "status", "home_score", "away_score",
                     )
                 }
+                # PostgREST bulk upserts require identical object keys in every row.
+                # Preserve any existing URL when this fixture has no provider logo.
                 for logo_key in ("home_logo_url", "away_logo_url", "league_logo_url"):
-                    if state.get(logo_key):
-                        row[logo_key] = state[logo_key]
+                    logo_value = state.get(logo_key) or (prev or {}).get(logo_key)
+                    row[logo_key] = logo_value or None
                 lightweight_rows.append(row)
 
         if lightweight_rows:
