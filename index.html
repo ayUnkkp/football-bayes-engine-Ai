@@ -2056,12 +2056,21 @@
         }
       }
 
+      // A finished fixture is no longer a forecast: show the confirmed
+      // full-time outcome, not the last in-play probability snapshot.
+      const displayProbabilities = isFin
+        ? (Number(m.home_score) > Number(m.away_score)
+            ? [1, 0, 0]
+            : Number(m.home_score) < Number(m.away_score)
+              ? [0, 0, 1]
+              : [0, 1, 0])
+        : [latest.prob_home, latest.prob_draw, latest.prob_away];
       const barHTML = buildWinDrawLossBarHTML(
         m.home_team,
         m.away_team,
-        latest.prob_home,
-        latest.prob_draw,
-        latest.prob_away
+        displayProbabilities[0],
+        displayProbabilities[1],
+        displayProbabilities[2]
       );
 
       return `
