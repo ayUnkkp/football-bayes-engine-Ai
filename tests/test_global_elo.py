@@ -70,6 +70,41 @@ class GlobalEloCachePolicyTests(unittest.TestCase):
 
 
 class GlobalEloTests(unittest.TestCase):
+    def test_sample_shrinkage_is_not_applied_twice_to_same_league_prior(self):
+        data = {
+            "teams": {
+                "small sample": {
+                    "name": "Small Sample", "rating": 1900.0, "team_rating": 1900.0,
+                    "league": "la liga", "matches": 2,
+                    "last_match_at": "2026-12-14T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-14T12:00:00+00:00",
+                },
+                "mature team": {
+                    "name": "Mature Team", "rating": 1600.0, "team_rating": 1600.0,
+                    "league": "la liga", "matches": 180,
+                    "last_match_at": "2026-12-14T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-14T12:00:00+00:00",
+                },
+            },
+            "league_offsets": {},
+            "league_pair_cross_games": {},
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.50, 1.20, "Small Sample", "Mature Team", data,
+            target_date="2026-12-15T20:00:00+00:00",
+            current_league_overrides={
+                "Small Sample": "la liga", "Mature Team": "la liga",
+            },
+        )
+        diag = result["diagnostics"]
+        self.assertAlmostEqual(diag["home_elo_sample_reliability"], 2.0 / 14.0 * math.exp(-(32.0 / 24.0) / 900.0), places=4)
+        self.assertAlmostEqual(diag["away_elo_sample_reliability"], 180.0 / 192.0 * math.exp(-(32.0 / 24.0) / 900.0), places=4)
+        self.assertEqual(diag["pair_blend_confidence"], 1.0)
+        self.assertGreater(diag["club_strength_blend_weight"], 0.45)
+        self.assertLess(diag["home_elo"], 1600.0)
+        self.assertLess(result["lambda_home"], 1.50)
+        self.assertGreater(result["lambda_away"], 1.20)
+
     def test_low_sample_team_elo_is_shrunk_toward_global_league_baseline(self):
         import math
 
