@@ -969,6 +969,56 @@ class LowSampleCurrentTierPriorTests(unittest.TestCase):
         self.assertLess(result["lambda_home"], 1.58)
         self.assertGreater(result["lambda_away"], 1.17)
 
+    def test_tier_prior_reconciles_with_observed_league_offsets(self):
+        data = {
+            "teams": {
+                "lower tier club": {
+                    "name": "Lower Tier Club", "rating": 1480.0,
+                    "team_rating": 1500.0, "league": "Primera Federacion",
+                    "matches": 40,
+                    "last_match_at": "2026-12-13T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-13T12:00:00+00:00",
+                },
+                "top tier club": {
+                    "name": "Top Tier Club", "rating": 1540.0,
+                    "team_rating": 1500.0, "league": "La Liga",
+                    "matches": 40,
+                    "last_match_at": "2026-12-13T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-13T12:00:00+00:00",
+                },
+            },
+            "league_offsets": {
+                "primera federacion": -20.0,
+                "la liga": 40.0,
+            },
+            "league_cross_games": {
+                "primera federacion": 4,
+                "la liga": 4,
+            },
+            "league_pair_cross_games": {
+                "la liga|primera federacion": 4,
+            },
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.50, 1.20, "Lower Tier Club", "Top Tier Club", data,
+            target_date="2026-12-14T20:00:00+00:00",
+            current_league_overrides={
+                "Lower Tier Club": "Primera Federacion",
+                "Top Tier Club": "La Liga",
+            },
+        )
+
+        diag = result["diagnostics"]
+        # The raw Elo gap already contains the observed -60 league-offset
+        # difference. With four supporting cup results, blend that observation
+        # halfway with the -180 structural prior for this two-tier gap.
+        self.assertEqual(diag["tier_gap_league_offset_support"], 4)
+        self.assertEqual(diag["tier_gap_bridge_confidence"], 0.5)
+        self.assertEqual(diag["tier_gap_observed_league_offset_gap"], -60.0)
+        self.assertEqual(diag["tier_gap_structural_rating_prior"], -180.0)
+        self.assertEqual(diag["tier_gap_rating_adjustment"], -60.0)
+        self.assertEqual(diag["effective_elo_gap_for_prior"], -120.0)
+
     def test_strong_lower_tier_match_evidence_is_not_overruled_by_tier_prior(self):
         data = {
             "teams": {},
