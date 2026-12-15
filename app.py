@@ -10568,39 +10568,61 @@ async def _run_tick_impl():
 
     async with httpx.AsyncClient(timeout=90.0) as client:
         # Phase 1: every minute, read fixture/scoreboard data only.
-        sem = asyncio.Semaphore(4)
+        # Keep the same 3-day coverage and per-request timeout, but fetch each
+        # competition's independent date windows concurrently. The old nested
+        # loop serialized 3 requests per league and added an artificial sleep
+        # after every request, unnecessarily extending every scheduler tick.
+        scoreboard_sem = asyncio.Semaphore(8)
 
         async def fetch_league_events(league_slug: str, league_cn: str):
-            async with sem:
-                events_by_id: Dict[str, Dict[str, Any]] = {}
-                league_ok = False
-                all_day_queries_ok = True
-                last_err = ""
-                league_logo_payload: Dict[str, Any] = {}
-                for day_str in day_tokens:
+            async def fetch_day(day_str: str):
+                async with scoreboard_sem:
                     try:
                         url = f"{ESPN_BASE}/{league_slug}/scoreboard?dates={day_str}"
                         resp = await client.get(url, timeout=8.0, headers=ESPN_HEADERS)
-                        if resp.status_code == 200:
-                            league_ok = True
-                            payload = resp.json()
-                            if not league_logo_payload:
-                                league_rows = payload.get("leagues") or []
-                                if league_rows and isinstance(league_rows[0], dict):
-                                    league_logo_payload = league_rows[0]
-                            for ev in (payload.get("events") or []):
-                                event_id = str(ev.get("id") or "")
-                                if event_id:
-                                    events_by_id[event_id] = ev
-                        else:
-                            all_day_queries_ok = False
-                            last_err = f"{league_slug} scoreboard({day_str}) HTTP {resp.status_code}"
+                        if resp.status_code != 200:
+                            return day_str, False, {}, {}, (
+                                f"{league_slug} scoreboard({day_str}) HTTP {resp.status_code}"
+                            )
+                        payload = resp.json()
+                        league_rows = payload.get("leagues") or []
+                        logo_payload = (
+                            league_rows[0]
+                            if league_rows and isinstance(league_rows[0], dict) else {}
+                        )
+                        events = {
+                            str(ev.get("id")): ev
+                            for ev in (payload.get("events") or [])
+                            if isinstance(ev, dict) and ev.get("id")
+                        }
+                        return day_str, True, events, logo_payload, ""
                     except Exception as exc:
-                        all_day_queries_ok = False
-                        last_err = f"{league_slug} scoreboard({day_str}) err: {type(exc).__name__}: {exc}"
-                    await asyncio.sleep(0.08)
+                        return day_str, False, {}, {}, (
+                            f"{league_slug} scoreboard({day_str}) err: "
+                            f"{type(exc).__name__}: {exc}"
+                        )
 
-                if not league_ok:
+            day_results = await asyncio.gather(
+                *(fetch_day(day_str) for day_str in day_tokens)
+            )
+            events_by_id: Dict[str, Dict[str, Any]] = {}
+            league_logo_payload: Dict[str, Any] = {}
+            league_ok = False
+            all_day_queries_ok = True
+            last_err = ""
+            for _day, day_ok, day_events, day_logo, day_error in day_results:
+                if day_ok:
+                    league_ok = True
+                    events_by_id.update(day_events)
+                    if not league_logo_payload and day_logo:
+                        league_logo_payload = day_logo
+                else:
+                    all_day_queries_ok = False
+                    last_err = day_error or last_err
+
+            # Preserve the existing fallback behavior when all dated requests fail.
+            if not league_ok:
+                async with scoreboard_sem:
                     try:
                         resp = await client.get(
                             f"{ESPN_BASE}/{league_slug}/scoreboard",
@@ -10619,12 +10641,28 @@ async def _run_tick_impl():
                         else:
                             last_err = f"{league_slug} scoreboard HTTP {resp.status_code}"
                     except Exception as exc:
-                        last_err = f"{league_slug} scoreboard err: {type(exc).__name__}: {exc}"
-                return league_slug, league_cn, league_ok, events_by_id, last_err, all_day_queries_ok, league_logo_payload
+                        last_err = (
+                            f"{league_slug} scoreboard err: {type(exc).__name__}: {exc}"
+                        )
+            return (
+                league_slug, league_cn, league_ok, events_by_id, last_err,
+                all_day_queries_ok, league_logo_payload,
+            )
 
+        scoreboard_started_at = datetime.now(timezone.utc)
         league_results = await asyncio.gather(
             *[fetch_league_events(slug, cn) for slug, cn in SCHEDULED_LEAGUES]
         )
+        scoreboard_elapsed_ms = int(
+            (datetime.now(timezone.utc) - scoreboard_started_at).total_seconds() * 1000
+        )
+        print("DFIS_TICK_PHASE", {
+            "phase": "scoreboard_fetch",
+            "elapsed_ms": scoreboard_elapsed_ms,
+            "competitions": len(SCHEDULED_LEAGUES),
+            "date_windows_per_competition": len(day_tokens),
+            "request_concurrency_limit": 8,
+        }, flush=True)
 
         event_records: Dict[str, Dict[str, Any]] = {}
         for league_slug, league_cn, league_ok, events_by_id, last_err, _day_window_complete, league_logo_payload in league_results:
