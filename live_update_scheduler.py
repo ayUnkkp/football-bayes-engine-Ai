@@ -34,9 +34,9 @@ def event_identity_key(event):
         return ""
     return "|".join((
         str(event.get("type") or "").strip().lower(),
-        re.sub(r"\\s+", "", str(event.get("clock") or "")).lower(),
+        re.sub(r"\s+", "", str(event.get("clock") or "")).lower(),
         str(event.get("side_key") or "").strip().upper(),
-        re.sub(r"\\s+", " ", str(event.get("text_cn") or "")).strip().lower(),
+        re.sub(r"\s+", " ", str(event.get("text_cn") or "")).strip().lower(),
     ))
 
 
