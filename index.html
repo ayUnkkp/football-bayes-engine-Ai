@@ -1619,6 +1619,7 @@
 
     const competitionLogoNamespaceByAlias = (() => {
       const map = Object.create(null);
+      const rawMap = Object.create(null);
       const entries = [
         ["eng.1", ["英超", "Premier League", "English Premier League"]],
         ["esp.1", ["西甲", "La Liga", "LALIGA"]],
@@ -1636,14 +1637,20 @@
         ["fra.coupe_de_france", ["法国杯", "Coupe de France"]]
       ];
       for (const [namespace, aliases] of entries) {
-        for (const alias of aliases) map[normalizeFootballLogoAlias(alias)] = namespace;
+        for (const alias of aliases) {
+          map[normalizeFootballLogoAlias(alias)] = namespace;
+          // Keep the original label too: the Latin-only normalizer strips Chinese names.
+          rawMap[String(alias).trim().toLocaleLowerCase()] = namespace;
+        }
       }
-      return map;
+      return { normalized: map, raw: rawMap };
     })();
 
     function footballCompetitionLogoHTML(url, label, sizeClass = "w-4 h-4") {
       const key = normalizeFootballLogoAlias(label);
-      const namespace = competitionLogoNamespaceByAlias[key];
+      const rawKey = String(label || "").trim().toLocaleLowerCase();
+      const namespace = competitionLogoNamespaceByAlias.raw[rawKey]
+        || competitionLogoNamespaceByAlias.normalized[key];
       const storedFallback = namespace
         ? `${SUPABASE_URL}/storage/v1/object/public/dfis-football-assets/competition_${namespace.replace(/[^a-zA-Z0-9_-]+/g, "_")}.png`
         : "";
@@ -3622,7 +3629,7 @@
         </div>
         <div class="rounded-xl border border-slate-700 bg-slate-950/70 p-3">
           <div class="text-xs text-slate-400">内部构建编号</div>
-          <div class="mt-1 font-mono text-lg font-bold tracking-wide text-sky-300">DFIS-20261215.03</div>
+          <div class="mt-1 font-mono text-lg font-bold tracking-wide text-sky-300">DFIS-20261215.04</div>
         </div>
         <p class="text-xs leading-relaxed text-slate-400">每次发布新前端版本时都会更新内部构建编号。刷新后点击顶部版本标识，即可确认当前加载的版本。</p>
       </div>
