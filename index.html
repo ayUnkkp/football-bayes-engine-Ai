@@ -1589,6 +1589,16 @@
       `;
     }
 
+    function footballLogoHTML(url, label, sizeClass = "w-7 h-7") {
+      const safeUrl = String(url || "").trim();
+      if (!/^https:\/\//i.test(safeUrl)) return "";
+      const escapedUrl = safeUrl.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+      const escapedLabel = String(label || "Football crest").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+      return `<img src="${escapedUrl}" alt="${escapedLabel}" loading="lazy" decoding="async"
+        referrerpolicy="no-referrer" class="${sizeClass} object-contain shrink-0"
+        onerror="this.style.display='none'" />`;
+    }
+
     function renderMatchCardHTML(m) {
       const snaps = snapshotsByMatch[m.match_id] || [];
       const latest = snaps[snaps.length - 1] || {};
@@ -1637,6 +1647,7 @@
                : "bg-slate-900/75 border-slate-800 hover:border-slate-700"}">
           <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400 mb-1.5">
             <div class="flex items-center gap-1.5 min-w-0">
+              ${footballLogoHTML(m.league_logo_url, m.league || "League", "w-4 h-4")}
               <span class="font-medium text-slate-300 shrink-0">${m.league || ""}</span>
               <span class="text-slate-600">·</span>
               <span class="font-mono text-slate-400 shrink-0">${kickoffLabel}</span>
@@ -1647,9 +1658,15 @@
             </div>
           </div>
           <div class="flex items-center justify-between gap-2 text-sm font-semibold text-white">
-            <span class="truncate">${m.home_team}</span>
+            <span class="flex items-center gap-1.5 min-w-0">
+              ${footballLogoHTML(m.home_logo_url, m.home_team, "w-7 h-7 sm:w-8 sm:h-8")}
+              <span class="truncate">${m.home_team}</span>
+            </span>
             <span class="shrink-0 px-2">${scoreText}</span>
-            <span class="truncate text-right">${m.away_team}</span>
+            <span class="flex items-center justify-end gap-1.5 min-w-0 text-right">
+              <span class="truncate">${m.away_team}</span>
+              ${footballLogoHTML(m.away_logo_url, m.away_team, "w-7 h-7 sm:w-8 sm:h-8")}
+            </span>
           </div>
           ${extraFooterHTML}
           ${barHTML}
