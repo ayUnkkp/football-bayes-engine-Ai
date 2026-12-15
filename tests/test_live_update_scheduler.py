@@ -165,6 +165,30 @@ class LiveEventReconciliationTests(unittest.TestCase):
         }
         self.assertEqual(event_identity_key(synthetic), event_identity_key(concrete))
 
+    def test_stoppage_time_yellow_matches_base_minute_fallback(self):
+        synthetic = {
+            "type": "yellow_card", "side_key": "HOME", "clock": "90'",
+            "source": "cumulative_card_stat",
+        }
+        concrete = {
+            "type": "yellow_card", "side_key": "HOME", "clock": "90'+1",
+            "uid": "yc-90-1", "player": "Arnau Campeny",
+        }
+        self.assertEqual(event_identity_key(synthetic), event_identity_key(concrete))
+
+    def test_stoppage_time_concrete_yellow_blocks_stat_fallback(self):
+        concrete = {
+            "type": "yellow_card", "side_key": "HOME", "clock": "90'+1",
+            "uid": "yc-90-1", "player": "Arnau Campeny",
+        }
+        generated = synthesize_yellow_card_events(
+            stats={"yellow_h": 2, "yellow_a": 1},
+            prev_meta={"yellow_h": 1, "yellow_a": 1},
+            minute=90, clock_label="90'",
+            existing_events=[concrete],
+        )
+        self.assertEqual(generated, [])
+
     def test_yellow_card_stat_increase_creates_live_event(self):
         generated = synthesize_yellow_card_events(
             stats={"yellow_h": 2, "yellow_a": 1},
