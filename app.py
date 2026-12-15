@@ -35,11 +35,13 @@ from global_elo import (build_global_elo_ratings, apply_global_elo_lambda_adjust
 from opponent_learning import build_opponent_strength_context, condition_process_evidence
 from tactical_matchup import build_tactical_matchup_context, build_tactical_matchup_learning_record
 from recent_form_utils import (
+    DOMESTIC_SCHEDULE_SLUGS, SCHEDULE_SLUG_TO_ELO_LEAGUE,
     related_recent_schedule_slugs, elo_league_for_schedule_slug,
     competition_slug_from_label, recent_fixture_key, recent_competition_weight,
     is_recent_domestic_assignment_fresh, schedule_event_competition_slug,
     resolve_espn_team_id_from_payload, espn_team_lookup_query_variants,
     current_domestic_elo_league_for_team, find_matching_team_competitor,
+    team_names_equivalent,
 )
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -119,6 +121,8 @@ _TEAM_SCHEDULE_CACHE_LOCKS: Dict[str, asyncio.Lock] = {}
 _TEAM_ID_CACHE: Dict[str, Tuple[datetime, str]] = {}
 _TEAM_ID_CACHE_POSITIVE_TTL = timedelta(hours=12)
 _TEAM_ID_CACHE_NEGATIVE_TTL = timedelta(minutes=10)
+_INJURY_REPORT_CACHE: Dict[str, Tuple[datetime, List[Dict[str, Any]]]] = {}
+_INJURY_REPORT_CACHE_TTL = timedelta(minutes=15)
 
 # The Elo layer is a slow pre-match prior rebuilt from normalized historical results.
 # It is intentionally process-cached and never writes to the existing learning tables.
