@@ -189,6 +189,11 @@ _register_current_season_teams("primera federacion", (
 # (Grupo 5) in 2026/27. This explicit registry entry prevents an unrelated
 # /all schedule event from assigning it another country's top division.
 _register_current_season_teams("segunda federacion", (
+    # Confirmed 2026/27 Segunda Federación clubs appearing in the Copa del Rey
+    # round-of-32 cross-tier fixtures. Keep every provider/club display variant
+    # under the same dated competition-membership assignment.
+    "Arosa", "Arosa SC", "Arosa Sociedad Cultural",
+    "Reus FC Reddis", "Reus Reddis",
     "Real Avila", "Real Ávila", "Real Avila CF", "Real Ávila CF",
     "Real Avila Club de Futbol", "Real Ávila Club de Fútbol",
 ))
