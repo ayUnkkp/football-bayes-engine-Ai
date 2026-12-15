@@ -663,6 +663,60 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
         self.assertGreater(result["lambda_away"], 1.224)
         self.assertLessEqual(diag["cup_goal_diff_blend_weight"], 0.55)
 
+    def test_old_division_bridge_cannot_replace_current_tier_pair_prior(self):
+        # Production-shaped regression: Rayo's historical Elo record still
+        # says Segunda División, but its verified 2026/27 roster assignment is
+        # Primera Federación. Eight old Segunda División/La Liga bridge games
+        # must not be mistaken for eight current Primera Federación/La Liga
+        # bridge games.
+        data = {
+            "teams": {
+                "rayo majadahonda": {
+                    "name": "Rayo Majadahonda",
+                    "rating": 1430.3,
+                    "team_rating": 1430.3,
+                    "league": "segunda division",
+                    "matches": 47,
+                    "last_match_at": "2026-12-12T12:00:00+00:00",
+                    "league_last_match_at": "2025-11-02T12:00:00+00:00",
+                },
+                "osasuna": {
+                    "name": "Osasuna",
+                    "rating": 1516.3,
+                    "team_rating": 1516.3,
+                    "league": "la liga",
+                    "matches": 120,
+                    "last_match_at": "2026-12-12T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-12T12:00:00+00:00",
+                },
+            },
+            "league_offsets": {},
+            "league_pair_cross_games": {
+                "la liga|segunda division": 8,
+            },
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.45434, 1.14984, "Rayo Majadahonda", "Osasuna", data,
+            target_date="2026-12-15T20:00:00+00:00",
+            current_league_overrides={
+                "Rayo Majadahonda": "primera federacion",
+                "Osasuna": "la liga",
+            },
+        )
+        diag = result["diagnostics"]
+        self.assertTrue(diag["applied"], diag)
+        self.assertTrue(diag["same_country_tier_pair"], diag)
+        self.assertTrue(diag["historical_cross_league_pair"], diag)
+        self.assertEqual(diag["historical_league_pair_cross_games"], 8)
+        self.assertEqual(diag["home_current_league"], "primera federacion")
+        self.assertEqual(diag["away_current_league"], "la liga")
+        self.assertEqual(diag["domestic_tier_gap"], 2)
+        self.assertEqual(diag["tier_gap_bridge_confidence"], 0.0)
+        self.assertEqual(diag["tier_gap_rating_adjustment"], -180.0)
+        self.assertEqual(diag["cross_league_confidence_source"], "same_country_tier_hierarchy")
+        self.assertLess(result["lambda_home"], 1.45434)
+        self.assertGreater(result["lambda_away"], 1.14984)
+
     def test_fresh_spanish_tier_assignments_use_empirical_cup_goal_difference(self):
         data = {
             "teams": {
