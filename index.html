@@ -974,16 +974,24 @@
       if (historyStatsCacheInFlight) return historyStatsCacheInFlight;
       historyStatsCacheInFlight = (async () => {
         let payload = await readHistoryStatsCache();
-        // v2 支持断点续算；兼容 v1 已完成的缓存，避免丢弃历史统计。
-        if (!payload || ![1, 2].includes(Number(payload.version))) {
-          payload = { version: 2, checkedMatchIds: [], evaluations: [], backfill: { status: "running", processed: 0 } };
+        // v3：首发快照优先；缺少首发时回退到开球前最后一条有效概率。
+        // 保留已有有效评估，只解除“已检查但未形成评估”的旧记录锁定，让它们重新尝试。
+        if (!payload || ![1, 2, 3].includes(Number(payload.version))) {
+          payload = { version: 3, checkedMatchIds: [], evaluations: [], backfill: { status: "running", processed: 0 } };
           await writeHistoryStatsCache(payload);
-        } else if (Number(payload.version) === 1) {
+        } else if (Number(payload.version) < 3) {
+          const keptEvaluations = Array.isArray(payload.evaluations) ? payload.evaluations : [];
+          const evaluatedIds = new Set(keptEvaluations.map(x => x?.match?.match_id).filter(Boolean));
           payload = {
-            version: 2,
-            checkedMatchIds: Array.isArray(payload.checkedMatchIds) ? payload.checkedMatchIds : [],
-            evaluations: Array.isArray(payload.evaluations) ? payload.evaluations : [],
-            backfill: { status: "complete", processed: (payload.checkedMatchIds || []).length, migratedFrom: 1 }
+            version: 3,
+            checkedMatchIds: [...evaluatedIds],
+            evaluations: keptEvaluations,
+            backfill: {
+              status: "running",
+              processed: evaluatedIds.size,
+              migratedFrom: Number(payload.version),
+              reason: "retry_matches_without_valid_evaluation"
+            }
           };
           await writeHistoryStatsCache(payload);
         }
@@ -1021,7 +1029,7 @@
           processedThisRun += batch.length;
           // 每批立即落库：页面关闭、网络中断或 Render 休眠都不会丢失已完成进度。
           payload = {
-            version: 2,
+            version: 3,
             checkedMatchIds: [...checkedIds],
             evaluations: [...evaluations.values()],
             stats: summarizeHistoryEvaluations([...evaluations.values()]),
@@ -1580,33 +1588,41 @@
       const actualOutcome = hs > as ? "HOME" : (hs === as ? "DRAW" : "AWAY");
       const actualLabel = hs > as ? `${m.home_team} 胜` : (hs === as ? "平局" : `${m.away_team} 胜`);
 
-      // 命中率只接受“开球前真实生成”的首发预测。
-      // 不能只看 lineup_confirmed：赛后快照可能继承该标记，终场 100% 会造成虚假命中。
+      // 统计基准：优先使用开球前最后一条有效的首发后预测；
+      // 若首发未读取/未生成，则回退到开球前最后一条有效赛前预测。
+      // 严格排除 minute > 0 的滚球快照，避免赛中信息污染赛前评估。
       const kickoffMs = new Date(m?.match_date || "").getTime();
-      const lineupSnaps = Number.isFinite(kickoffMs)
-        ? snaps.filter(s => {
-            const meta = getMeta(s);
-            const stage = String(s?.stage_label || "");
-            const lineupFlag = meta.lineup_confirmed === true ||
-              String(meta.lineup_confirmed || "").toLowerCase() === "true" ||
-              String(meta.narrative_mode || "").toUpperCase() === "LINEUP" ||
-              stage.includes("首发");
-            const minute = Number(s?.minute ?? 0);
-            const createdMs = new Date(s?.created_at || "").getTime();
-            return lineupFlag && minute === 0 &&
-              Number.isFinite(createdMs) && createdMs < kickoffMs;
-          })
-        : [];
-      const initialSnap = lineupSnaps.find(s => {
+      const isValidPrematchProbability = s => {
         const probs = [s?.prob_home, s?.prob_draw, s?.prob_away].map(Number);
         const sum = probs.reduce((total, p) => total + p, 0);
         return probs.every(p => Number.isFinite(p) && p >= 0 && p <= 1) &&
           sum >= 0.90 && sum <= 1.10;
-      }) || null;
+      };
+      const prematchSnaps = Number.isFinite(kickoffMs)
+        ? snaps.filter(s => {
+            const minute = Number(s?.minute ?? 0);
+            const createdMs = new Date(s?.created_at || "").getTime();
+            return minute === 0 && Number.isFinite(createdMs) &&
+              createdMs < kickoffMs && isValidPrematchProbability(s);
+          }).sort((a, b) =>
+            new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+        : [];
+      const lineupSnaps = prematchSnaps.filter(s => {
+        const meta = getMeta(s);
+        const stage = String(s?.stage_label || "");
+        return meta.lineup_confirmed === true ||
+          String(meta.lineup_confirmed || "").toLowerCase() === "true" ||
+          String(meta.narrative_mode || "").toUpperCase() === "LINEUP" ||
+          stage.includes("首发");
+      });
+      const usedLineupFallback = lineupSnaps.length > 0;
+      const initialSnap = usedLineupFallback
+        ? lineupSnaps[lineupSnaps.length - 1]
+        : (prematchSnaps[prematchSnaps.length - 1] || null);
       const finalSnap = snaps[snaps.length - 1] || null;
 
       if (!initialSnap) {
-        return { hasSnaps: false, hs, as, actualOutcome, actualLabel, noPrematchReason: "缺少官方首发确认后的有效自动预测快照" };
+        return { hasSnaps: false, hs, as, actualOutcome, actualLabel, noPrematchReason: "缺少开球前有效的赛前概率快照" };
       }
 
       const rawProbs = [initialSnap.prob_home, initialSnap.prob_draw, initialSnap.prob_away].map(Number);
