@@ -196,6 +196,74 @@ FastAPI / app.py
 
 射门、射正等来自数据源时属于观测数据；代理 xG 属于估算数据。
 
+## 4.4 外部数据源与服务（按当前代码核对）
+
+| 来源 | 实际使用内容 | 在 DFIS 中的用途 | 重要边界 |
+|---|---|---|---|
+| [ESPN Soccer public endpoints](https://site.api.espn.com/apis/site/v2/sports/soccer) | 赛程、赛果、比赛状态、比分、技术统计、事件、球队/球员资料、阵容、伤停报告和新闻 | 主要比赛数据入口；构建赛前与滚球特征；补充伤停和新闻上下文 | 使用 ESPN 网站所用的公开接口路径，**不是 ESPN 官方承诺稳定的开发者 API**。接口字段、可用性和赛事覆盖可能变化；不能保证每场都有完整阵容、统计或伤停 |
+| [Google News RSS](https://news.google.com/rss) | 按球队名称和关键词检索的近期新闻标题、发布时间和摘要 | 为赛前 Gemini 分析提供伤停、训练、发布会、阵容等新闻线索 | RSS 搜索结果不是权威伤停数据库；新闻可能重复、过期、误匹配或缺少全文。模型应把它当作待核实情报，而非确定事实 |
+| [Google Gemini API](https://ai.google.dev/gemini-api/docs) | Gemini 文本生成；请求中启用 Google Search 工具时的检索增强结果 | 生成赛前/赛中说明、情报归纳；在代码允许的范围内提供有限的赛前量化修正 | AI 文本不是概率引擎。最终 λ、比分矩阵和概率由本地 Python 模型计算；API 不可用或未配置 Key 时会走降级路径。检索结果也不保证完整或正确 |
+| [Supabase](https://supabase.com/docs) / PostgreSQL | DFIS 自己保存的比赛历史、预测快照、球队评级、学习账本、比赛档案和球队特征汇总 | 持久化、历史特征读取、赛后学习、回测数据和跨请求状态 | Supabase 是本项目的数据存储层，不是外部足球事实数据供应商。数据库里已有的历史记录不等于实时、完整的全球赛事数据库 |
+| [Render](https://render.com/docs) | 应用部署、运行日志、服务和外部 Cron 调度 | 托管 FastAPI 服务；外部调度器定期调用 `/tick` | Render 不提供足球比赛数据。仓库中的 `/tick` 是巡检入口，本身不是自动运行的定时器 |
+| [GitHub 仓库](https://github.com/ayUnkkp/football-bayes-engine-Ai) | 本项目源代码、测试和数据库迁移文件 | 算法实现、版本管理和部署来源 | GitHub 不是比赛数据源 |
+
+### ESPN 接口使用范围
+
+代码中配置的主要赛事为英超、西甲、意甲、德甲、法甲、欧冠和欧联；额外搜索/调度配置包括欧协联、英格兰足总杯、英联杯、西班牙国王杯、意大利杯、德国杯和法国杯。**配置了赛事 slug 不代表 ESPN 一定提供该赛事的全部数据。**
+
+当前代码可访问的 ESPN 数据类型包括：
+
+- 比赛 scoreboard / summary：赛程、比分、状态、比赛事件和可用技术统计。
+- 球队与球员资料：球队身份、球员身份、名单和可用球员统计。
+- 阵容：首发与替补；是否已确认取决于比赛数据源的实际发布状态。
+- 伤停：比赛摘要中可用的伤停记录，以及联赛级 injury feed。
+- 新闻：ESPN 联赛新闻接口；赛前补充检索使用 Google News RSS。
+
+ESPN 公开接口的实现位置主要在 `app.py`。球员统计还会访问 ESPN Core / Common API 路径。由于这些接口没有面向本项目的正式 SLA，DFIS 对请求失败、字段缺失和缓存过期进行降级处理，但不能保证第三方接口持续可用。
+
+### 数据来源优先级与缺失值原则
+
+1. **比赛事实和统计**：优先使用 ESPN 返回的结构化比赛数据。
+2. **伤停与新闻**：使用 ESPN 伤停/新闻记录，并以 Google News RSS 补充线索；新闻不自动等同于已确认伤停。
+3. **球队长期状态**：使用 Supabase 中由历史比赛和赛后学习逐步积累的 DFIS 记录。
+4. **算法估算值**：代理 xG、球员代理评分、比赛开放度和部分战术/体能特征由 DFIS 根据现有输入计算，必须标记为估算或代理指标。
+5. **缺失字段**：没有数据时保留 missing / None，不得把缺失当成 0，也不得虚构阵容、伤病、xG 或比赛事件。
+
+## 4.5 算法与学术参考
+
+以下资料用于说明 DFIS 所采用的统计方法背景。**它们是方法学参考，不是 DFIS 的外部数据源，也不表示代码逐字复现了论文中的完整模型。** 当前实现包含大量项目自定义的特征、收缩、边界、混合和更新规则。
+
+| 主题 | 参考资料 | 在 DFIS 中的关系 |
+|---|---|---|
+| 足球比分与攻防强度的 Poisson 建模 | M. J. Maher (1982), *Modelling association football scores*, *Statistica Neerlandica*, 36(3), 109–118. [DOI](https://doi.org/10.1111/j.1467-9574.1982.tb00782.x) | 足球进球计数、球队进攻/防守强度建模的经典研究背景；DFIS 当前 λ 与比分分布是项目自己的实现 |
+| 动态球队表现与低比分修正 | M. J. Dixon & S. G. Coles (1997), *Modelling Association Football Scores and Inefficiencies in the Football Betting Market*, *JRSS Series C*, 46(2), 265–280. [DOI](https://doi.org/10.1111/1467-9876.00065) | Dixon–Coles 低比分修正的参考来源。DFIS 保留相关函数作实验参考，但当前正式预测已关闭固定 rho 修正 |
+| Elo 评级思想 | Arpad E. Elo (1978), *The Rating of Chessplayers, Past and Present*, Arco Publishing | 动态相对评级思想的背景参考。DFIS 将评级思想用于球队，并加入联赛层级、样本量、时间新鲜度和跨联赛证据等足球场景规则 |
+| Ridge 正则化 | A. E. Hoerl & R. W. Kennard (1970), *Ridge Regression: Biased Estimation for Nonorthogonal Problems*, *Technometrics*, 12(1), 55–67. [DOI](https://doi.org/10.1080/00401706.1970.10488634) | 独立残差 ML 层使用 Ridge 正则化；训练/启用门槛和 λ 限幅属于 DFIS 自定义策略 |
+| Gamma–Poisson、Beta–Binomial | 标准共轭先验与后验更新关系 | 用于滚球机会创造和射正转化的后验更新；具体权重、先验强度和证据折扣由 DFIS 实现 |
+
+## 4.6 当前没有接入、不得误认为已接入的来源
+
+- **没有官方 xG 数据供应商**：当前 xG 是基于射门等可用统计构造的代理 xG，不是 Opta、StatsBomb、Wyscout 或 ESPN 官方 xG。
+- **没有赔率 API**：当前不能声称已从博彩公司或赔率聚合商实时读取赔率，也不能声称已完成赔率市场校准。
+- **没有独立、完整的全球伤病数据库**：伤停取决于 ESPN feed 和新闻检索的实际覆盖。
+- **没有完整球员能力数据库**：球员评分是基于位置、出场频率和现有比赛资料的代理评分，不等于真实球员能力评分。
+- **没有保证覆盖所有联赛和所有赛季的历史数据库**：球队评级和跨级别比较的可靠程度受 Supabase 实际存量、球队身份匹配和历史赛事覆盖影响。
+- **没有自动获取所有赛事官方积分榜/晋级情景的通用数据源**：缺少可靠输入时，比赛重要性保持中性，不凭空推断。
+
+## 4.7 代码来源索引
+
+| 文件 | 负责内容 |
+|---|---|
+| [app.py](app.py) | ESPN 数据请求、Google News RSS、Gemini 调用、赛前/滚球流程、API 路由和数据持久化编排 |
+| [global_elo.py](global_elo.py) | 全局球队评级、联赛层级先验、跨联赛强度修正 |
+| [form_adjustment.py](form_adjustment.py) | 近期状态与基础 λ |
+| [bayesian_evidence.py](bayesian_evidence.py) | 滚球累计证据对账与贝叶斯状态更新 |
+| [ml_engine.py](ml_engine.py) | 残差模型与概率校准训练/应用 |
+| [match_context.py](match_context.py) | 赛程间隔、疲劳与赛前情景特征 |
+| [tactical_matchup.py](tactical_matchup.py) | 对手风格/过程证据上下文与学习记录 |
+| [player_performance.py](player_performance.py) | 球员表现代理特征和历史球员档案 |
+| [matchup_backtest.py](matchup_backtest.py)、[probability_backtest.py](probability_backtest.py) | 对手修正和概率档案的回测评估 |
+
 ---
 
 # 5. 赛前进球期望 λ
