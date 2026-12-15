@@ -47,7 +47,6 @@ from live_update_scheduler import (
     reconcile_clock_from_events,
     synthesize_yellow_card_events,
     is_halftime_status,
-    pending_periodic_nodes_for_minute,
 )
 from update_priority import ManualPriorityGate
 from player_performance import extract_player_match_performances, build_archived_player_profiles
@@ -8194,10 +8193,11 @@ async def execute_single_match_update(
         for s in auto_snaps
     }
 
-    # 固定周期节点独立记账。只允许在该节点所属的15分钟窗口内补发，
-    # 超过窗口即视为过期，绝不在比赛尾声逐条追补早已错过的节点。
-    # 75'起进入逐分钟尾声更新，不再生成75'固定节点。
-    periodic_nodes = (15, 30, 45, 60)
+    # 固定周期节点单独记账，不能用“最后一条自动快照”的分钟代替。
+    # 进球/红牌/换人等事件快照不应吞掉尚未完成的15分钟节点。
+    # 固定比赛分钟节点：15/30/45/60/75。逐个记账，绝不使用15分钟分桶。
+    # 若 /tick 漏跑，下一次轮询按顺序补齐尚未完成的节点。
+    periodic_nodes = (15, 30, 45, 60, 75)
     completed_periodic_nodes = set()
     for snap in auto_snaps:
         snap_meta = get_snap_meta(snap)
@@ -8860,14 +8860,15 @@ async def execute_single_match_update(
         score_changed = (home_score, away_score) != prev_score_pair
         status_changed = prev_match.get("status") != norm_status
         last_min = int(last_auto_snap.get("minute") or 0) if last_auto_snap else 0
-        pending_periodic_nodes = pending_periodic_nodes_for_minute(
-            minute_val, completed_periodic_nodes, periodic_nodes
-        )
+        pending_periodic_nodes = [
+            node for node in periodic_nodes
+            if minute_val >= node and node not in completed_periodic_nodes
+        ]
         periodic_live_tick = bool(pending_periodic_nodes)
         due_periodic_node = pending_periodic_nodes[0] if pending_periodic_nodes else None
         late_game_tick = (
             norm_status == "IN_PLAY"
-            and minute_val >= 75
+            and minute_val > 75
             and minute_val != last_min
             and not periodic_live_tick
         )
@@ -9024,6 +9025,14 @@ async def execute_single_match_update(
             if automatic_live_update is None:
                 return None
             trigger_reason, narrative_mode = automatic_live_update
+            # 75'之后的普通逐分钟快照统一显示同一个标签；
+            # 仅修正周期节点快照的展示名称，不改变触发条件、频率或优先级。
+            if (
+                minute_val > 75
+                and narrative_mode == "LIVE_TICK"
+                and "分钟固定节点战况更新" in trigger_reason
+            ):
+                trigger_reason = f"75分钟后逐分钟战况更新 ({clock_label})"
 
     lineup_h = calculate_live_lineup_strength(
         starters=box_stats["home_starters"],
