@@ -38,7 +38,7 @@ def global_elo_cache_needs_refresh(
     return now_utc - dirty_at >= debounce
 
 
-ELO_VERSION = "DFIS-global-elo-v7-dated-tier-proxy"
+ELO_VERSION = "DFIS-global-elo-v8-empirical-tier-blend"
 DEFAULT_ELO = 1500.0
 ELO_K = 12.0
 HOME_ADVANTAGE_ELO = 45.0
@@ -1448,19 +1448,54 @@ def apply_global_elo_lambda_adjustment(
         # If the two current divisions have no mature direct bridge, their
         # documented tier gap supplies a bounded structural prior. Each direct
         # cross-tier result gradually replaces this prior, avoiding double count.
+        league_cross_games = data.get("league_cross_games") or {}
+        home_league_offset_support = max(
+            0, int(_number(league_cross_games.get(home_current_league)) or 0)
+        )
+        away_league_offset_support = max(
+            0, int(_number(league_cross_games.get(away_current_league)) or 0)
+        )
+        # The Elo gap already contains the learned league offsets. Use their
+        # sample support to decide how much of that observed gap to retain
+        # versus the structural domestic-tier prior. Do not add the full tier
+        # prior on top of offsets learned from the very same cup results.
+        league_offset_support = min(
+            home_league_offset_support, away_league_offset_support
+        )
         bridge_evidence_count = max(
-            [matchup_bridge_support, historical_bridge_support, *transition_bridge_supports.values()],
+            [
+                matchup_bridge_support,
+                historical_bridge_support,
+                *transition_bridge_supports.values(),
+                league_offset_support,
+            ],
             default=0,
         )
         tier_gap_bridge_confidence = min(1.0, bridge_evidence_count / 8.0)
         tier_gap_rating_adjustment = 0.0
+        tier_gap_structural_rating_prior = 0.0
+        tier_gap_observed_league_offset_gap = 0.0
         if use_current_tier_prior or use_historical_tier_proxy_prior:
             signed_tier_gap = away_tier_info[1] - home_tier_info[1]
-            tier_gap_rating_adjustment = (
-                signed_tier_gap
-                * DOMESTIC_TIER_ELO_EQUIVALENT
-                * (1.0 - tier_gap_bridge_confidence)
+            tier_gap_structural_rating_prior = (
+                signed_tier_gap * DOMESTIC_TIER_ELO_EQUIVALENT
             )
+            # The gap already includes current division offsets, attenuated by
+            # assignment freshness in effective_rating(). Reconcile that
+            # applied offset with the structural prior instead of double-
+            # counting it: at low evidence, lean on hierarchy; as cup evidence
+            # matures, retain the observed offset and remove the hierarchy
+            # correction entirely.
+            tier_gap_observed_league_offset_gap = (
+                (_number(offsets.get(home_current_league)) or 0.0)
+                * league_assignment_confidence["home"]
+                - (_number(offsets.get(away_current_league)) or 0.0)
+                * league_assignment_confidence["away"]
+            )
+            tier_gap_rating_adjustment = (
+                tier_gap_structural_rating_prior
+                - tier_gap_observed_league_offset_gap
+            ) * (1.0 - tier_gap_bridge_confidence)
         effective_elo_gap_for_prior = gap + tier_gap_rating_adjustment
         tier_goal_diff_prior = intercept + slope * effective_elo_gap_for_prior
         min_team_sample = min(home_matches, away_matches)
@@ -1561,6 +1596,15 @@ def apply_global_elo_lambda_adjustment(
         ),
         "tier_gap_rating_adjustment": round(
             tier_gap_rating_adjustment if tier_goal_diff_prior is not None else 0.0, 1
+        ),
+        "tier_gap_structural_rating_prior": round(
+            tier_gap_structural_rating_prior if tier_goal_diff_prior is not None else 0.0, 1
+        ),
+        "tier_gap_observed_league_offset_gap": round(
+            tier_gap_observed_league_offset_gap if tier_goal_diff_prior is not None else 0.0, 1
+        ),
+        "tier_gap_league_offset_support": (
+            league_offset_support if tier_goal_diff_prior is not None else 0
         ),
         "tier_gap_bridge_confidence": round(
             tier_gap_bridge_confidence if tier_goal_diff_prior is not None else 0.0, 4
