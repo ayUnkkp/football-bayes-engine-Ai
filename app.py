@@ -3745,7 +3745,10 @@ def compute_context_weighted_form_stats(
     elo_aliases = elo_meta.get("aliases") or {}
     opponent_rating_lookup = build_team_record_lookup(
         ratings_map,
-        aliases=elo_aliases,
+        aliases={
+            **((ratings_map or {}).get("_team_aliases") or {}),
+            **elo_aliases,
+        },
     )
     elo_match_snapshots = elo_meta.get("match_snapshots") or {}
     alias_lookup = {
