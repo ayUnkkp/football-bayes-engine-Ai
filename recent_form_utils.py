@@ -220,19 +220,42 @@ def espn_team_lookup_query_variants(league_slug: str) -> list[str]:
 
 
 def resolve_espn_team_id_from_payload(payload: Any, team_name: str) -> str:
-    """Resolve a team ID across ESPN's nested leagues, groups and team lists.
+    """Resolve a team ID only when ESPN provides an unambiguous name match.
 
-    ESPN can wrap team collections differently between competition namespaces.
-    Walk the complete payload instead of assuming sports[0].leagues[0].teams.
-    Exact normalized names are preferred; a conservative substring fallback
-    handles provider display-name suffixes without relying on team order.
+    A substring match is unsafe for clubs sharing generic words such as
+    "Real", "United" or "City". In particular, location/nickname fields are
+    fragments, not reliable identities. Accept exact display/short names and
+    well-known trailing club suffix variants (for example "Real Avila CF").
+    If more than one team fits, return no ID rather than borrowing another
+    club's schedule and form.
     """
     target = _normalise_label(team_name)
     if not target:
         return ""
 
-    candidates = []
-    seen_ids = set()
+    def core_name(value: Any) -> str:
+        tokens = _normalise_label(value).split()
+        suffixes = (
+            ("football", "club"),
+            ("club", "de", "futbol"),
+            ("futbol", "club"),
+            ("afc",),
+            ("fc",),
+            ("cf",),
+            ("sc",),
+            ("club",),
+        )
+        changed = True
+        while changed and len(tokens) > 1:
+            changed = False
+            for suffix in suffixes:
+                if len(tokens) > len(suffix) and tuple(tokens[-len(suffix):]) == suffix:
+                    tokens = tokens[:-len(suffix)]
+                    changed = True
+                    break
+        return " ".join(tokens)
+
+    candidates: Dict[str, Dict[str, Any]] = {}
 
     def visit(node: Any) -> None:
         if isinstance(node, dict):
@@ -240,16 +263,16 @@ def resolve_espn_team_id_from_payload(payload: Any, team_name: str) -> str:
             if isinstance(team, dict):
                 team_id = str(team.get("id") or "").strip()
                 display = str(team.get("displayName") or team.get("name") or "").strip()
-                if team_id and display and team_id not in seen_ids:
-                    seen_ids.add(team_id)
-                    names = {
-                        _normalise_label(display),
-                        _normalise_label(team.get("shortDisplayName")),
-                        _normalise_label(team.get("abbreviation")),
-                        _normalise_label(team.get("nickname")),
-                        _normalise_label(team.get("location")),
-                    }
-                    candidates.append((team_id, display, {x for x in names if x}))
+                if team_id and display:
+                    entry = candidates.setdefault(team_id, {"display": display, "names": set()})
+                    for value in (
+                        team.get("displayName"),
+                        team.get("name"),
+                        team.get("shortDisplayName"),
+                    ):
+                        normalized = _normalise_label(value)
+                        if normalized:
+                            entry["names"].add(normalized)
             for value in node.values():
                 visit(value)
         elif isinstance(node, list):
@@ -260,21 +283,25 @@ def resolve_espn_team_id_from_payload(payload: Any, team_name: str) -> str:
     if not candidates:
         return ""
 
-    for team_id, _, names in candidates:
-        if target in names:
-            return team_id
-
-    # Provider suffixes such as "CE Europa FC" are allowed, but choose the
-    # closest normalized display name rather than the first partial match.
-    partial = []
-    for team_id, display, names in candidates:
-        for candidate_name in names:
-            if len(target) >= 5 and (target in candidate_name or candidate_name in target):
-                partial.append((abs(len(candidate_name) - len(target)), len(candidate_name), team_id, display))
-    if not partial:
+    exact_ids = {
+        team_id
+        for team_id, candidate in candidates.items()
+        if target in candidate["names"]
+    }
+    if len(exact_ids) == 1:
+        return next(iter(exact_ids))
+    if len(exact_ids) > 1:
         return ""
-    partial.sort()
-    return partial[0][2]
+
+    target_core = core_name(target)
+    if not target_core:
+        return ""
+    suffix_ids = {
+        team_id
+        for team_id, candidate in candidates.items()
+        if any(core_name(name) == target_core for name in candidate["names"])
+    }
+    return next(iter(suffix_ids)) if len(suffix_ids) == 1 else ""
 
 
 def related_recent_schedule_slugs(target_slug: str) -> list[str]:
