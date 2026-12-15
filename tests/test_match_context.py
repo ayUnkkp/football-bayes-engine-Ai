@@ -1,5 +1,9 @@
 import unittest
-from match_context import apply_pre_match_context, team_schedule_context
+from match_context import (
+    apply_pre_match_context,
+    calculate_pre_match_injury_adjustment,
+    team_schedule_context,
+)
 
 class MatchContextTests(unittest.TestCase):
     def test_missing_context_is_neutral(self):
@@ -45,6 +49,130 @@ class MatchContextTests(unittest.TestCase):
         out = apply_pre_match_context(1.5, 1.2, home_lineup=partial, away_lineup=None)
         self.assertAlmostEqual(out["lambda_home"], 1.5)
         self.assertAlmostEqual(out["lambda_away"], 1.2)
+
+    def test_verified_out_forward_reduces_own_attack_lambda(self):
+        profiles = {
+            "star striker": {
+                "athlete_id": "p100", "minutes": 2700, "appearances": 30,
+                "reliability": 0.80, "position": "ST",
+                "attack": 1.10, "creation": 1.10,
+                "finishing": 1.10, "progression": 1.10,
+            }
+        }
+        injury = {
+            "available": True, "source": "espn_match_summary",
+            "home": {"players": [{
+                "athlete_id": "p100", "athlete_name": "Star Striker",
+                "position": "ST", "status": "Out",
+            }]},
+            "away": {"players": []},
+        }
+        out = apply_pre_match_context(
+            1.50, 1.10, injury_context=injury, player_profiles=profiles,
+        )
+        self.assertLess(out["lambda_home"], 1.50)
+        self.assertAlmostEqual(out["lambda_away"], 1.10)
+        self.assertTrue(out["injury_context"]["applied"])
+        self.assertEqual(out["injury_context"]["home"]["applied"], 1)
+
+    def test_absent_goalkeeper_increases_opponent_lambda(self):
+        profiles = {
+            "keeper one": {
+                "athlete_id": "gk1", "minutes": 2700, "appearances": 30,
+                "reliability": 0.80, "position": "GK",
+                "goalkeeping": 1.10,
+            }
+        }
+        injury = {
+            "available": True,
+            "home": {"players": [{
+                "athlete_id": "gk1", "athlete_name": "Keeper One",
+                "position": "GK", "status": "Out",
+            }]},
+            "away": {"players": []},
+        }
+        out = apply_pre_match_context(
+            1.50, 1.10, injury_context=injury, player_profiles=profiles,
+        )
+        self.assertAlmostEqual(out["lambda_home"], 1.50)
+        self.assertGreater(out["lambda_away"], 1.10)
+        self.assertGreater(out["injury_context"]["home_defence_factor"], 1.0)
+
+    def test_doubtful_absence_has_smaller_effect_than_confirmed_out(self):
+        profiles = {
+            "key midfielder": {
+                "athlete_id": "m1", "minutes": 2400, "appearances": 30,
+                "reliability": 0.75, "position": "AM",
+                "attack": 1.08, "creation": 1.15,
+                "finishing": 1.05, "progression": 1.12,
+            }
+        }
+        def factor(status):
+            return calculate_pre_match_injury_adjustment({
+                "available": True,
+                "home": {"players": [{
+                    "athlete_id": "m1", "athlete_name": "Key Midfielder",
+                    "position": "AM", "status": status,
+                }]},
+                "away": {"players": []},
+            }, profiles)["home_lambda_factor"]
+        self.assertLess(factor("Out"), factor("Doubtful"))
+        self.assertLess(factor("Doubtful"), 1.0)
+
+    def test_unmatched_or_unconfirmed_news_does_not_change_lambda(self):
+        profiles = {}
+        injury = {
+            "available": True,
+            "home": {"players": [
+                {"athlete_name": "Unknown Player", "status": "Out"},
+                {"athlete_name": "Another Player", "status": "Questionable"},
+            ]},
+            "away": {"players": []},
+        }
+        out = apply_pre_match_context(
+            1.50, 1.10, injury_context=injury, player_profiles=profiles,
+        )
+        self.assertAlmostEqual(out["lambda_home"], 1.50)
+        self.assertAlmostEqual(out["lambda_away"], 1.10)
+        self.assertFalse(out["injury_context"]["applied"])
+        self.assertEqual(len(out["injury_context"]["unmatched_players"]), 2)
+
+    def test_confirmed_lineups_do_not_double_count_injuries(self):
+        profiles = {
+            "star striker": {
+                "athlete_id": "p100", "minutes": 2700, "appearances": 30,
+                "reliability": 0.80, "position": "ST",
+                "attack": 1.10, "creation": 1.10,
+                "finishing": 1.10, "progression": 1.10,
+            }
+        }
+        injury = {
+            "available": True,
+            "home": {"players": [{
+                "athlete_id": "p100", "athlete_name": "Star Striker",
+                "position": "ST", "status": "Out",
+            }]},
+            "away": {"players": []},
+        }
+        out = apply_pre_match_context(
+            1.50, 1.10, injury_context=injury,
+            player_profiles=profiles, lineup_confirmed=True,
+        )
+        self.assertAlmostEqual(out["lambda_home"], 1.50)
+        self.assertAlmostEqual(out["lambda_away"], 1.10)
+        self.assertEqual(
+            out["injury_context"]["reason"],
+            "confirmed_lineup_already_reflects_availability",
+        )
+
+    def test_missing_injury_feed_is_neutral(self):
+        out = apply_pre_match_context(
+            1.50, 1.10,
+            injury_context={"available": False, "home": {}, "away": {}},
+        )
+        self.assertAlmostEqual(out["lambda_home"], 1.50)
+        self.assertAlmostEqual(out["lambda_away"], 1.10)
+        self.assertEqual(out["injury_context"]["reason"], "injury_feed_unavailable")
 
     def test_rest_days_from_finished_matches(self):
         matches = {"old": {"status": "FINISHED", "home_team": "A", "away_team": "B",
