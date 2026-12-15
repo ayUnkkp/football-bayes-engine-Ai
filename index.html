@@ -4057,6 +4057,7 @@
     // Changing this ID publishes a new announcement and makes it appear once to every user.
     const DFIS_ANNOUNCEMENT_ID = "DFIS-20261215-COLLAPSIBLE-COMPETITIONS-02";
     const DFIS_ANNOUNCEMENT_STORAGE_KEY = "dfis_last_seen_announcement";
+    const DFIS_DISCLAIMER_STORAGE_KEY = "dfis_disclaimer_acknowledged_v1";
 
     function openAnnouncementModal() {
       const modal = document.getElementById("announcementModal");
@@ -4087,18 +4088,22 @@
     function initializeAnnouncement() {
       const button = document.getElementById("announcementButton");
       let seenAnnouncement = "";
+      let disclaimerAcknowledged = false;
       try {
         seenAnnouncement = localStorage.getItem(DFIS_ANNOUNCEMENT_STORAGE_KEY) || "";
+        disclaimerAcknowledged = localStorage.getItem(DFIS_DISCLAIMER_STORAGE_KEY) === "1";
       } catch (_) {}
 
+      // 首次访问：公告与免责说明都显示；免责弹窗位于最上层，关闭后露出公告。
       if (seenAnnouncement !== DFIS_ANNOUNCEMENT_ID) {
         openAnnouncementModal();
-        return;
-      }
-
-      if (button) {
+      } else if (button) {
         button.classList.remove("hidden");
         button.classList.add("inline-flex");
+      }
+
+      if (!disclaimerAcknowledged) {
+        openDisclaimerModal();
       }
     }
 
@@ -4117,7 +4122,15 @@
       modal.classList.add("hidden");
       modal.classList.remove("flex");
       modal.setAttribute("aria-hidden", "true");
-      document.body.classList.remove("overflow-hidden");
+      try {
+        localStorage.setItem(DFIS_DISCLAIMER_STORAGE_KEY, "1");
+      } catch (_) {}
+      const announcement = document.getElementById("announcementModal");
+      const disclaimer = document.getElementById("disclaimerModal");
+      if ((!announcement || announcement.classList.contains("hidden")) &&
+          (!disclaimer || disclaimer.classList.contains("hidden"))) {
+        document.body.classList.remove("overflow-hidden");
+      }
     }
 
     document.addEventListener("keydown", event => {
