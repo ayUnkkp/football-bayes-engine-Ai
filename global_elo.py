@@ -1321,7 +1321,11 @@ def apply_global_elo_lambda_adjustment(
     # bridge matches between the CURRENT pair (or offsets learned from current
     # divisions) may replace the structural hierarchy prior.
     if same_country_tier_pair:
-        current_pair_evidence = max(matchup_bridge_support, league_offset_support)
+        # Only direct historical fixtures between these exact current
+        # divisions calibrate this pair. A widest-path bridge through other
+        # divisions, or league-wide offset samples from unrelated opponents,
+        # is not pair-specific evidence.
+        current_pair_evidence = matchup_pair_count
         if current_pair_evidence > 0:
             weakest_link_count = current_pair_evidence
             cross_confidence = min(
