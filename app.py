@@ -10699,13 +10699,19 @@ async def _run_tick_impl():
             if slug not in CUP_COMPETITION_SLUGS:
                 return
             state = item.get("state") or {}
-            if state.get("round_label"):
+            existing_round_label = str(state.get("round_label") or "").strip()
+            # Revalidate legacy generic "资格赛" labels once: older broad
+            # metadata scanning could persist this label on unrelated cup rounds.
+            revalidate_legacy_qualification = existing_round_label == "资格赛"
+            if existing_round_label and not revalidate_legacy_qualification:
                 return
             cached = _CUP_ROUND_LABEL_CACHE.get(match_id)
             if cached and now_utc - cached[0] < _CUP_ROUND_LABEL_CACHE_TTL:
-                if cached[1]:
+                if cached[1] and cached[1] != "资格赛":
                     state["round_label"] = cached[1]
-                return
+                    return
+                if not revalidate_legacy_qualification:
+                    return
             raw_id = str((item.get("event") or {}).get("id") or "").strip()
             if not raw_id.isdigit():
                 return
@@ -10724,8 +10730,12 @@ async def _run_tick_impl():
                             or extract_cup_round_label(summary, slug)
                         )
                     _CUP_ROUND_LABEL_CACHE[match_id] = (now_utc, label)
-                    if label:
+                    if summary_resp.status_code == 200:
+                        # A successful authoritative summary lookup supersedes
+                        # the legacy label, including clearing it when no round
+                        # can be verified from the current provider payload.
                         state["round_label"] = label
+                        state["_round_label_verified"] = True
                 except Exception as exc:
                     print("DFIS_CUP_ROUND_LOOKUP_ERROR", {
                         "match_id": match_id,
@@ -10979,6 +10989,9 @@ async def _run_tick_impl():
             ) or any(
                 state.get(key) and str(prev.get(key) if prev else None) != str(state.get(key))
                 for key in ("home_logo_url", "away_logo_url", "league_logo_url", "round_label")
+            ) or (
+                state.get("_round_label_verified")
+                and str((prev or {}).get("round_label") or "") != str(state.get("round_label") or "")
             )
             if changed:
                 row = {
@@ -10990,7 +11003,11 @@ async def _run_tick_impl():
                 }
                 # Never erase a previously confirmed round when a later scoreboard
                 # payload omits optional tournament metadata.
-                row["round_label"] = state.get("round_label") or (prev or {}).get("round_label")
+                row["round_label"] = (
+                    state.get("round_label")
+                    if state.get("_round_label_verified")
+                    else state.get("round_label") or (prev or {}).get("round_label")
+                )
                 # PostgREST bulk upserts require identical object keys in every row.
                 # Preserve any existing URL when this fixture has no provider logo.
                 for logo_key in ("home_logo_url", "away_logo_url", "league_logo_url"):
