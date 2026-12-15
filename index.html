@@ -100,7 +100,88 @@
     html.theme-light .text-slate-300 { color: #334155 !important; }
     html.theme-light .text-slate-400 { color: #64748b !important; }
     html.theme-light .text-slate-500,
-    html.theme-light .text-slate-600 { color: #94a3b8 !important; }
+    html.theme-light .text-slate-600 { color: #475569 !important; }
+
+    /* Light-theme contrast pass: darken pastel utility text without touching dark mode. */
+    html.theme-light .text-sky-200,
+    html.theme-light .text-sky-300,
+    html.theme-light .text-sky-400 { color: #0369a1 !important; }
+    html.theme-light .text-cyan-200,
+    html.theme-light .text-cyan-300,
+    html.theme-light .text-cyan-400 { color: #0e7490 !important; }
+    html.theme-light .text-emerald-200,
+    html.theme-light .text-emerald-300,
+    html.theme-light .text-emerald-400,
+    html.theme-light .text-green-200,
+    html.theme-light .text-green-300,
+    html.theme-light .text-green-400 { color: #047857 !important; }
+    html.theme-light .text-amber-200,
+    html.theme-light .text-amber-300,
+    html.theme-light .text-amber-400,
+    html.theme-light .text-yellow-200,
+    html.theme-light .text-yellow-300,
+    html.theme-light .text-yellow-400 { color: #92400e !important; }
+    html.theme-light .text-rose-200,
+    html.theme-light .text-rose-300,
+    html.theme-light .text-rose-400,
+    html.theme-light .text-red-200,
+    html.theme-light .text-red-300,
+    html.theme-light .text-red-400 { color: #be123c !important; }
+    html.theme-light .text-indigo-200,
+    html.theme-light .text-indigo-300,
+    html.theme-light .text-indigo-400 { color: #4338ca !important; }
+    html.theme-light .text-violet-200,
+    html.theme-light .text-violet-300,
+    html.theme-light .text-violet-400,
+    html.theme-light .text-purple-200,
+    html.theme-light .text-purple-300,
+    html.theme-light .text-purple-400 { color: #7e22ce !important; }
+    html.theme-light .text-pink-200,
+    html.theme-light .text-pink-300,
+    html.theme-light .text-pink-400 { color: #be185d !important; }
+    html.theme-light .text-orange-200,
+    html.theme-light .text-orange-300,
+    html.theme-light .text-orange-400 { color: #c2410c !important; }
+    html.theme-light .text-teal-200,
+    html.theme-light .text-teal-300,
+    html.theme-light .text-teal-400 { color: #0f766e !important; }
+    html.theme-light .text-lime-200,
+    html.theme-light .text-lime-300,
+    html.theme-light .text-lime-400 { color: #4d7c0f !important; }
+
+    /* Pale semantic badges on light surfaces stay readable after their text is darkened. */
+    html.theme-light [class*="bg-emerald-950/"] { background-color: #ecfdf5 !important; }
+    html.theme-light [class*="bg-green-950/"] { background-color: #f0fdf4 !important; }
+    html.theme-light [class*="bg-sky-950/"],
+    html.theme-light [class*="bg-cyan-950/"] { background-color: #f0f9ff !important; }
+    html.theme-light [class*="bg-amber-950/"] { background-color: #fffbeb !important; }
+    html.theme-light [class*="bg-rose-950/"],
+    html.theme-light [class*="bg-red-950/"] { background-color: #fff1f2 !important; }
+    html.theme-light [class*="bg-indigo-950/"],
+    html.theme-light [class*="bg-violet-950/"],
+    html.theme-light [class*="bg-purple-950/"] { background-color: #eef2ff !important; }
+    html.theme-light .bg-slate-950\\/65 { background-color: #f1f5f9 !important; }
+
+    /* Preserve white labels on saturated primary controls. */
+    html.theme-light .bg-sky-600.text-white,
+    html.theme-light .bg-blue-600.text-white { color: #ffffff !important; }
+
+    /* Purpose-built light surfaces for the two dark-gradient prediction panels. */
+    html.theme-light .dfis-light-score-card {
+      background: linear-gradient(135deg, #ecfdf5 0%, #eff6ff 100%) !important;
+      border-color: #a7f3d0 !important;
+      color: #0f172a !important;
+      box-shadow: 0 5px 16px rgba(15, 23, 42, 0.06);
+    }
+    html.theme-light .dfis-light-tail-card {
+      background: linear-gradient(135deg, #fffbeb 0%, #fff1f2 100%) !important;
+      border-color: #fcd34d !important;
+      color: #0f172a !important;
+    }
+    html.theme-light .dfis-light-score-card .bg-slate-950\\/65 {
+      background-color: rgba(255, 255, 255, 0.78) !important;
+      border-color: #d1fae5 !important;
+    }
   </style>
   <script>
     // Apply the saved mobile detail layout before the first paint to avoid
@@ -2045,7 +2126,7 @@
             const localSupport = Number(reality.local_support_probability || 0);
             const gap = Number(reality.direction_gap || 0);
             return `
-              <section class="rounded-xl border border-emerald-500/35 bg-gradient-to-r from-emerald-950/35 via-slate-950/80 to-slate-900/90 p-3 sm:p-4 space-y-2.5">
+              <section class="dfis-light-score-card rounded-xl border border-emerald-500/35 bg-gradient-to-r from-emerald-950/35 via-slate-950/80 to-slate-900/90 p-3 sm:p-4 space-y-2.5">
                 <div class="flex items-center justify-between gap-2">
                   <div class="text-xs sm:text-sm font-bold text-emerald-300">DFIS 数据综合预测比分</div>
                   <span class="px-2 py-0.5 rounded-full text-[10px] border border-emerald-500/35 bg-emerald-500/10 text-emerald-300">结果方向 + 比分聚类</span>
@@ -2102,9 +2183,13 @@
             : (hGoals === aGoals
               ? [192, 132, 252] // 平局：紫色
               : [251, 113, 133]); // 客胜：珊瑚红
-          const cellStyle = pctNum === null
-            ? "background:rgba(15,23,42,.72);border-color:rgba(71,85,105,.45);color:#94a3b8;"
-            : `background:rgba(${cellHue.join(",")},${intensity.toFixed(3)});border-color:rgba(${cellHue.join(",")},${Math.min(.9, intensity + .22).toFixed(3)});color:#f8fafc;`;
+          const cellStyle = currentTheme === "light"
+            ? (pctNum === null
+              ? "background:#f1f5f9;border-color:#cbd5e1;color:#64748b;"
+              : `background:rgba(${cellHue.join(",")},${Math.min(.42, 0.12 + intensity * 0.45).toFixed(3)});border-color:rgba(${cellHue.join(",")},${Math.min(.72, 0.28 + intensity * 0.42).toFixed(3)});color:#1e293b;`)
+            : (pctNum === null
+              ? "background:rgba(15,23,42,.72);border-color:rgba(71,85,105,.45);color:#94a3b8;"
+              : `background:rgba(${cellHue.join(",")},${intensity.toFixed(3)});border-color:rgba(${cellHue.join(",")},${Math.min(.9, intensity + .22).toFixed(3)});color:#f8fafc;`);
 
           const fullDisp = pctNum !== null ? fmtFinePct(rawVal, false) : "小于 0.05%";
           const compactDisp = pctNum !== null ? fmtFinePct(rawVal, true) : "<0.05%";
@@ -2176,7 +2261,7 @@
           <!-- 8+ 尾部概率独立卡片 -->
           <button type="button"
                   onclick="inspectMatrixCell('${safeHome}', '${safeAway}', '8+', '${tailFullDisp}')"
-                  class="w-full p-3 rounded-xl bg-gradient-to-r from-amber-950/35 via-slate-950/80 to-rose-950/30 hover:border-amber-400/60 border border-amber-500/35 flex items-center justify-between gap-3 text-left transition touch-manipulation">
+                  class="dfis-light-tail-card w-full p-3 rounded-xl bg-gradient-to-r from-amber-950/35 via-slate-950/80 to-rose-950/30 hover:border-amber-400/60 border border-amber-500/35 flex items-center justify-between gap-3 text-left transition touch-manipulation">
             <div>
               <div class="text-xs font-bold text-amber-300 flex items-center gap-1.5">
                 <span>8+ 尾部概率（超常规大比分尾项）</span>
