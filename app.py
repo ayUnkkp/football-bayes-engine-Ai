@@ -6703,8 +6703,11 @@ async def load_global_elo_ratings(
             del page_responses, external_page_responses, history_page_responses
             del response, batch
 
+            identity_alias_map = build_team_alias_map(team_rows, alias_rows)
             team_names = {
-                str(row.get("team_id") or ""): str(row.get("canonical_name") or "").strip()
+                str(row.get("team_id") or ""): canonical_team_name(
+                    row.get("canonical_name"), identity_alias_map
+                )
                 for row in team_rows
                 if row.get("team_id") and row.get("canonical_name")
             }
@@ -6716,7 +6719,11 @@ async def load_global_elo_ratings(
 
             # Resolve source variants to existing canonical club names first.
             # Unknown external names remain as supplied and are never fabricated.
-            alias_map: Dict[str, str] = {}
+            alias_map: Dict[str, str] = {
+                normalize_team_key(alias): normalize_team_key(canonical)
+                for alias, canonical in identity_alias_map.items()
+                if normalize_team_key(alias) and normalize_team_key(canonical)
+            }
             for alias_row in alias_rows:
                 canonical_name = team_names.get(str(alias_row.get("team_id") or ""), "")
                 if not canonical_name:
@@ -6775,7 +6782,7 @@ async def load_global_elo_ratings(
             # Once the Elo snapshot has been built, its per-match snapshots and
             # team aggregates are self-contained; release the replay input before
             # caching the much smaller result structure.
-            built = build_global_elo_ratings(elo_rows)
+            built = build_global_elo_ratings(elo_rows, aliases=identity_alias_map)
             del elo_rows
             built["aliases"] = alias_map
             built["history_merge"] = history_merge_stats
