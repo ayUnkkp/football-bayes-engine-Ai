@@ -1647,9 +1647,12 @@
       const storedFallback = namespace
         ? `${SUPABASE_URL}/storage/v1/object/public/dfis-football-assets/competition_${namespace.replace(/[^a-zA-Z0-9_-]+/g, "_")}.png`
         : "";
-      // Never let a provider's generic/misidentified badge override the
-      // league-specific persisted asset. The provider URL is only a last resort.
-      const primaryUrl = String((namespace && storedFallback) || url || "").trim();
+      // Prefer the exact persisted asset URL (its extension may be png/jpg/webp).
+      // If the feed supplied a generic badge, use the league namespace asset first.
+      const isPersistedCompetitionAsset = /\/storage\/v1\/object\/public\/dfis-football-assets\/competition_/i.test(String(url || ""));
+      const primaryUrl = String(
+        isPersistedCompetitionAsset ? url : ((namespace && storedFallback) || url || "")
+      ).trim();
       const fallbackUrl = String(url || "").trim();
       if (!/^https:\/\//i.test(primaryUrl)) return "";
       const escapedUrl = primaryUrl.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
