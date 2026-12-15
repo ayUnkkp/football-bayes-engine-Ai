@@ -135,6 +135,9 @@ _TEAM_ID_CACHE_NEGATIVE_TTL = timedelta(minutes=10)
 _FOOTBALL_LOGO_CACHE: Dict[str, Tuple[datetime, str]] = {}
 _FOOTBALL_LOGO_CACHE_TTL = timedelta(days=30)
 _FOOTBALL_LOGO_BUCKET = "dfis-football-assets"
+# Historical crest repair is metadata-only and runs at most every 6 hours.
+_DFIS_LOGO_BACKFILL_LAST_AT: Optional[datetime] = None
+_DFIS_LOGO_BACKFILL_TTL = timedelta(hours=6)
 
 
 # Provider identity and domestic-tier metadata are deliberately separate from
@@ -10137,6 +10140,210 @@ def _minimal_scoreboard_state(ev: Dict[str, Any], league_cn: str, now_utc: datet
     }
 
 
+_HISTORICAL_COMPETITION_ALIASES = {
+    "英超": "eng.1", "premier league": "eng.1", "english premier league": "eng.1",
+    "西甲": "esp.1", "la liga": "esp.1", "laliga": "esp.1", "spanish laliga": "esp.1",
+    "意甲": "ita.1", "serie a": "ita.1", "italian serie a": "ita.1",
+    "德甲": "ger.1", "bundesliga": "ger.1", "german bundesliga": "ger.1",
+    "法甲": "fra.1", "ligue 1": "fra.1", "french ligue 1": "fra.1",
+    "欧冠": "uefa.champions", "champions league": "uefa.champions",
+    "uefa champions league": "uefa.champions",
+    "欧联": "uefa.europa", "europa league": "uefa.europa",
+    "uefa europa league": "uefa.europa",
+    "欧协联": "uefa.europa.conf", "conference league": "uefa.europa.conf",
+    "uefa conference league": "uefa.europa.conf",
+    "足总杯": "eng.fa", "fa cup": "eng.fa", "english fa cup": "eng.fa",
+    "英联杯": "eng.league_cup", "efl cup": "eng.league_cup",
+    "carabao cup": "eng.league_cup", "league cup": "eng.league_cup",
+    "国王杯": "esp.copa_del_rey", "copa del rey": "esp.copa_del_rey",
+    "意大利杯": "ita.coppa_italia", "coppa italia": "ita.coppa_italia",
+    "德国杯": "ger.dfb_pokal", "dfb pokal": "ger.dfb_pokal",
+    "法国杯": "fra.coupe_de_france", "coupe de france": "fra.coupe_de_france",
+}
+
+
+def _historical_competition_slug(label: Any) -> str:
+    raw = str(label or "").strip().casefold()
+    return _HISTORICAL_COMPETITION_ALIASES.get(raw, LEAGUE_CN_TO_SLUG.get(str(label or "").strip(), ""))
+
+
+async def _backfill_recent_historical_match_logos(
+    client: httpx.AsyncClient,
+    identity_context: Dict[str, Any],
+    now_utc: datetime,
+) -> Dict[str, Any]:
+    """Repair missing crests on already-finished ESPN fixtures.
+
+    This only reads ESPN scoreboard metadata and writes logo URL columns.
+    It does not touch predictions, snapshots, Elo, ratings, or learning.
+    """
+    global _DFIS_LOGO_BACKFILL_LAST_AT
+    if (
+        _DFIS_LOGO_BACKFILL_LAST_AT is not None
+        and now_utc - _DFIS_LOGO_BACKFILL_LAST_AT < _DFIS_LOGO_BACKFILL_TTL
+    ):
+        return {"status": "cached", "rows_checked": 0, "rows_updated": 0}
+    _DFIS_LOGO_BACKFILL_LAST_AT = now_utc
+
+    since = (now_utc - timedelta(days=30)).isoformat()
+    try:
+        response = await client.get(
+            f"{SUPABASE_URL}/rest/v1/matches_history",
+            params={
+                "select": (
+                    "match_id,league,match_date,home_team,away_team,"
+                    "home_logo_url,away_logo_url,league_logo_url"
+                ),
+                "status": "eq.FINISHED",
+                "match_date": f"gte.{since}",
+                "or": "(home_logo_url.is.null,away_logo_url.is.null,league_logo_url.is.null)",
+                "order": "match_date.desc",
+                "limit": "180",
+            },
+            headers=supa_headers(),
+        )
+        response.raise_for_status()
+        rows = response.json() if response.content else []
+        if not isinstance(rows, list) or not rows:
+            return {"status": "ok", "rows_checked": 0, "rows_updated": 0}
+
+        grouped: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+        for row in rows:
+            match_id = str(row.get("match_id") or "")
+            if not match_id.startswith("espn_"):
+                continue
+            slug = _historical_competition_slug(row.get("league"))
+            if not slug:
+                continue
+            kickoff = _parse_iso_utc(str(row.get("match_date") or ""), now_utc)
+            day_token = kickoff.strftime("%Y%m%d")
+            grouped.setdefault((slug, day_token), []).append(row)
+
+        if not grouped:
+            return {"status": "ok", "rows_checked": len(rows), "rows_updated": 0}
+
+        updated = 0
+        matched = 0
+        errors = 0
+        sem = asyncio.Semaphore(4)
+
+        async def repair_group(slug: str, day_token: str, targets: List[Dict[str, Any]]) -> Dict[str, int]:
+            nonlocal updated, matched, errors
+            async with sem:
+                try:
+                    scoreboard = await client.get(
+                        f"{ESPN_BASE}/{slug}/scoreboard?dates={day_token}",
+                        timeout=10.0,
+                        headers=ESPN_HEADERS,
+                    )
+                    scoreboard.raise_for_status()
+                    payload = scoreboard.json()
+                    events = {
+                        str(event.get("id") or ""): event
+                        for event in (payload.get("events") or [])
+                        if isinstance(event, dict) and event.get("id")
+                    }
+                    league_rows = payload.get("leagues") or []
+                    league_payload = (
+                        league_rows[0] if league_rows and isinstance(league_rows[0], dict) else {}
+                    )
+                    competition_url = await _persist_football_logo_asset(
+                        client, f"competition:{slug}", league_payload
+                    )
+                    local_updated = 0
+                    local_matched = 0
+                    for row in targets:
+                        raw_id = str(row.get("match_id") or "")[5:]
+                        event = events.get(raw_id)
+                        if not event:
+                            continue
+                        comps = event.get("competitions") or []
+                        if not comps:
+                            continue
+                        competitors = comps[0].get("competitors") or []
+                        if len(competitors) < 2:
+                            continue
+                        home = next(
+                            (item for item in competitors if item.get("homeAway") == "home"),
+                            competitors[0],
+                        )
+                        away = next(
+                            (item for item in competitors if item.get("homeAway") == "away"),
+                            competitors[1],
+                        )
+                        home_team = home.get("team") or {}
+                        away_team = away.get("team") or {}
+                        if not isinstance(home_team, dict) or not isinstance(away_team, dict):
+                            continue
+                        local_matched += 1
+                        identities = await _ensure_espn_team_lifecycle(
+                            client,
+                            slug,
+                            home_team,
+                            away_team,
+                            row.get("match_date"),
+                            ratings_map=identity_context,
+                        )
+                        patch: Dict[str, str] = {}
+                        for side, identity in (
+                            ("home", (identities or {}).get("home")),
+                            ("away", (identities or {}).get("away")),
+                        ):
+                            if row.get(f"{side}_logo_url") or not identity:
+                                continue
+                            logo_url = str(identity.get("logo_url") or "").strip()
+                            if logo_url:
+                                patch[f"{side}_logo_url"] = logo_url
+                        if not row.get("league_logo_url") and competition_url:
+                            patch["league_logo_url"] = competition_url
+                        if patch:
+                            patched = await client.patch(
+                                f"{SUPABASE_URL}/rest/v1/matches_history",
+                                params={"match_id": f"eq.{row['match_id']}"},
+                                headers=supa_headers(),
+                                json=patch,
+                            )
+                            patched.raise_for_status()
+                            local_updated += 1
+                    return {
+                        "matched": local_matched,
+                        "updated": local_updated,
+                        "errors": 0,
+                    }
+                except Exception as exc:
+                    print("DFIS_HISTORICAL_LOGO_BACKFILL_GROUP_ERROR", {
+                        "league": slug,
+                        "date": day_token,
+                        "error": f"{type(exc).__name__}: {str(exc)[:160]}",
+                    }, flush=True)
+                    return {"matched": 0, "updated": 0, "errors": 1}
+
+        results = await asyncio.gather(*[
+            repair_group(slug, day, targets)
+            for (slug, day), targets in grouped.items()
+        ])
+        for result in results:
+            matched += result["matched"]
+            updated += result["updated"]
+            errors += result["errors"]
+
+        summary = {
+            "status": "completed_with_errors" if errors else "ok",
+            "rows_checked": len(rows),
+            "groups": len(grouped),
+            "fixtures_matched": matched,
+            "rows_updated": updated,
+            "errors": errors,
+        }
+        print("DFIS_HISTORICAL_LOGO_BACKFILL", summary, flush=True)
+        return summary
+    except Exception as exc:
+        print("DFIS_HISTORICAL_LOGO_BACKFILL_ERROR", {
+            "error": f"{type(exc).__name__}: {str(exc)[:180]}",
+        }, flush=True)
+        return {"status": "failed", "rows_checked": 0, "rows_updated": 0, "errors": 1}
+
+
 async def _run_tick_impl():
     global _DFIS_NIGHTLY_ATTEMPT_DATE
     now_utc = datetime.now(timezone.utc)
@@ -10329,6 +10536,12 @@ async def _run_tick_impl():
                 "error": f"{type(exc).__name__}: {str(exc)[:180]}",
             }, flush=True)
         print("DFIS_TEAM_REGISTRY", team_registry_summary, flush=True)
+
+        # Backfill crests on already-finished fixtures without re-running prediction
+        # or learning. The 6-hour gate keeps this out of the hot path.
+        historical_logo_backfill = await _backfill_recent_historical_match_logos(
+            client, identity_context if "identity_context" in locals() else {}, now_utc
+        )
 
         # The large historical refresh runs once in the Rome midnight window,
         # only after every scoreboard source succeeded and no live match is active.
