@@ -23,6 +23,10 @@ INSERT INTO _dfis_team_merge_pairs(old_name, canonical_name) VALUES
     ('Dortmund', 'Borussia Dortmund'),
     ('B. Monchengladbach', 'Borussia Mönchengladbach'),
     ('Brighton', 'Brighton & Hove Albion'),
+    ('Barça', 'Barcelona'),
+    ('FC Barcelona', 'Barcelona'),
+    ('Bayern', 'Bayern Munich'),
+    ('FC Bayern München', 'Bayern Munich'),
     ('FC Koln', 'FC Cologne'),
     ('Hamburg SV', 'Hamburger SV'),
     ('Internazionale', 'Inter'),
@@ -125,6 +129,7 @@ INSERT INTO _dfis_team_name_aliases(alias, canonical_name) VALUES
     ('Athletic Bilbao', 'Athletic Club'),
     ('Atl. Madrid', 'Atlético Madrid'),
     ('Atletico Madrid', 'Atlético Madrid'),
+    ('Ath Madrid', 'Atlético Madrid'),
     ('Atletico de Madrid', 'Atlético Madrid'),
     ('B. Monchengladbach', 'Borussia Mönchengladbach'),
     ('M''gladbach', 'Borussia Mönchengladbach'),
@@ -149,6 +154,10 @@ INSERT INTO _dfis_team_name_aliases(alias, canonical_name) VALUES
     ('PSG', 'Paris Saint-Germain'),
     ('Paris SG', 'Paris Saint-Germain'),
     ('Paris Saint Germain', 'Paris Saint-Germain'),
+    ('PAE AEK', 'AEK Athens'),
+    ('Feyenoord', 'Feyenoord Rotterdam'),
+    ('Viking', 'Viking FK'),
+    ('Slavia Praha', 'Slavia Prague'),
     ('Paderborn', 'SC Paderborn 07'),
     ('Stuttgart', 'VfB Stuttgart'),
     ('Tottenham', 'Tottenham Hotspur'),
@@ -221,7 +230,8 @@ ON CONFLICT (team_name) DO UPDATE SET
 
 DELETE FROM public.team_ratings rating
 USING _dfis_team_name_aliases alias_map
-WHERE lower(rating.team_name) = lower(alias_map.alias);
+WHERE lower(rating.team_name) = lower(alias_map.alias)
+  AND lower(rating.team_name) <> lower(alias_map.canonical_name);
 
 -- The legacy Bayesian-prior table has no sample-count column. When multiple
 -- spellings exist, combine them as an equal-weight mixture (including between-
@@ -258,7 +268,8 @@ ON CONFLICT (team_name) DO UPDATE SET
 
 DELETE FROM public.team_bayesian_priors prior
 USING _dfis_team_name_aliases alias_map
-WHERE lower(prior.team_name) = lower(alias_map.alias);
+WHERE lower(prior.team_name) = lower(alias_map.alias)
+  AND lower(prior.team_name) <> lower(alias_map.canonical_name);
 
 -- Register all reviewed aliases against the surviving canonical team entities.
 INSERT INTO public.team_aliases(team_id, alias, normalized_alias, source)
