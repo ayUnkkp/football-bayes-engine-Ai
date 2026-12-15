@@ -2466,13 +2466,14 @@
             : (hGoals === aGoals
               ? [192, 132, 252] // 平局：紫色
               : [251, 113, 133]); // 客胜：珊瑚红
+          // 提高浅色主题下高概率格子的色彩区分度，避免深色块与文字融在一起。
           const cellStyle = currentTheme === "light"
             ? (pctNum === null
               ? "background:#f1f5f9;border-color:#cbd5e1;color:#64748b;"
-              : `background:rgba(${cellHue.join(",")},${Math.min(.42, 0.12 + intensity * 0.45).toFixed(3)});border-color:rgba(${cellHue.join(",")},${Math.min(.72, 0.28 + intensity * 0.42).toFixed(3)});color:#1e293b;`)
+              : `background:rgba(${cellHue.join(",")},${Math.min(.72, 0.16 + intensity * 0.88).toFixed(3)});border-color:rgba(${cellHue.join(",")},${Math.min(.98, 0.42 + intensity * 0.78).toFixed(3)});color:#0f172a;`)
             : (pctNum === null
               ? "background:rgba(15,23,42,.72);border-color:rgba(71,85,105,.45);color:#94a3b8;"
-              : `background:rgba(${cellHue.join(",")},${intensity.toFixed(3)});border-color:rgba(${cellHue.join(",")},${Math.min(.9, intensity + .22).toFixed(3)});color:#f8fafc;`);
+              : `background:rgba(${cellHue.join(",")},${Math.min(.82, intensity + .12).toFixed(3)});border-color:rgba(${cellHue.join(",")},${Math.min(1, intensity + .3).toFixed(3)});color:#ffffff;`);
 
           const fullDisp = pctNum !== null ? fmtFinePct(rawVal, false) : "小于 0.05%";
           const compactDisp = pctNum !== null ? fmtFinePct(rawVal, true) : "<0.05%";
@@ -2480,10 +2481,10 @@
           return `
             <button type="button"
                  onclick="inspectMatrixCell('${safeHome}', '${safeAway}', '${key}', '${fullDisp}')"
-                 class="w-full py-1 px-0.5 rounded border text-center touch-manipulation active:scale-95 transition" style="${cellStyle}"
+                 class="w-full py-1 px-0.5 rounded border text-center touch-manipulation active:scale-95 transition ${isHot ? "border-2 shadow-sm font-bold" : ""}" style="${cellStyle}"
                  title="${m.home_team} ${hGoals} - ${aGoals} ${m.away_team}: ${fullDisp}">
-              <div class="text-[8px] sm:text-[9px] font-mono text-slate-400 leading-none">${key}</div>
-              <div class="text-[8px] sm:text-[10px] font-semibold mt-0.5 tracking-tighter leading-none whitespace-nowrap">
+              <div class="text-[8px] sm:text-[9px] font-mono leading-none" style="color:${currentTheme === "light" ? "#334155" : "#f8fafc"};opacity:.92">${key}</div>
+              <div class="text-[8px] sm:text-[10px] font-extrabold mt-0.5 tracking-tighter leading-none whitespace-nowrap" style="color:${currentTheme === "light" ? "#0f172a" : "#ffffff"}">
                 <span class="sm:hidden">${compactDisp}</span>
                 <span class="hidden sm:inline">${fullDisp}</span>
               </div>
