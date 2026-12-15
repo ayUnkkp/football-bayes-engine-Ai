@@ -3942,7 +3942,13 @@ async def fetch_team_recent_form(
         # cross-competition history, but its events are individually checked
         # against competitor names below and never establish a domestic tier.
         if slg == "all":
-            schedule_team_id = resolved_id
+            # The target fixture's competition-scoped ESPN ID is not guaranteed
+            # to be valid in the global /all namespace. Resolve the club again
+            # against /all/teams by its full display name; never borrow a
+            # potentially reused numeric ID across namespaces.
+            schedule_team_id = await _resolve_espn_team_id(
+                client, "all", team_name
+            )
             roster_verified = False
         else:
             league_specific_id = await _resolve_espn_team_id(client, slg, team_name)
