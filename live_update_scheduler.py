@@ -35,7 +35,13 @@ def select_unseen_event_batch(events):
         return []
 
     types_present = {str(event.get("type") or "") for event in rows}
-    if "goal" in types_present:
+    if "penalty_awarded" in types_present:
+        selected = [
+            event for event in rows
+            if event.get("type") == "penalty_awarded"
+            or (event.get("type") == "goal" and event.get("is_penalty"))
+        ]
+    elif "goal" in types_present:
         selected = [event for event in rows if event.get("type") == "goal"]
     elif "red_card" in types_present:
         selected = [event for event in rows if event.get("type") == "red_card"]
@@ -84,6 +90,7 @@ def unreported_events_from_snapshots(snaps):
     ledger = {}
     reported_uids = set()
     stage_matchers = (
+        ("点球判罚战况更新", lambda event: event.get("type") == "penalty_awarded"),
         ("进球战况更新", lambda event: event.get("type") == "goal"),
         ("红牌减员战况更新", lambda event: event.get("type") == "red_card"),
         ("伤退换人战况更新", lambda event: event.get("type") == "sub" and bool(event.get("is_injury"))),

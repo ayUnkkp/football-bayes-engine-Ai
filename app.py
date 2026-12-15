@@ -2289,6 +2289,24 @@ def extract_concrete_events(
                 "text_cn": detail,
             })
 
+        elif "penalty" in type_text or "penalty" in low_raw:
+            reason_text = raw_text or str(ev.get("shortText") or "").strip()
+            reason_source = f"{type_text} {reason_text}".lower()
+            if "handball" in reason_source or "hand ball" in reason_source:
+                reason_category, reason_cn = "handball", "手球"
+            elif any(term in reason_source for term in ("foul", "tripping", "holding", "pushing", "pushed", "pulled")):
+                reason_category, reason_cn = "foul", "犯规"
+            else:
+                reason_category, reason_cn = "unknown", "原因未明确"
+            player = names[0] if names else ""
+            detail = f"⚖️ {clock} [{side}] 获得点球；判罚信息：{reason_text or type_text or '接口未提供'}"
+            parsed.append({
+                "uid": ev_id, "type": "penalty_awarded", "side_key": side_key,
+                "clock": clock, "side": side, "player": player,
+                "penalty_reason_category": reason_category,
+                "penalty_reason_text": reason_text, "text_cn": detail,
+            })
+
         elif ev.get("redCard") or "red card" in type_text or "red card" in low_raw:
             player = names[0] if names else "未知球员"
             is_second_yellow = "second yellow" in low_raw or "second yellow" in type_text
@@ -5668,7 +5686,12 @@ async def generate_narrative_analysis_with_ai(
         )
 
     events_timeline_str = "\n".join(f"- {e['text_cn']}" for e in all_events) if all_events else "暂无关键事件记录"
-    new_events_str = "\n".join(f"- {e['text_cn']}" for e in new_events) if new_events else "无新增进球/红黄牌/换人"
+    new_events_str = "\n".join(
+        f"- {e['text_cn']}"
+        + (f"（点球原因分类={e.get('penalty_reason_category')}; 原始判罚描述={e.get('penalty_reason_text') or '接口未提供'}）"
+           if e.get("type") == "penalty_awarded" else "")
+        for e in new_events
+    ) if new_events else "本轮没有尚未播报的新关键事件"
     stats_str = (
         f"控球率 {box_stats.get('poss_h')}% - {box_stats.get('poss_a')}%，"
         f"射门 {box_stats.get('shots_h')} - {box_stats.get('shots_a')}，"
@@ -5911,13 +5934,14 @@ async def generate_narrative_analysis_with_ai(
 1. 只能陈述下方明确提供的事件和统计。禁止虚构射门、扑救、压迫、反击、控场、球员状态、教练意图、观众反应或比赛走势。
 2. 不得把控球率高直接等同于占据优势；不得把射正数、角球或单一统计直接解释成压制。数据不足就明确说“目前数据不足以判断场面优势”。
 3. 当前比分和比赛时间以本提示开头为准。不得沿用旧比分、旧分钟或历史报告里的比赛状态。
-4. “新增事件”列表可能包含接口延迟补报的旧事件。当前时间之前超过5分钟的黄牌、普通换人等旧事件，不得在本次解说重复叙述；只有进球、红牌或直接改变当前比分/人数的事件可以作为必要背景简短提及。
-5. 不得把事件列表里的历史事件伪装成刚刚发生。每个事件的分钟、球队和球员必须原样对应，不得张冠李戴。
+4. 本轮事件列表只代表尚未播报的事件，不是完整历史。绝对禁止重复任何已经在此前战报/时间轴中播报过的事件；进球、黄牌、红牌、点球、换人均不得为了交代背景再次复述。历史事件只留在时间轴，不得带入本轮新战报。
+5. 只播报本轮新增且尚未播报的事件。若事件分钟明显早于当前时间，必须按事件原始分钟如实说明是延迟补报，绝不能说成刚刚发生；不得张冠李戴。
+6. 点球必须区分“获得点球”和“点球破门”。若本轮有 penalty_awarded 事件，优先查看其原始判罚描述：明确写明 handball/hand ball 才能说手球；明确写明 foul/tripping/holding/pushing 等才可说犯规；若描述未给原因，只能说获得点球、原因未明确，严禁猜测。若同一轮同时有点球判罚和点球进球，合并叙述一次，交代判罚原因（仅在有证据时）及随后罚进/罚失结果，不得拆成重复的两段剧情。
 6. 概率变化只描述本次模型结果的变化方向和幅度，不代表场面事实。变化很小（绝对值小于1个百分点）时，必须称为“轻微波动”，不得写成局势逆转、优势易手或胜负悬念骤变。
 7. 若事件与统计不足以支持战术结论，只做简短事实播报，不要为了凑字数分析战术。禁止使用“完全掌控”“彻底压制”“陷入崩盘”等夸张结论，除非数据有明确、持续且多项一致的证据。
 
 【本次可用证据】
-- 本轮新增/待解释事件（不是完整历史事件表）：
+- 本轮尚未播报的新增事件（不是完整历史事件表；不得复述已播报事件）：
 {new_events_str}
 - 当前累计技术统计（不是本轮新增量）：
 {stats_str}
@@ -5928,9 +5952,10 @@ async def generate_narrative_analysis_with_ai(
 
 【写作任务】
 只解释本轮真正值得关注的变化。先核对事件分钟与当前时间；再判断事件是否足以影响比赛；最后谨慎解释概率变化。
-如果本轮只有黄牌：只说明谁在何时吃牌，以及该球员后续防守需要注意动作尺度。不要擅自推断球队战术、犯规原因或比赛走势。
+如果本轮只有黄牌：只说明谁在何时吃牌，不要重复旧黄牌，也不要擅自推断犯规原因或比赛走势。
+如果本轮出现点球判罚：必须说明获得点球的一方；只有接口原始描述明确给出手球或犯规时，才能解释具体原因。没有原因字段时明确说“接口未提供具体判罚原因”。若同时存在点球进球事件，合并成一条完整事实，不得重复讲述。
 如果本轮只有普通换人：只说明换人事实；没有球员特点资料时，不得编造技术特点或换人意图。
-如果没有有效新增事件：围绕可核实的统计和概率变化简述，不得假装发生了关键场面。
+如果没有尚未播报的有效新增事件：不得重新讲述历史进球、黄牌、点球或换人；只围绕本阶段新变化的统计和概率变化简述。
 正文控制在 **80~150个汉字**，最多两段，避免重复上一条战报。
 
 严格按以下格式输出：
@@ -8837,7 +8862,9 @@ async def execute_single_match_update(
         if new_events:
             types_present = {e["type"] for e in new_events}
             has_injury = any(e.get("is_injury") for e in new_events)
-            if "goal" in types_present:
+            if "penalty_awarded" in types_present:
+                new_event_reason = "点球判罚战况更新"
+            elif "goal" in types_present:
                 new_event_reason = "进球战况更新"
             elif "red_card" in types_present:
                 new_event_reason = "红牌减员战况更新"

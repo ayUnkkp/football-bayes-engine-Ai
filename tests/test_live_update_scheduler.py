@@ -119,11 +119,27 @@ class LiveEventReconciliationTests(unittest.TestCase):
             "clock": "38'",
         }
 
+    def test_penalty_award_and_penalty_goal_are_grouped_once(self):
+        award = {"uid": "penalty-award-50", "type": "penalty_awarded",
+                 "side_key": "HOME", "clock": "50'", "penalty_reason_category": "handball"}
+        penalty_goal = {"uid": "penalty-goal-51", "type": "goal",
+                        "side_key": "HOME", "clock": "51'", "is_penalty": True}
+        selected = select_unseen_event_batch([award, penalty_goal, self.yellow])
+        self.assertEqual([event["uid"] for event in selected],
+                         ["penalty-award-50", "penalty-goal-51"])
+
     def test_goal_and_yellow_are_reported_in_separate_batches(self):
         first = select_unseen_event_batch([self.goal, self.yellow])
         self.assertEqual([event["uid"] for event in first], ["goal-33"])
         second = select_unseen_event_batch([self.yellow])
         self.assertEqual([event["uid"] for event in second], ["yellow-38"])
+
+    def test_previously_reported_penalty_award_is_not_recovered_again(self):
+        award = {"uid": "penalty-award-50", "type": "penalty_awarded",
+                 "side_key": "HOME", "clock": "50'"}
+        reported = {"stage_label": "点球判罚战况更新",
+                    "top_scores": {"_dfis_meta": {"new_events": [award]}}}
+        self.assertEqual(unreported_events_from_snapshots([reported]), [])
 
     def test_old_mixed_snapshot_recovers_the_unreported_yellow_card(self):
         mixed_snapshot = {
