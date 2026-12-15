@@ -335,6 +335,19 @@
 
     function sortMatchesByTimeAndLeague(matches) {
       const now = new Date();
+      const stableFixtureTieBreak = (a, b) => {
+        // Fixtures shown at the same kickoff minute must not depend on hidden seconds
+        // or the order in which the API/database happened to return rows.
+        const fields = ["league", "home_team", "away_team", "match_id"];
+        for (const field of fields) {
+          const left = String(a?.[field] ?? "").trim().toLowerCase();
+          const right = String(b?.[field] ?? "").trim().toLowerCase();
+          if (left < right) return -1;
+          if (left > right) return 1;
+        }
+        return 0;
+      };
+
       return [...(matches || [])].sort((a, b) => {
         const ba = getMatchScheduleBucket(a, now);
         const bb = getMatchScheduleBucket(b, now);
@@ -344,7 +357,7 @@
         const db = new Date(b.match_date || 0);
         const validA = !Number.isNaN(da.getTime());
         const validB = !Number.isNaN(db.getTime());
-        if (!validA && !validB) return 0;
+        if (!validA && !validB) return stableFixtureTieBreak(a, b);
         if (!validA) return 1;
         if (!validB) return -1;
 
@@ -354,8 +367,7 @@
           return ba === 5 ? dayB.localeCompare(dayA) : dayA.localeCompare(dayB);
         }
 
-        // Primary order is kickoff time (minute precision, matching the list label).
-        // For fixtures shown at the same kickoff minute, preserve the configured league order.
+        // Use the same minute precision that the fixture list displays.
         const minuteA = Math.floor(da.getTime() / 60000);
         const minuteB = Math.floor(db.getTime() / 60000);
         if (minuteA !== minuteB) {
@@ -366,7 +378,8 @@
         const pB = LEAGUE_PRIORITY[String(b.league || "").trim()] ?? 99;
         if (pA !== pB) return pA - pB;
 
-        return ba === 5 ? (db.getTime() - da.getTime()) : (da.getTime() - db.getTime());
+        // Same displayed kickoff minute and same league priority: deterministic order.
+        return stableFixtureTieBreak(a, b);
       });
     }
 
