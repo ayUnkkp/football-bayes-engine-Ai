@@ -6337,6 +6337,51 @@ def estimate_base_lambdas(
         for team, form in ((home_team, hf), (away_team, af))
         if form.get("latest_domestic_elo_league")
     }
+    # Estimate how much independent evidence supports the direction of the
+    # already-built lambda pair. This is used only when it conflicts with a
+    # verified tier prior; it does not change the form, lineup or ML models.
+    home_form_evidence = max(
+        float(form_result.get("home_form_reliability") or 0.0),
+        float(form_result.get("home_defence_reliability") or 0.0),
+    )
+    away_form_evidence = max(
+        float(form_result.get("away_form_reliability") or 0.0),
+        float(form_result.get("away_defence_reliability") or 0.0),
+    )
+    paired_form_evidence = math.sqrt(max(0.0, home_form_evidence * away_form_evidence))
+    paired_local_rating_evidence = math.sqrt(max(0.0, h_rel * a_rel))
+
+    def _confirmed_lineup_evidence(lineup_context: Dict[str, Any]) -> bool:
+        own = lineup_context.get("own_lineup") or {}
+        try:
+            starter_count = int(own.get("starter_count") or 0)
+        except (TypeError, ValueError):
+            starter_count = 0
+        return (
+            starter_count >= 10
+            and own.get("confidence") not in ("missing", "low_confidence")
+        )
+
+    home_lineup_known = _confirmed_lineup_evidence(
+        context_result.get("home_lineup_context") or {}
+    )
+    away_lineup_known = _confirmed_lineup_evidence(
+        context_result.get("away_lineup_context") or {}
+    )
+    # Two verified XIs give stronger matchup-specific evidence than one.
+    lineup_evidence = (
+        0.78 if home_lineup_known and away_lineup_known
+        else (0.48 if home_lineup_known or away_lineup_known else 0.0)
+    )
+    injury_result = context_result.get("injury_context") or {}
+    injury_evidence = 0.45 if injury_result.get("applied") else 0.0
+    base_goal_diff_confidence = max(
+        paired_form_evidence,
+        paired_local_rating_evidence,
+        min(0.65, max(0.0, float(h2h_reliability or 0.0))),
+        lineup_evidence,
+        injury_evidence,
+    )
     elo_result = apply_global_elo_lambda_adjustment(
         lambda_home=lam_h,
         lambda_away=lam_a,
@@ -6346,7 +6391,18 @@ def estimate_base_lambdas(
         local_ratings=ratings_map or {},
         target_date=(match_context or {}).get("match_date"),
         current_league_overrides=current_league_overrides,
+        base_goal_diff_confidence=base_goal_diff_confidence,
     )
+    matchup_context["global_elo_base_goal_diff_confidence"] = round(
+        base_goal_diff_confidence, 4
+    )
+    matchup_context["global_elo_base_evidence_sources"] = {
+        "paired_recent_form": round(paired_form_evidence, 4),
+        "paired_local_ratings": round(paired_local_rating_evidence, 4),
+        "head_to_head": round(min(0.65, max(0.0, float(h2h_reliability or 0.0))), 4),
+        "verified_lineups": round(lineup_evidence, 4),
+        "profile_backed_injuries": round(injury_evidence, 4),
+    }
     lam_h = float(elo_result["lambda_home"])
     lam_a = float(elo_result["lambda_away"])
     matchup_context["global_elo"] = elo_result["diagnostics"]

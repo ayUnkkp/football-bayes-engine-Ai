@@ -38,7 +38,7 @@ def global_elo_cache_needs_refresh(
     return now_utc - dirty_at >= debounce
 
 
-ELO_VERSION = "DFIS-global-elo-v9-hierarchical-sample-shrink"
+ELO_VERSION = "DFIS-global-elo-v10-current-tier-evidence-weighted"
 DEFAULT_ELO = 1500.0
 ELO_K = 12.0
 HOME_ADVANTAGE_ELO = 45.0
@@ -73,6 +73,14 @@ MIN_TIER_PROXY_CONFIDENCE = 0.30
 # Approximate Elo-equivalent per domestic division when no cross-tier bridge exists.
 # Direct cross-division results progressively replace this structural prior.
 DOMESTIC_TIER_ELO_EQUIVALENT = 90.0
+# A verified current-division mismatch is independent evidence, not a weak
+# club rating. Its blend must therefore not collapse when either club has few
+# individual matches. Direct results between the exact current tiers can raise
+# the prior weight further; indirect league paths are never used here.
+CURRENT_TIER_PRIOR_BLEND_BASE = 0.72
+CURRENT_TIER_PRIOR_BLEND_MAX = 0.86
+TIER_PRIOR_CONFLICT_EVIDENCE_COEFFICIENT = 1.10
+DEFAULT_BASE_GOAL_DIFF_CONFIDENCE = 0.35
 
 
 def normalize_team_key(value: Any) -> str:
@@ -870,6 +878,7 @@ def apply_global_elo_lambda_adjustment(
     local_ratings: Optional[Dict[str, Any]] = None,
     target_date: Any = None,
     current_league_overrides: Optional[Dict[str, str]] = None,
+    base_goal_diff_confidence: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Apply a competition-independent club-strength prior to expected goals.
 
@@ -882,6 +891,16 @@ def apply_global_elo_lambda_adjustment(
     home_lambda = max(0.0, float(lambda_home))
     away_lambda = max(0.0, float(lambda_away))
     base_total = home_lambda + away_lambda
+    try:
+        base_goal_diff_confidence_value = (
+            DEFAULT_BASE_GOAL_DIFF_CONFIDENCE
+            if base_goal_diff_confidence is None
+            else max(0.0, min(1.0, float(base_goal_diff_confidence)))
+        )
+        if not math.isfinite(base_goal_diff_confidence_value):
+            base_goal_diff_confidence_value = DEFAULT_BASE_GOAL_DIFF_CONFIDENCE
+    except (TypeError, ValueError):
+        base_goal_diff_confidence_value = DEFAULT_BASE_GOAL_DIFF_CONFIDENCE
 
     def unchanged(reason: str, **extra: Any) -> Dict[str, Any]:
         diagnostics = {
@@ -1518,12 +1537,12 @@ def apply_global_elo_lambda_adjustment(
                 league_assignment_confidence["away"],
             )
             prior_source = "fresh_current_tier_pair"
-            # A domestic tier is structural context, not a match verdict.
-            # Form, confirmed XI, player availability and fatigue already
-            # shape the incoming lambdas, so hierarchy-only evidence must
-            # remain a moderate prior unless direct cross-tier matches support it.
-            blend_base = 0.35
-            blend_max = 0.55
+            # A verified domestic tier is independent evidence. Sparse club
+            # histories must not weaken it: those individual ELO deviations
+            # have already been shrunk toward 1500 above. Only direct results
+            # between these exact current divisions may strengthen calibration.
+            blend_base = CURRENT_TIER_PRIOR_BLEND_BASE
+            blend_max = CURRENT_TIER_PRIOR_BLEND_MAX
         elif use_historical_cross_league_prior:
             # Use a country-specific fit only when both historical league
             # labels belong to that same domestic pyramid; otherwise use the
@@ -1638,9 +1657,19 @@ def apply_global_elo_lambda_adjustment(
             ) * (1.0 - tier_gap_bridge_confidence)
         effective_elo_gap_for_prior = gap + tier_gap_rating_adjustment
         tier_goal_diff_prior = intercept + slope * effective_elo_gap_for_prior
-        min_team_sample = min(home_matches, away_matches)
-        sample_strength = min(1.0, min_team_sample / 120.0)
-        calibrated_blend = blend_base + (blend_max - blend_base) * sample_strength
+        if use_current_tier_prior:
+            # Do not use the individual clubs' match counts here. The current
+            # tier pair is verified from dated domestic evidence, and the
+            # structural prior remains useful precisely when a club lacks
+            # enough individual results to form a reliable ELO rating.
+            calibrated_blend = (
+                blend_base
+                + (blend_max - blend_base) * tier_gap_bridge_confidence
+            )
+        else:
+            min_team_sample = min(home_matches, away_matches)
+            sample_strength = min(1.0, min_team_sample / 120.0)
+            calibrated_blend = blend_base + (blend_max - blend_base) * sample_strength
         # Global Elo and local ratings partly learn the same match outcomes.
         # Shrink, but never erase, the independent prior as local ratings mature.
         tier_overlap_discount = max(
@@ -1654,8 +1683,16 @@ def apply_global_elo_lambda_adjustment(
         if use_current_tier_prior or use_historical_tier_proxy_prior:
             if base_goal_diff * tier_goal_diff_prior < 0.0:
                 conflict_strength = abs(base_goal_diff) / (abs(base_goal_diff) + 0.60)
+                # A disagreement is meaningful only to the extent that the
+                # incoming lambdas have independent, usable evidence behind
+                # them. Sparse form or missing XI data must not veto a verified
+                # division gap; a well-supported recent-form/H2H signal can.
                 tier_prior_conflict_discount = max(
-                    0.35, 1.0 - 0.65 * conflict_strength
+                    0.25,
+                    1.0
+                    - TIER_PRIOR_CONFLICT_EVIDENCE_COEFFICIENT
+                    * conflict_strength
+                    * base_goal_diff_confidence_value,
                 )
         tier_goal_diff_blend_weight = (
             calibrated_blend
@@ -1817,6 +1854,11 @@ def apply_global_elo_lambda_adjustment(
             round(tier_goal_diff_prior, 4) if tier_goal_diff_prior is not None else None
         ),
         "base_goal_difference": round(base_goal_diff, 4),
+        "base_goal_diff_confidence": round(base_goal_diff_confidence_value, 4),
+        "tier_prior_blend_policy": (
+            "verified_current_tier_pair_direct_bridge_support"
+            if use_current_tier_prior else "team_sample_strength"
+        ),
         "target_goal_difference": round(target_goal_diff, 4),
         "pair_blend_confidence": round(pair_confidence, 4),
         "club_strength_blend_weight": round(tier_goal_diff_blend_weight, 4),
