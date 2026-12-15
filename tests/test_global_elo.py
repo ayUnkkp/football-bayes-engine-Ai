@@ -709,9 +709,18 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
                     "league_last_match_at": "2026-12-12T12:00:00+00:00",
                 },
             },
-            "league_offsets": {},
+            "league_offsets": {
+                "primera federacion": 65.0,
+                "la liga": -65.0,
+            },
+            "league_cross_games": {
+                "primera federacion": 30,
+                "la liga": 30,
+            },
             "league_pair_cross_games": {
                 "la liga|segunda division": 8,
+                "primera federacion|segunda division": 12,
+                "la liga|tercera federacion": 20,
             },
         }
         result = apply_global_elo_lambda_adjustment(

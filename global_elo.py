@@ -1321,7 +1321,11 @@ def apply_global_elo_lambda_adjustment(
     # bridge matches between the CURRENT pair (or offsets learned from current
     # divisions) may replace the structural hierarchy prior.
     if same_country_tier_pair:
-        current_pair_evidence = max(matchup_bridge_support, league_offset_support)
+        # Only direct historical fixtures between these exact current
+        # divisions calibrate this pair. A widest-path bridge through other
+        # divisions, or league-wide offset samples from unrelated opponents,
+        # is not pair-specific evidence.
+        current_pair_evidence = matchup_pair_count
         if current_pair_evidence > 0:
             weakest_link_count = current_pair_evidence
             cross_confidence = min(
@@ -1383,6 +1387,12 @@ def apply_global_elo_lambda_adjustment(
             historical_offset = _number(offsets.get(historical))
             raw_team_rating = published_rating - (historical_offset or 0.0)
         current_offset = _number(offsets.get(current))
+        # For a fresh, verified cross-tier matchup, a league-wide offset
+        # learned against unrelated divisions is not evidence for this exact
+        # pair. Without direct pair results, use the structural hierarchy
+        # prior on a common club-rating scale instead of importing that offset.
+        if same_country_tier_pair and matchup_pair_count <= 0:
+            current_offset = 0.0
         if current != historical and current_offset is None:
             current_key = home_key if display_side == "home" else away_key
             verified_tier_transition = (
@@ -1572,10 +1582,11 @@ def apply_global_elo_lambda_adjustment(
         # promotion transition are valid club-history evidence, but do not
         # calibrate a different current division pair.
         if use_current_tier_prior:
-            bridge_evidence_count = max(
-                matchup_bridge_support,
-                league_offset_support,
-            )
+            # Only actual matches between these exact current divisions can
+            # calibrate their structural tier gap. Indirect league paths and
+            # league-wide offset samples may be useful for other Elo tasks,
+            # but are not evidence about this specific division pairing.
+            bridge_evidence_count = matchup_pair_count
         else:
             bridge_evidence_count = max(
                 [
@@ -1602,10 +1613,14 @@ def apply_global_elo_lambda_adjustment(
             # matures, retain the observed offset and remove the hierarchy
             # correction entirely.
             tier_gap_observed_league_offset_gap = (
-                (_number(offsets.get(home_current_league)) or 0.0)
-                * league_assignment_confidence["home"]
-                - (_number(offsets.get(away_current_league)) or 0.0)
-                * league_assignment_confidence["away"]
+                0.0
+                if use_current_tier_prior and matchup_pair_count <= 0
+                else (
+                    (_number(offsets.get(home_current_league)) or 0.0)
+                    * league_assignment_confidence["home"]
+                    - (_number(offsets.get(away_current_league)) or 0.0)
+                    * league_assignment_confidence["away"]
+                )
             )
             tier_gap_rating_adjustment = (
                 tier_gap_structural_rating_prior
