@@ -33,6 +33,7 @@ from team_identity import (
 from team_lifecycle import (
     football_season_window, is_domestic_tier_slug,
     observed_name_matches_identity, provider_identity_cache_key,
+    scheduled_fixture_team_payloads,
 )
 from live_update_scheduler import select_automatic_live_update
 from player_performance import extract_player_match_performances, build_archived_player_profiles
@@ -137,6 +138,10 @@ _TEAM_PROVIDER_IDENTITY_CACHE_TTL = timedelta(hours=12)
 _TEAM_DOMESTIC_MEMBERSHIP_CACHE: Dict[str, Tuple[datetime, Optional[Dict[str, Any]]]] = {}
 _TEAM_DOMESTIC_MEMBERSHIP_CACHE_TTL = timedelta(hours=6)
 _TEAM_IDENTITY_REGISTRY_LOCK = asyncio.Lock()
+_TEAM_IDENTITY_CONTEXT_CACHE: Optional[Dict[str, Any]] = None
+_TEAM_IDENTITY_CONTEXT_CACHE_AT: Optional[datetime] = None
+_TEAM_IDENTITY_CONTEXT_CACHE_TTL = timedelta(minutes=10)
+_TEAM_IDENTITY_CONTEXT_CACHE_LOCK = asyncio.Lock()
 _INJURY_REPORT_CACHE: Dict[str, Tuple[datetime, List[Dict[str, Any]]]] = {}
 _INJURY_REPORT_CACHE_TTL = timedelta(minutes=15)
 
@@ -313,21 +318,36 @@ async def _get_or_create_team_entity(
     client: httpx.AsyncClient,
     canonical_name: str,
     identity_status: str,
+    identity_context: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     if not canonical_name:
         return None
-    response = await client.get(
-        f"{SUPABASE_URL}/rest/v1/teams",
-        params={"select": "team_id,canonical_name,identity_status",
-                "canonical_name": f"eq.{canonical_name}", "limit": "2"},
-        headers=supa_headers(),
-    )
-    response.raise_for_status()
-    rows = response.json() if response.content else []
-    if isinstance(rows, list) and len(rows) == 1:
-        return rows[0]
-    if isinstance(rows, list) and len(rows) > 1:
-        return None
+
+    context = identity_context if isinstance(identity_context, dict) else {}
+    key = normalize_team_name(canonical_name)
+    team_by_name = context.get("_team_rows_by_name")
+    if isinstance(team_by_name, dict):
+        cached = team_by_name.get(key)
+        if isinstance(cached, dict):
+            return dict(cached)
+
+    # A complete, preloaded team snapshot lets the first schedule pass avoid
+    # one Supabase SELECT per club. If unavailable/truncated, read before insert.
+    if not context.get("_team_snapshot_complete"):
+        response = await client.get(
+            f"{SUPABASE_URL}/rest/v1/teams",
+            params={"select": "team_id,canonical_name,identity_status",
+                    "canonical_name": f"eq.{canonical_name}", "limit": "2"},
+            headers=supa_headers(),
+        )
+        response.raise_for_status()
+        rows = response.json() if response.content else []
+        if isinstance(rows, list) and len(rows) == 1:
+            if isinstance(team_by_name, dict):
+                team_by_name[key] = dict(rows[0])
+            return rows[0]
+        if isinstance(rows, list) and len(rows) > 1:
+            return None
 
     create_response = await client.post(
         f"{SUPABASE_URL}/rest/v1/teams",
@@ -342,17 +362,28 @@ async def _get_or_create_team_entity(
             create_response.raise_for_status()
     created = create_response.json() if create_response.content else []
     if isinstance(created, list) and len(created) == 1:
-        return created[0]
+        row = dict(created[0])
+    else:
+        # A concurrent worker may have won the unique-name insert. Read the
+        # canonical row back and only reuse it after the database confirms it.
+        verify_response = await client.get(
+            f"{SUPABASE_URL}/rest/v1/teams",
+            params={"select": "team_id,canonical_name,identity_status",
+                    "canonical_name": f"eq.{canonical_name}", "limit": "2"},
+            headers=supa_headers(),
+        )
+        verify_response.raise_for_status()
+        verified = verify_response.json() if verify_response.content else []
+        if not isinstance(verified, list) or len(verified) != 1:
+            return None
+        row = dict(verified[0])
 
-    verify_response = await client.get(
-        f"{SUPABASE_URL}/rest/v1/teams",
-        params={"select": "team_id,canonical_name,identity_status",
-                "canonical_name": f"eq.{canonical_name}", "limit": "2"},
-        headers=supa_headers(),
-    )
-    verify_response.raise_for_status()
-    verified = verify_response.json() if verify_response.content else []
-    return verified[0] if isinstance(verified, list) and len(verified) == 1 else None
+    if isinstance(team_by_name, dict):
+        team_by_name[key] = row
+    team_by_id = context.get("_team_rows_by_id")
+    if isinstance(team_by_id, dict) and row.get("team_id"):
+        team_by_id[str(row["team_id"])] = row
+    return row
 
 
 async def _get_provider_team_mapping(
@@ -374,6 +405,128 @@ async def _get_provider_team_mapping(
     return rows if isinstance(rows, list) else []
 
 
+async def _load_team_identity_context(
+    client: httpx.AsyncClient,
+) -> Dict[str, Any]:
+    """Load a bounded, cached identity crosswalk for the lightweight tick.
+
+    The cache is separate from the prediction dataset. It lets the scheduler
+    discover new clubs without loading match snapshots, feature archives, or ML.
+    """
+    global _TEAM_IDENTITY_CONTEXT_CACHE, _TEAM_IDENTITY_CONTEXT_CACHE_AT
+    now = datetime.now(timezone.utc)
+    if (
+        _TEAM_IDENTITY_CONTEXT_CACHE is not None
+        and _TEAM_IDENTITY_CONTEXT_CACHE_AT is not None
+        and now - _TEAM_IDENTITY_CONTEXT_CACHE_AT < _TEAM_IDENTITY_CONTEXT_CACHE_TTL
+    ):
+        return _TEAM_IDENTITY_CONTEXT_CACHE
+
+    async with _TEAM_IDENTITY_CONTEXT_CACHE_LOCK:
+        now = datetime.now(timezone.utc)
+        if (
+            _TEAM_IDENTITY_CONTEXT_CACHE is not None
+            and _TEAM_IDENTITY_CONTEXT_CACHE_AT is not None
+            and now - _TEAM_IDENTITY_CONTEXT_CACHE_AT < _TEAM_IDENTITY_CONTEXT_CACHE_TTL
+        ):
+            return _TEAM_IDENTITY_CONTEXT_CACHE
+
+        try:
+            teams_resp, aliases_resp, provider_resp = await asyncio.gather(
+                client.get(
+                    f"{SUPABASE_URL}/rest/v1/teams",
+                    params={
+                        "select": "team_id,canonical_name,identity_status",
+                        "order": "canonical_name.asc",
+                        "limit": "2000",
+                    },
+                    headers=supa_headers(),
+                ),
+                client.get(
+                    f"{SUPABASE_URL}/rest/v1/team_aliases",
+                    params={
+                        "select": "team_id,alias,normalized_alias",
+                        "limit": "10000",
+                    },
+                    headers=supa_headers(),
+                ),
+                client.get(
+                    f"{SUPABASE_URL}/rest/v1/provider_team_identities",
+                    params={
+                        "select": "provider,namespace,provider_team_id,team_id,observed_name,identity_method",
+                        "provider": "eq.espn",
+                        "limit": "10000",
+                    },
+                    headers=supa_headers(),
+                ),
+            )
+            teams_resp.raise_for_status()
+            aliases_resp.raise_for_status()
+            provider_resp.raise_for_status()
+            team_rows = teams_resp.json() if teams_resp.content else []
+            alias_rows = aliases_resp.json() if aliases_resp.content else []
+            provider_rows = provider_resp.json() if provider_resp.content else []
+            if not all(isinstance(rows, list) for rows in (team_rows, alias_rows, provider_rows)):
+                raise ValueError("Team identity registry returned a non-list response")
+
+            team_by_id = {
+                str(row.get("team_id")): dict(row)
+                for row in team_rows
+                if row.get("team_id") and row.get("canonical_name")
+            }
+            team_by_name = {
+                normalize_team_name(row.get("canonical_name")): dict(row)
+                for row in team_rows
+                if row.get("team_id") and row.get("canonical_name")
+                and normalize_team_name(row.get("canonical_name"))
+            }
+            alias_map = build_team_alias_map(team_rows, alias_rows)
+            provider_by_key: Dict[str, Dict[str, Any]] = {}
+            for row in provider_rows:
+                key = provider_identity_cache_key(
+                    row.get("provider"), row.get("namespace"), row.get("provider_team_id")
+                )
+                team_row = team_by_id.get(str(row.get("team_id") or ""))
+                if not key or not team_row:
+                    continue
+                mapping = {
+                    "team_id": str(row.get("team_id")),
+                    "observed_name": str(row.get("observed_name") or ""),
+                    "identity_method": str(row.get("identity_method") or "provider_id_confirmed"),
+                    "canonical_name": str(team_row.get("canonical_name") or "").strip(),
+                }
+                provider_by_key[key] = mapping
+                _TEAM_PROVIDER_IDENTITY_CACHE[key] = (
+                    now + _TEAM_PROVIDER_IDENTITY_CACHE_TTL, dict(mapping)
+                )
+
+            context = {
+                "_team_aliases": alias_map,
+                "_team_rows_by_id": team_by_id,
+                "_team_rows_by_name": team_by_name,
+                "_provider_identity_by_key": provider_by_key,
+                # Exact-cap hits may mean a truncated result; only a clearly
+                # complete snapshot may safely skip a missing-key lookup.
+                "_team_snapshot_complete": len(team_rows) < 2000,
+                "_provider_identity_snapshot_complete": len(provider_rows) < 10000,
+            }
+            _TEAM_IDENTITY_CONTEXT_CACHE = context
+            _TEAM_IDENTITY_CONTEXT_CACHE_AT = now
+            return context
+        except Exception as exc:
+            print("DFIS_TEAM_IDENTITY_CONTEXT_LOAD_FAILED", {
+                "error": f"{type(exc).__name__}: {str(exc)[:180]}",
+            }, flush=True)
+            return _TEAM_IDENTITY_CONTEXT_CACHE or {
+                "_team_aliases": {},
+                "_team_rows_by_id": {},
+                "_team_rows_by_name": {},
+                "_provider_identity_by_key": {},
+                "_team_snapshot_complete": False,
+                "_provider_identity_snapshot_complete": False,
+            }
+
+
 async def _resolve_espn_team_identity(
     client: httpx.AsyncClient,
     namespace: str,
@@ -390,37 +543,61 @@ async def _resolve_espn_team_identity(
     if not cache_key:
         return None
     now = datetime.now(timezone.utc)
-    alias_map = (ratings_map or {}).get("_team_aliases") or {}
+    context = ratings_map if isinstance(ratings_map, dict) else {}
+    alias_map = context.get("_team_aliases") or {}
     cached = _TEAM_PROVIDER_IDENTITY_CACHE.get(cache_key)
     if cached and cached[0] > now:
         record = dict(cached[1])
-        if (record.get("team_id") and not record.get("identity_conflict")
-                and not observed_name_matches_identity(
-                    raw_name, record.get("canonical_name"), alias_map
-                )):
+        if (
+            record.get("team_id")
+            and not record.get("identity_conflict")
+            and not observed_name_matches_identity(
+                raw_name, record.get("canonical_name"), alias_map
+            )
+        ):
             record = {"identity_conflict": True, "canonical_name": raw_name}
             print("DFIS_TEAM_IDENTITY_CACHE_CONFLICT", {
                 "namespace": namespace, "provider_team_id": external_id,
                 "observed_name": raw_name,
-            })
+            }, flush=True)
     else:
-        mapping_rows = await _get_provider_team_mapping(client, namespace, external_id)
+        provider_map = context.get("_provider_identity_by_key")
+        known_mapping = provider_map.get(cache_key) if isinstance(provider_map, dict) else None
+        if known_mapping:
+            mapping_rows = [{
+                "team_id": known_mapping.get("team_id"),
+                "observed_name": known_mapping.get("observed_name"),
+                "identity_method": known_mapping.get("identity_method"),
+            }]
+        elif context.get("_provider_identity_snapshot_complete"):
+            mapping_rows = []
+        else:
+            mapping_rows = await _get_provider_team_mapping(client, namespace, external_id)
+
         if len(mapping_rows) > 1:
             record = {"identity_conflict": True, "canonical_name": raw_name}
             print("DFIS_TEAM_IDENTITY_AMBIGUOUS", {
                 "namespace": namespace, "provider_team_id": external_id,
                 "observed_name": raw_name,
-            })
+            }, flush=True)
         elif mapping_rows:
             mapped_team_id = str(mapping_rows[0].get("team_id") or "")
-            team_row = await _fetch_team_row_by_id(client, mapped_team_id) if mapped_team_id else None
+            team_by_id = context.get("_team_rows_by_id")
+            team_row = (
+                team_by_id.get(mapped_team_id)
+                if isinstance(team_by_id, dict) else None
+            )
+            if team_row is None and mapped_team_id:
+                team_row = await _fetch_team_row_by_id(client, mapped_team_id)
+                if team_row and isinstance(team_by_id, dict):
+                    team_by_id[mapped_team_id] = dict(team_row)
             canonical = str((team_row or {}).get("canonical_name") or "").strip()
             if not canonical or not observed_name_matches_identity(raw_name, canonical, alias_map):
                 record = {"identity_conflict": True, "canonical_name": raw_name}
                 print("DFIS_TEAM_IDENTITY_CONFLICT", {
                     "namespace": namespace, "provider_team_id": external_id,
                     "mapped_name": canonical, "observed_name": raw_name,
-                })
+                }, flush=True)
             else:
                 record = {
                     "team_id": mapped_team_id,
@@ -434,6 +611,7 @@ async def _resolve_espn_team_identity(
                 client,
                 canonical,
                 "verified" if is_reviewed_alias else "provisional",
+                identity_context=context,
             )
             if not team_row:
                 return None
@@ -462,26 +640,41 @@ async def _resolve_espn_team_identity(
                     "last_seen_at": now.isoformat(),
                 },
             )
-            if insert_response.status_code in (200, 201):
-                record = {
-                    "team_id": mapped_team_id,
-                    "canonical_name": canonical,
-                    "identity_method": method,
-                }
+            inserted = insert_response.json() if insert_response.content else []
+            if insert_response.status_code in (200, 201) and isinstance(inserted, list) and len(inserted) == 1:
+                actual_team_id = str(inserted[0].get("team_id") or "")
+                if actual_team_id == mapped_team_id:
+                    record = {
+                        "team_id": mapped_team_id,
+                        "canonical_name": canonical,
+                        "identity_method": method,
+                    }
+                else:
+                    record = {"identity_conflict": True, "canonical_name": raw_name}
             else:
+                if insert_response.status_code not in (200, 201, 409, 422):
+                    insert_response.raise_for_status()
+                # Ignore-duplicate may return an empty representation when
+                # another worker inserted first. Resolve the winner and verify
+                # its canonical name before accepting the provider identity.
                 mapping_after_race = await _get_provider_team_mapping(
                     client, namespace, external_id
                 )
                 if len(mapping_after_race) == 1:
-                    raced_team = await _fetch_team_row_by_id(
-                        client, str(mapping_after_race[0].get("team_id") or "")
+                    raced_id = str(mapping_after_race[0].get("team_id") or "")
+                    team_by_id = context.get("_team_rows_by_id")
+                    raced_team = (
+                        team_by_id.get(raced_id)
+                        if isinstance(team_by_id, dict) else None
                     )
+                    if raced_team is None:
+                        raced_team = await _fetch_team_row_by_id(client, raced_id) if raced_id else None
                     raced_name = str((raced_team or {}).get("canonical_name") or "")
-                    if raced_name and observed_name_matches_identity(
+                    if raced_team and raced_name and observed_name_matches_identity(
                         raw_name, raced_name, alias_map
                     ):
                         record = {
-                            "team_id": str(raced_team.get("team_id")),
+                            "team_id": raced_id,
                             "canonical_name": raced_name,
                             "identity_method": "provider_id_confirmed",
                         }
@@ -492,16 +685,26 @@ async def _resolve_espn_team_identity(
                     return None
 
         _TEAM_PROVIDER_IDENTITY_CACHE[cache_key] = (
-            now + _TEAM_PROVIDER_IDENTITY_CACHE_TTL, dict(record)
+            now + (_TEAM_PROVIDER_IDENTITY_CACHE_TTL if not record.get("identity_conflict")
+                   else timedelta(minutes=10)),
+            dict(record),
         )
 
     canonical = str(record.get("canonical_name") or "")
     if canonical and record.get("team_id") and not record.get("identity_conflict"):
-        alias_target = (ratings_map or {}).get("_team_aliases")
+        alias_target = context.get("_team_aliases")
         if isinstance(alias_target, dict):
             alias_key = normalize_team_name(raw_name)
             if alias_key and alias_key != normalize_team_name(canonical):
                 alias_target[alias_key] = canonical
+        provider_map = context.get("_provider_identity_by_key")
+        if isinstance(provider_map, dict):
+            provider_map[cache_key] = {
+                "team_id": str(record["team_id"]),
+                "observed_name": raw_name,
+                "identity_method": str(record.get("identity_method") or ""),
+                "canonical_name": canonical,
+            }
     return record
 
 
@@ -9821,6 +10024,68 @@ async def _run_tick_impl():
 
         scanned_count = len(event_records)
 
+        # Register every team visible in the compact scoreboard scan, including
+        # fixtures that are not due for a prediction refresh. This is metadata-only:
+        # no snapshots, Elo replay, lambda calculation, or post-match learning.
+        team_registry_summary: Dict[str, Any] = {
+            "status": "ok",
+            "fixtures_seen": 0,
+            "teams_seen": 0,
+            "identities_resolved": 0,
+            "identity_conflicts": 0,
+            "provisional_identities": 0,
+            "domestic_memberships_seen": 0,
+            "errors": 0,
+        }
+        try:
+            identity_context = await _load_team_identity_context(client)
+            registry_fixtures = scheduled_fixture_team_payloads(event_records.values())
+            team_registry_summary["fixtures_seen"] = len(registry_fixtures)
+            teams_seen = 0
+            resolved = 0
+            conflicts = 0
+            provisional = 0
+            memberships = 0
+            for fixture in registry_fixtures:
+                teams_seen += 2
+                result = await _ensure_espn_team_lifecycle(
+                    client,
+                    fixture["namespace"],
+                    fixture["home_team_payload"],
+                    fixture["away_team_payload"],
+                    fixture["kickoff_at"],
+                    ratings_map=identity_context,
+                )
+                for side in ("home", "away"):
+                    identity = (result or {}).get(side)
+                    if not identity:
+                        continue
+                    if identity.get("identity_conflict"):
+                        conflicts += 1
+                        continue
+                    if identity.get("team_id"):
+                        resolved += 1
+                    if identity.get("identity_method") == "provisional_name":
+                        provisional += 1
+                    if identity.get("membership"):
+                        memberships += 1
+            team_registry_summary.update({
+                "teams_seen": teams_seen,
+                "identities_resolved": resolved,
+                "identity_conflicts": conflicts,
+                "provisional_identities": provisional,
+                "domestic_memberships_seen": memberships,
+            })
+        except Exception as exc:
+            # Registry failures are isolated from fixture synchronization and
+            # never turn a valid prediction/learning tick into a failure.
+            team_registry_summary["status"] = "degraded"
+            team_registry_summary["errors"] = 1
+            print("DFIS_TEAM_REGISTRY_TICK_ERROR", {
+                "error": f"{type(exc).__name__}: {str(exc)[:180]}",
+            }, flush=True)
+        print("DFIS_TEAM_REGISTRY", team_registry_summary, flush=True)
+
         # The large historical refresh runs once in the Rome midnight window,
         # only after every scoreboard source succeeded and no live match is active.
         # Ordinary match updates reuse the same complete, write-through cache.
@@ -9981,6 +10246,7 @@ async def _run_tick_impl():
                     and nightly_maintenance_result.get("status") == "completed"
                 ),
                 "nightly_maintenance": nightly_maintenance_result,
+                "team_registry": team_registry_summary,
                 "matches_scanned": scanned_count,
                 "triggered_count": 0,
                 "error_count": len(errors),
@@ -10094,6 +10360,7 @@ async def _run_tick_impl():
             "scheduler_only": False,
             "heavy_data_loaded": True,
             "nightly_maintenance": nightly_maintenance_result,
+            "team_registry": team_registry_summary,
             "matches_scanned": scanned_count,
             "due_matches": len(full_due_ids),
             "triggered_count": len(triggered_events),

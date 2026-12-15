@@ -73,3 +73,62 @@ def observed_name_matches_identity(
     if not observed or not canonical:
         return False
     return canonical_team_key(observed, aliases) == canonical_team_key(canonical, aliases)
+
+
+
+def scheduled_fixture_team_payloads(event_records: Any) -> list[dict]:
+    """Extract namespaced home/away provider teams from scoreboard event rows.
+
+    This is metadata-only input for the identity registry. It does not infer a
+    team's strength or treat a cup/UEFA competition as domestic-tier evidence.
+    """
+    fixtures: list[dict] = []
+    for item in event_records or []:
+        if not isinstance(item, Mapping):
+            continue
+        namespace = str(item.get("league_slug") or "").strip()
+        event = item.get("event") or {}
+        if not namespace or not isinstance(event, Mapping):
+            continue
+        competitions = event.get("competitions") or []
+        if not isinstance(competitions, list) or not competitions:
+            continue
+        competition = competitions[0] if isinstance(competitions[0], Mapping) else {}
+        competitors = competition.get("competitors") or []
+        if not isinstance(competitors, list) or len(competitors) < 2:
+            continue
+
+        valid = []
+        for candidate in competitors:
+            if not isinstance(candidate, Mapping):
+                continue
+            team = candidate.get("team") or {}
+            if not isinstance(team, Mapping):
+                continue
+            provider_id = str(team.get("id") or "").strip()
+            display_name = str(team.get("displayName") or team.get("name") or "").strip()
+            if provider_id and display_name:
+                valid.append((candidate, dict(team)))
+
+        if len(valid) < 2:
+            continue
+        home = next((row for row in valid if str(row[0].get("homeAway") or "").lower() == "home"), None)
+        away = next((row for row in valid if str(row[0].get("homeAway") or "").lower() == "away"), None)
+        if home is None or away is None or home is away:
+            home, away = valid[0], valid[1]
+        if str(home[1].get("id")) == str(away[1].get("id")):
+            continue
+
+        state = item.get("state") or {}
+        kickoff_at = event.get("date") or competition.get("date") or (
+            state.get("match_date") if isinstance(state, Mapping) else None
+        )
+        if not kickoff_at:
+            continue
+        fixtures.append({
+            "namespace": namespace,
+            "home_team_payload": home[1],
+            "away_team_payload": away[1],
+            "kickoff_at": kickoff_at,
+        })
+    return fixtures
