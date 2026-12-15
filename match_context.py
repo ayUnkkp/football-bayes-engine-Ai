@@ -1,7 +1,8 @@
 """Conservative pre-match context modifiers using already stored DFIS data."""
 import math
+import re
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 
 def _number(value: Any) -> Optional[float]:
@@ -249,17 +250,15 @@ def calculate_pre_match_injury_adjustment(
                 # 0.72 is the profile builder's neutral/replacement fallback.
                 return max(0.0, min(1.0, (value - 0.72) / 0.38))
 
-            attack_parts = [
-                (score_gap("attack"), 0.45),
-                (score_gap("creation"), 0.25),
-                (score_gap("finishing"), 0.20),
-                (score_gap("progression"), 0.10),
+            attack_dimensions = (
+                ("attack", 0.45), ("creation", 0.25),
+                ("finishing", 0.20), ("progression", 0.10),
+            )
+            usable_attack = [
+                (score_gap(dimension), weight)
+                for dimension, weight in attack_dimensions
+                if _number(profile.get(dimension)) is not None
             ]
-            usable_attack = [(v, w) for v, w in attack_parts if _number(profile.get(
-                {"attack": "attack", "creation": "creation", "finishing": "finishing", "progression": "progression"}[
-                    next(k for k, v0 in (("attack", 0.45), ("creation", 0.25), ("finishing", 0.20), ("progression", 0.10)) if v0 == w)
-                ]
-            )) is not None]
             attack_quality = (
                 sum(v * w for v, w in usable_attack) / sum(w for _, w in usable_attack)
                 if usable_attack else 0.0
