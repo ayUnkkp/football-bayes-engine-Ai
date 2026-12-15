@@ -10672,7 +10672,7 @@ async def _run_tick_impl():
         state_resp = await client.get(
             f"{SUPABASE_URL}/rest/v1/matches_history",
             params={
-                "select": "match_id,match_date,status,home_score,away_score,last_pred_at,lineup_confirmed,is_learned,home_logo_url,away_logo_url,league_logo_url",
+                "select": "match_id,match_date,status,home_score,away_score,last_pred_at,lineup_confirmed,is_learned,home_logo_url,away_logo_url,league_logo_url,round_label",
                 "order": "match_date.desc",
                 "limit": "500",
             },
