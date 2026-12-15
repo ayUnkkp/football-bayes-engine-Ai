@@ -362,6 +362,8 @@
     let currentFilter = "ALL";
     let selectedMatchDate = getLocalDayKey(new Date());
     let showArchivedHistory = false;
+    // 仅控制赛事分组的展开状态；比赛数据、排序和预测状态不受影响。
+    const collapsedCompetitionGroups = new Set();
     let mobileDetailOpen = false;
     let probChartInstance = null;
     let probChartDataContext = null;
@@ -2059,6 +2061,61 @@
       `;
     }
 
+    function renderCompetitionGroupsHTML(matches, sectionKey) {
+      const groups = new Map();
+      for (const match of (matches || [])) {
+        const leagueName = String(match?.league || "其他赛事").trim() || "其他赛事";
+        const leagueKey = leagueName.toLocaleLowerCase();
+        if (!groups.has(leagueKey)) {
+          groups.set(leagueKey, { name: leagueName, matches: [] });
+        }
+        groups.get(leagueKey).matches.push(match);
+      }
+
+      return [...groups.entries()].map(([leagueKey, group]) => {
+        const stateKey = encodeURIComponent(`${sectionKey}:${leagueKey}`);
+        const collapsed = collapsedCompetitionGroups.has(stateKey);
+        const firstWithLogo = group.matches.find(match => match?.league_logo_url) || group.matches[0];
+        const logoHTML = footballCompetitionLogoHTML(
+          firstWithLogo?.league_logo_url,
+          group.name,
+          "w-5 h-5"
+        );
+        const cardsHTML = collapsed
+          ? ""
+          : `<div class="space-y-2.5 mt-2.5">${group.matches.map(renderMatchCardHTML).join("")}</div>`;
+
+        return `
+          <div class="space-y-0">
+            <button type="button"
+                    data-group-key="${stateKey}"
+                    onclick="toggleCompetitionGroup(this.dataset.groupKey)"
+                    aria-expanded="${!collapsed}"
+                    class="w-full px-3 py-2.5 rounded-xl bg-slate-800/85 hover:bg-slate-800 border border-slate-700/80 text-left flex items-center justify-between gap-3 transition touch-manipulation">
+              <span class="flex items-center gap-2 min-w-0">
+                ${logoHTML}
+                <span class="text-sm font-semibold text-slate-200 truncate">${group.name}</span>
+                <span class="shrink-0 text-[11px] text-slate-400">${group.matches.length} 场</span>
+              </span>
+              <span class="shrink-0 text-xs text-slate-400">${collapsed ? "展开 ▼" : "收起 ▲"}</span>
+            </button>
+            ${cardsHTML}
+          </div>
+        `;
+      }).join("");
+    }
+
+    function toggleCompetitionGroup(groupKey) {
+      const key = String(groupKey || "");
+      if (!key) return;
+      if (collapsedCompetitionGroups.has(key)) {
+        collapsedCompetitionGroups.delete(key);
+      } else {
+        collapsedCompetitionGroups.add(key);
+      }
+      renderMatchList();
+    }
+
     function renderMatchList() {
       const box = document.getElementById("matchList");
       renderMatchDateScroller();
@@ -2085,13 +2142,13 @@
       }
 
       const activeListHTML = activeOrRecent.length
-        ? activeOrRecent.map(renderMatchCardHTML).join("")
+        ? renderCompetitionGroupsHTML(activeOrRecent, "active")
         : `<div class="text-xs text-slate-400 p-4 rounded-xl bg-slate-900/70 border border-slate-800">近 24 小时内暂无符合该筛选的比赛</div>`;
 
       let archiveSectionHTML = "";
       if (archivedOlder.length > 0) {
         const archiveItemsHTML = showArchivedHistory
-          ? `<div class="space-y-2.5 mt-2.5">${archivedOlder.map(renderMatchCardHTML).join("")}</div>`
+          ? `<div class="mt-2.5">${renderCompetitionGroupsHTML(archivedOlder, "archive")}</div>`
           : "";
 
         archiveSectionHTML = `
