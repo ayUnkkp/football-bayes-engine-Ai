@@ -37,6 +37,17 @@ class CompetitionRoundLabelTests(unittest.TestCase):
             "16强 · 次回合",
         )
 
+    def test_round_label_can_be_read_from_summary_header(self):
+        summary_header = {
+            "competitions": [
+                {"notes": [{"headline": "Round of 16"}]}
+            ]
+        }
+        self.assertEqual(
+            extract_cup_round_label(summary_header, "ita.coppa_italia"),
+            "16强",
+        )
+
     def test_unknown_round_is_not_guessed(self):
         event = {"competitions": [{"notes": [{"headline": "Cup match"}]}]}
         self.assertIsNone(extract_cup_round_label(event, "ita.coppa_italia"))
