@@ -93,7 +93,7 @@ class GlobalEloTests(unittest.TestCase):
             1.41, 1.12, "Arosa", "Atletico Madrid", data,
             target_date="2026-12-15T20:00:00+00:00",
             current_league_overrides={
-                "Arosa": "segunda federacion",
+                "Arosa SC": "segunda federacion",
                 "Atletico Madrid": "la liga",
             },
         )
@@ -124,7 +124,7 @@ class GlobalEloTests(unittest.TestCase):
             1.4, 1.2, "Arosa", "Atletico Madrid", data,
             target_date="2026-12-15T20:00:00+00:00",
             current_league_overrides={
-                "Arosa": "segunda federacion", "Atletico Madrid": "la liga",
+                "Atletico Madrid": "la liga",
             },
         )
         self.assertFalse(result["diagnostics"]["applied"])
