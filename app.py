@@ -2960,12 +2960,33 @@ def _lineup_log_rate_adjustment(
     lineup_self: Optional[LineupStrengthReport],
     lineup_opp: Optional[LineupStrengthReport],
 ) -> float:
-    """Apply the separate player-level XI quality matchup signal.
+    """Existing live-XI relative-strength adjustment; kept unchanged for in-play."""
+    if lineup_self is None and lineup_opp is None:
+        return 0.0
+    own = lineup_self or LineupStrengthReport(confidence=DataConfidence.MISSING.value)
+    opp = lineup_opp or LineupStrengthReport(confidence=DataConfidence.MISSING.value)
+    own_weights = (
+        (0.36, own.attack_index),
+        (0.26, own.creation_index),
+        (0.18, own.finishing_index),
+        (0.12, own.progression_index),
+    )
+    own_log = sum(weight * math.log(clamp(index, 0.75, 1.15)) for weight, index in own_weights)
+    # Opponent defensive-XI quality changes the same side's scoring hazard.
+    opp_def_log = -0.38 * math.log(clamp(opp.defense_index, 0.75, 1.15))
+    adjustment = _lineup_confidence_scale(own) * own_log + _lineup_confidence_scale(opp) * opp_def_log
+    return clamp(adjustment, -0.18, 0.18)
 
-    Relative rotation strength is already applied in match_context.py. This
-    function therefore uses only the reliability-shrunk cross-team player
-    profile indices, preventing the same rotation evidence from being counted
-    a second time.
+
+def _lineup_absolute_quality_log_rate_adjustment(
+    lineup_self: Optional[LineupStrengthReport],
+    lineup_opp: Optional[LineupStrengthReport],
+) -> float:
+    """Scheduled-only player-level XI quality matchup correction.
+
+    Relative rotation strength is already present in the base lambda. This
+    separate function consumes only observed cross-team player profiles and
+    is deliberately not called by the in-play hazard path.
     """
     if lineup_self is None and lineup_opp is None:
         return 0.0
@@ -2973,8 +2994,8 @@ def _lineup_log_rate_adjustment(
     opp = lineup_opp or LineupStrengthReport(confidence=DataConfidence.MISSING.value)
     own_attack = clamp(float(own.absolute_attack_index or 1.0), 0.85, 1.15)
     opp_defense = clamp(float(opp.absolute_defense_index or 1.0), 0.85, 1.15)
-    # Small, symmetric, neutral-centred correction. The indices have already
-    # been shrunk for profile coverage and reliability.
+    # Small, symmetric, neutral-centred correction. Indices are already
+    # shrunk toward one according to player coverage and profile reliability.
     adjustment = 0.24 * (math.log(own_attack) - math.log(opp_defense))
     return clamp(adjustment, -0.08, 0.08)
 
@@ -7625,8 +7646,8 @@ async def execute_single_match_update(
             # The base lambda already contains the relative-to-own-XI rotation
             # modifier from match_context.py. Apply only the independent
             # player-profile matchup correction here.
-            lineup_abs_log_h = _lineup_log_rate_adjustment(lineup_h, lineup_a)
-            lineup_abs_log_a = _lineup_log_rate_adjustment(lineup_a, lineup_h)
+            lineup_abs_log_h = _lineup_absolute_quality_log_rate_adjustment(lineup_h, lineup_a)
+            lineup_abs_log_a = _lineup_absolute_quality_log_rate_adjustment(lineup_a, lineup_h)
             adj_h = round(adj_h * math.exp(lineup_abs_log_h), 3)
             adj_a = round(adj_a * math.exp(lineup_abs_log_a), 3)
             calibration = (ratings_map or {}).get("_scoreline_calibration", {})
@@ -7711,8 +7732,8 @@ async def execute_single_match_update(
             extra["lineup_attack_index_a"] = round(lineup_a.attack_index, 4)
             extra["lineup_defense_index_h"] = round(lineup_h.defense_index, 4)
             extra["lineup_defense_index_a"] = round(lineup_a.defense_index, 4)
-            extra["lineup_rate_adjustment_log_h"] = round(_lineup_log_rate_adjustment(lineup_h, lineup_a), 5)
-            extra["lineup_rate_adjustment_log_a"] = round(_lineup_log_rate_adjustment(lineup_a, lineup_h), 5)
+            extra["lineup_rate_adjustment_log_h"] = round(_lineup_absolute_quality_log_rate_adjustment(lineup_h, lineup_a), 5)
+            extra["lineup_rate_adjustment_log_a"] = round(_lineup_absolute_quality_log_rate_adjustment(lineup_a, lineup_h), 5)
             extra["lineup_confidence_h"] = lineup_h.confidence
             extra["lineup_confidence_a"] = lineup_a.confidence
             # The full distribution is consumed here; do not duplicate it inside every persisted snapshot.
