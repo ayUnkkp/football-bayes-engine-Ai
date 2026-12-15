@@ -7980,6 +7980,8 @@ async def execute_single_match_update(
         return None
     comp = comps[0]
     round_label = extract_cup_round_label(ev, league_slug)
+    if not round_label and isinstance(prefetched_summary, dict):
+        round_label = extract_cup_round_label(prefetched_summary.get("header") or {}, league_slug)
     competitors = comp.get("competitors") or []
     if len(competitors) < 2:
         return None
