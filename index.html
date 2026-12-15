@@ -291,6 +291,11 @@
                 class="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition touch-manipulation">
           刷新数据
         </button>
+        <button type="button" id="announcementButton" onclick="openAnnouncementModal()"
+                class="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full border border-amber-400/60 bg-amber-400/15 text-amber-500 text-base font-black shadow-sm hover:bg-amber-400/25 active:scale-95 transition touch-manipulation"
+                title="查看更新公告与重要说明" aria-label="查看更新公告与重要说明">
+          !
+        </button>
       </div>
     </header>
 
@@ -3888,13 +3893,65 @@
         </div>
         <div class="rounded-xl border border-slate-700 bg-slate-950/70 p-3">
           <div class="text-xs text-slate-400">内部构建编号</div>
-          <div class="mt-1 font-mono text-lg font-bold tracking-wide text-sky-300">DFIS-20261215.07</div>
+          <div class="mt-1 font-mono text-lg font-bold tracking-wide text-sky-300">DFIS-20261215.08</div>
         </div>
-        <div class="rounded-xl border border-slate-700 bg-slate-950/70 p-3"><div class="text-xs text-slate-400">本次更新</div><div class="mt-1 text-sm font-medium text-slate-200">球队与联赛标识展示、球队身份匹配及赛事排序体验优化；修复比赛时间线与移动端详情交互，并改进明亮模式可读性。</div><div class="mt-2 text-xs text-slate-400">预测引擎：本次未变更</div></div><p class="text-xs leading-relaxed text-slate-400">每次发布新前端版本时都会更新内部构建编号。刷新后点击顶部版本标识，即可确认当前加载的版本。</p>
+        <div class="rounded-xl border border-slate-700 bg-slate-950/70 p-3"><div class="text-xs text-slate-400">本次更新</div><div class="mt-1 text-sm font-medium text-slate-200">新增可滑动赛事日期选择；改进球队与联赛标识、赛事排序及移动端交互；增加可重复查看的更新公告与数据覆盖说明。</div><div class="mt-2 text-xs text-slate-400">预测引擎：本次未变更</div></div><p class="text-xs leading-relaxed text-slate-400">每次发布新前端版本时都会更新内部构建编号。刷新后点击顶部版本标识，即可确认当前加载的版本。</p>
       </div>
       <button type="button" onclick="closeVersionInfo()" class="mt-5 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-200 hover:bg-slate-700">知道了</button>
     </section>
   </div>
+  <div id="announcementModal" class="hidden fixed inset-0 z-[11000] items-center justify-center bg-slate-950/75 backdrop-blur-sm p-3 sm:p-5"
+       role="dialog" aria-modal="true" aria-labelledby="announcementTitle" aria-describedby="announcementIntro"
+       aria-hidden="true" onclick="if(event.target===this) closeAnnouncementModal()">
+    <section class="w-full max-w-xl max-h-[88vh] overflow-y-auto custom-scroll rounded-2xl border border-slate-700 bg-slate-900 p-4 sm:p-6 shadow-2xl">
+      <div class="flex items-start justify-between gap-4">
+        <div class="min-w-0">
+          <div class="inline-flex items-center gap-1.5 rounded-full border border-sky-400/30 bg-sky-400/10 px-2.5 py-1 text-[11px] font-semibold text-sky-300">
+            DFIS · 重要公告
+          </div>
+          <h2 id="announcementTitle" class="mt-3 text-lg sm:text-xl font-bold text-white">更新说明与数据使用提示</h2>
+          <p id="announcementIntro" class="mt-1 text-xs text-slate-400">公告日期：2026 年 12 月 15 日</p>
+        </div>
+        <button type="button" onclick="closeAnnouncementModal()"
+                class="shrink-0 rounded-lg px-2.5 py-1.5 text-slate-400 hover:bg-slate-800 hover:text-white transition"
+                aria-label="关闭公告">✕</button>
+      </div>
+
+      <div class="mt-5 space-y-4 text-sm">
+        <section class="rounded-xl border border-slate-700 bg-slate-950/50 p-3.5 sm:p-4">
+          <h3 class="font-semibold text-white">本次更新</h3>
+          <ul class="mt-2 space-y-2 pl-4 list-disc text-slate-300 text-[13px] leading-relaxed">
+            <li>赛事列表新增横向可滑动的日期栏，可查看已加载的历史比赛，并选择今天至未来 3 天的赛程。</li>
+            <li>日期筛选可与全部、滚球、未赛及完赛状态组合使用；选择历史日期时，当天比赛会直接显示。</li>
+            <li>继续优化球队与联赛标识、同时间赛事排序及移动端浏览体验。</li>
+          </ul>
+        </section>
+
+        <section class="rounded-xl border border-amber-400/40 bg-amber-400/10 p-3.5 sm:p-4">
+          <div class="flex items-center gap-2">
+            <span class="text-amber-400 text-base" aria-hidden="true">!</span>
+            <h3 class="font-semibold text-amber-300">数据覆盖提示：欧联杯 / 欧协联</h3>
+          </div>
+          <p class="mt-2 text-[13px] leading-relaxed text-slate-300">
+            目前欧联杯及欧协联的数据覆盖尚不完整，部分场次可能缺少足够的历史比赛样本、球队阵容信息或实时比赛统计；已获取的数据也可能存在延迟或字段缺失。因此，系统对这两项赛事的实力评估与概率输出暂不具备稳定的可靠性保障，相关结果请谨慎参考，不宜视为可靠结论。
+          </p>
+        </section>
+
+        <section class="rounded-xl border border-slate-700 bg-slate-950/50 p-3.5 sm:p-4">
+          <h3 class="font-semibold text-white">使用说明与免责</h3>
+          <p class="mt-2 text-[13px] leading-relaxed text-slate-300">
+            DFIS 展示的是基于当前可获取数据生成的统计估计，不代表比赛结果，也不保证预测准确。数据缺失、来源延迟、阵容变化及比赛中的突发事件均可能影响分析与概率。所有内容仅供信息参考，不构成投注建议或结果承诺；请勿将概率数值理解为确定性结论。
+          </p>
+        </section>
+      </div>
+
+      <button type="button" onclick="closeAnnouncementModal()"
+              class="mt-5 w-full rounded-xl bg-sky-600 px-4 py-3 text-sm font-semibold text-white hover:bg-sky-500 active:scale-[0.99] transition touch-manipulation">
+        我已了解
+      </button>
+    </section>
+  </div>
+
   <script>
     function showVersionInfo() {
       const modal = document.getElementById("versionInfoModal");
@@ -3908,6 +3965,63 @@
       modal.classList.add("hidden");
       modal.classList.remove("flex");
     }
+
+    // Changing this ID publishes a new announcement and makes it appear once to every user.
+    const DFIS_ANNOUNCEMENT_ID = "DFIS-20261215-DATA-COVERAGE-01";
+    const DFIS_ANNOUNCEMENT_STORAGE_KEY = "dfis_last_seen_announcement";
+
+    function openAnnouncementModal() {
+      const modal = document.getElementById("announcementModal");
+      if (!modal) return;
+      modal.classList.remove("hidden");
+      modal.classList.add("flex");
+      modal.setAttribute("aria-hidden", "false");
+      document.body.classList.add("overflow-hidden");
+    }
+
+    function closeAnnouncementModal() {
+      const modal = document.getElementById("announcementModal");
+      if (!modal) return;
+      modal.classList.add("hidden");
+      modal.classList.remove("flex");
+      modal.setAttribute("aria-hidden", "true");
+      document.body.classList.remove("overflow-hidden");
+      try {
+        localStorage.setItem(DFIS_ANNOUNCEMENT_STORAGE_KEY, DFIS_ANNOUNCEMENT_ID);
+      } catch (_) {}
+      const button = document.getElementById("announcementButton");
+      if (button) {
+        button.classList.remove("hidden");
+        button.classList.add("inline-flex");
+      }
+    }
+
+    function initializeAnnouncement() {
+      const button = document.getElementById("announcementButton");
+      let seenAnnouncement = "";
+      try {
+        seenAnnouncement = localStorage.getItem(DFIS_ANNOUNCEMENT_STORAGE_KEY) || "";
+      } catch (_) {}
+
+      if (seenAnnouncement !== DFIS_ANNOUNCEMENT_ID) {
+        openAnnouncementModal();
+        return;
+      }
+
+      if (button) {
+        button.classList.remove("hidden");
+        button.classList.add("inline-flex");
+      }
+    }
+
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape") {
+        const modal = document.getElementById("announcementModal");
+        if (modal && !modal.classList.contains("hidden")) closeAnnouncementModal();
+      }
+    });
+
+    initializeAnnouncement();
   </script>
 
 </body>
