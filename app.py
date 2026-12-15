@@ -6337,6 +6337,24 @@ def estimate_base_lambdas(
         for team, form in ((home_team, hf), (away_team, af))
         if form.get("latest_domestic_elo_league")
     }
+    # Estimate how much independent evidence supports the direction of the
+    # already-built lambda pair. This is used only when it conflicts with a
+    # verified tier prior; it does not change the form, lineup or ML models.
+    home_form_evidence = max(
+        float(form_result.get("home_form_reliability") or 0.0),
+        float(form_result.get("home_defence_reliability") or 0.0),
+    )
+    away_form_evidence = max(
+        float(form_result.get("away_form_reliability") or 0.0),
+        float(form_result.get("away_defence_reliability") or 0.0),
+    )
+    paired_form_evidence = math.sqrt(max(0.0, home_form_evidence * away_form_evidence))
+    paired_local_rating_evidence = math.sqrt(max(0.0, h_rel * a_rel))
+    base_goal_diff_confidence = max(
+        paired_form_evidence,
+        paired_local_rating_evidence,
+        min(0.65, max(0.0, float(h2h_reliability or 0.0))),
+    )
     elo_result = apply_global_elo_lambda_adjustment(
         lambda_home=lam_h,
         lambda_away=lam_a,
@@ -6346,6 +6364,10 @@ def estimate_base_lambdas(
         local_ratings=ratings_map or {},
         target_date=(match_context or {}).get("match_date"),
         current_league_overrides=current_league_overrides,
+        base_goal_diff_confidence=base_goal_diff_confidence,
+    )
+    matchup_context["global_elo_base_goal_diff_confidence"] = round(
+        base_goal_diff_confidence, 4
     )
     lam_h = float(elo_result["lambda_home"])
     lam_a = float(elo_result["lambda_away"])
