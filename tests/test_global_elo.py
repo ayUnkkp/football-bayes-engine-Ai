@@ -330,8 +330,14 @@ class GlobalEloTests(unittest.TestCase):
             1.50, 1.20, "Alpha United", "Beta FC", data,
             target_date="2024-08-20T00:00:00+00:00",
         )
-        self.assertTrue(result["diagnostics"]["applied"])
-        self.assertAlmostEqual(result["diagnostics"]["home_elo"], self.elo["teams"]["alpha fc"]["rating"], places=1)
+        diag = result["diagnostics"]
+        self.assertTrue(diag["applied"])
+        self.assertEqual(diag["home_elo_record_source"], "global_elo")
+        self.assertAlmostEqual(
+            diag["home_historical_elo"], self.elo["teams"]["alpha fc"]["rating"], places=1
+        )
+        self.assertLess(diag["home_elo"], diag["home_historical_elo"])
+        self.assertGreater(diag["home_elo"], 1500.0)
 
     def test_existing_local_rating_shrinks_duplicate_elo_signal(self):
         unshrunk = apply_global_elo_lambda_adjustment(
@@ -507,7 +513,13 @@ class LeaguePairAndFreshnessTests(unittest.TestCase):
         self.assertTrue(result["diagnostics"]["applied"])
         self.assertTrue(result["diagnostics"]["home_league_rebased"])
         self.assertEqual(result["diagnostics"]["home_current_league"], "championship")
-        self.assertAlmostEqual(result["diagnostics"]["home_elo"], 1515.0, places=1)
+        expected_reliability = (21.0 / 33.0) * math.exp(-21.0 / 900.0)
+        expected_home_elo = 1500.0 + 50.0 * expected_reliability - 35.0
+        self.assertAlmostEqual(
+            result["diagnostics"]["home_elo_sample_reliability"],
+            expected_reliability, places=4,
+        )
+        self.assertAlmostEqual(result["diagnostics"]["home_elo"], expected_home_elo, places=1)
         self.assertEqual(result["diagnostics"]["transition_bridge_matches"]["home"], 5)
         self.assertAlmostEqual(
             result["lambda_home"] + result["lambda_away"],
@@ -1006,10 +1018,14 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
         # the target fixture is a cup or a league match. It must move the
         # favourite's scoring mean up, reduce the underdog's, and may increase
         # the total expected-goals budget for a large mismatch.
-        self.assertLess(result["lambda_home"], 0.80)
+        self.assertLess(result["lambda_home"], 0.82)
+        self.assertEqual(diag["home_elo_record_source"], "global_elo")
+        self.assertGreater(diag["home_elo"], diag["home_historical_elo"])
+        # The old Zaragoza Elo is more than a year stale. Its deviation from
+        # baseline is therefore shrunk before the cross-league bridge is used.
         # No hard-coded 3.0 goal floor: the favourite's expected goals
         # follow the continuous Elo/bridge calibration for this strength gap.
-        self.assertGreater(result["lambda_away"], 2.40)
+        self.assertGreater(result["lambda_away"], 2.20)
         self.assertLess(result["lambda_away"], 2.80)
         self.assertNotIn("high_mismatch_favorite_lambda_floor", diag)
         self.assertNotIn("club_strength_floor_applied", diag)
