@@ -7,11 +7,14 @@
 - Improved match-list ordering stability when fixtures share the same kickoff time.
 - Fixed match timeline presentation and mobile match-detail interaction issues.
 - Improved light-mode text contrast, score-matrix readability, and prediction-panel colors.
-- Updated the website version badge and internal build identifier to `DFIS-20261215.07`.
+- Updated the website version badge and internal build identifier to `DFIS-20261215.08`.
 - Added a horizontally swipeable match-date selector above the fixture list, with the selected date retained across reloads.
 - Date navigation includes past dates available in the loaded match history and limits upcoming dates to the feed's three-day forecast window.
 - Combined date selection with the existing All / Live / Scheduled / Finished filters; selecting a past date keeps its matches visible instead of hiding them in the recent-history archive.
 - Date navigation changes only fixture-list filtering and does not alter prediction, learning, or match-data collection logic.
+- Added a versioned first-visit announcement dialog; each new announcement revision is shown once, can be dismissed, and remains accessible from the top-right exclamation button.
+- Added a data-coverage notice and usage disclaimer for the UEFA Europa League and UEFA Conference League, clarifying that historical samples, lineup information, and live statistics may be incomplete or delayed.
+- Updated the internal diagnostic build identifier to `DFIS-20261215.08`.
 
 ### Compatibility
 - This is a website release label. It does not by itself assert that every backend prediction, learning, or live-update change has passed production validation.
