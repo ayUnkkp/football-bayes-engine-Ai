@@ -5521,6 +5521,7 @@ def _prematch_report_contains_live_timeline(text: str) -> bool:
     """Reject live-match narration in reports generated before kickoff."""
     content = re.sub(r"\s+", "", str(text or ""))
     forbidden_patterns = (
+        r"哨响",
         r"开场哨",
         r"主裁判.{0,12}(吹响|鸣响|宣布)开场",
         r"比赛(已经|正式)?开始",
