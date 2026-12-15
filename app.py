@@ -5305,6 +5305,27 @@ def _extract_prior_stage_digest(match_snaps: List[dict]) -> str:
     return "\n".join(digests[-4:]) if digests else "暂无历史阶段判断记录"
 
 
+def _prematch_report_contains_live_timeline(text: str) -> bool:
+    """Reject live-match narration in reports generated before kickoff."""
+    content = re.sub(r"\\s+", "", str(text or ""))
+    forbidden_patterns = (
+        r"开场哨",
+        r"主裁判.{0,12}(吹响|鸣响|宣布)开场",
+        r"比赛(已经|正式)?开始",
+        r"比赛正在进行",
+        r"双方正在(试探|攻防|交锋|展开)",
+        r"场上(比分|局势|形势)",
+        r"上半场",
+        r"下半场",
+        r"比赛来到第?\\d+分钟",
+        r"第\\d+分钟",
+        r"易边再战",
+        r"终场哨",
+        r"全场比赛结束",
+    )
+    return any(re.search(pattern, content) for pattern in forbidden_patterns)
+
+
 def _format_time_to_kickoff_hint(match_date_str: str) -> str:
     ko_dt = _parse_iso_utc(match_date_str)
     diff_secs = (ko_dt - datetime.now(timezone.utc)).total_seconds()
@@ -5434,11 +5455,24 @@ async def generate_narrative_analysis_with_ai(
     if not GEMINI_API_KEY:
         return build_fallback("NO_GEMINI_KEY")
 
+    prematch_timeline_rule = ""
+    if mode in ("PREMATCH_INITIAL", "PREMATCH_INTEL", "PREMATCH_6H", "LINEUP"):
+        prematch_timeline_rule = (
+            "【最高优先级：严格锁定赛前时间线】当前报告生成阶段为赛前/首发阶段，比赛尚未开球。"
+            "严禁写成直播、现场报道或赛中复盘；严禁声称主裁判已吹响开场哨、比赛已经开始、"
+            "双方正在场上试探/攻防、当前场上比分、上半场/下半场、比赛分钟、终场等任何已发生的赛事情节。"
+            "不得把赛前的预计战术写成已经发生的场面。只能使用已提供的历史比赛、伤停、训练、"
+            "新闻和首发资料；谈及本场只能使用将来时或条件式，例如‘预计开场后’、‘若采取高位压迫’。"
+            "如果没有可靠的赛前信息，就明确说明资料有限，不得补写现场剧情。\\n"
+        )
+
     common_ban_rule = (
         "【铁律1：绝对说人话】在 ===LONG===、===SHORT===、===SUB=== 的正文里，严禁出现任何数学或统计建模术语（绝对不准出现“泊松”、“负二项”、“λ”、“lambda”、“期望进球”、“预期进球值”、“proxy_xg”、“Dixon-Coles”、“危险率”、“参数”、“乘数”、“收敛”、“方差”、“概率分布”、“SPD”等词），把概率升降与场面优劣用日常资深球迷聊球的口吻自然展开。\n"
         "【铁律2：严禁张冠李戴】只能依据下方提供的数据与线索分析，绝对不准把新闻里提到的对手主帅或转会传闻球员安到本队头上！若某条新闻与本队无关，直接忽略。\n"
         "【铁律3：战绩以官方档案为准】所有历史比赛的胜负与比分必须100%以官方记录为准，严禁采信英文新闻标题里的主客场数字顺序。"
     )
+    if prematch_timeline_rule:
+        common_ban_rule = prematch_timeline_rule + common_ban_rule
 
     mod_calibration_rule = (
         "【===MOD=== 战力量化刻度标准（必须严格执行）】\n"
@@ -5725,6 +5759,19 @@ async def generate_narrative_analysis_with_ai(
     long_txt, short_txt, sub_txt, mods = parse_delimited_ai_output(raw_text)
     if not long_txt:
         return build_fallback(f"PARSE_EMPTY:{status_tag}")
+
+    # Prompt instructions alone are not a guarantee. Enforce the timeline
+    # boundary after generation so a pre-kickoff report cannot publish invented
+    # live commentary even when the model ignores the prompt.
+    if mode in ("PREMATCH_INITIAL", "PREMATCH_INTEL", "PREMATCH_6H", "LINEUP"):
+        generated_text = "\\n".join((long_txt, short_txt, sub_txt))
+        if _prematch_report_contains_live_timeline(generated_text):
+            print("DFIS_AI_REPORT_TIMELINE_REJECTED", {
+                "mode": mode,
+                "stage_label": stage_label,
+                "reason": "live_narrative_in_prematch_report",
+            }, flush=True)
+            return build_fallback("PREMATCH_TIMELINE_REJECTED")
 
     return long_txt, short_txt, sub_txt, mods, status_tag
 
