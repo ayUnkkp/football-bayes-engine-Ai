@@ -1,5 +1,20 @@
 # DFIS Changelog
 
+## V3.9.0 Beta — 2026-12-15
+
+### Changed
+- Improved team and competition identity presentation, including crest/logo display and alias matching.
+- Improved match-list ordering stability when fixtures share the same kickoff time.
+- Fixed match timeline presentation and mobile match-detail interaction issues.
+- Improved light-mode text contrast, score-matrix readability, and prediction-panel colors.
+- Updated the website version badge and internal build identifier to `DFIS-20261215.07`.
+
+### Compatibility
+- This is a website release label. It does not by itself assert that every backend prediction, learning, or live-update change has passed production validation.
+- Existing prediction and match data are not intentionally migrated or rewritten by this version-label update.
+
+## Previous release
+
 ## V3.8.0C Beta — 2026-12-15
 
 ### Changed
@@ -8,14 +23,11 @@
 - Recolored the 8+ tail-probability panel and the DFIS combined-prediction panel for light mode.
 - Updated the frontend version badge and internal build identifier to `DFIS-20261215.05`.
 
-### Compatibility
-- No prediction-engine, Poisson, Bayesian, ELO, machine-learning, in-play update, or post-match learning logic was changed in this release.
-- Dark-mode styling and page layout/interaction behavior were intended to remain unchanged.
-
 ## Versioning policy
 
 - Numeric version: `MAJOR.MINOR.PATCH`.
-- Letter suffix: release iteration within the same numeric version.
-- `A`: initial release; `B`: feature iteration; `C`: UI/experience iteration; `D`: stability/maintenance iteration.
-- UI and prediction-engine versions are tracked separately. A UI-only release must not imply a prediction-engine version change.
-- Increment the numeric version when the scope moves to a new feature/minor release or a major architecture/algorithm release; do not use letter suffixes as a substitute for numeric version changes.
+- Use a plain numeric version for a stable release.
+- Use `Alpha` for early experimental builds, `Beta` for public testing, and `RC` for release candidates.
+- Letter suffixes such as `A`, `B`, or `C` may identify iterations within the same numeric version when that is clearer than a new patch number.
+- Choose the format that reflects the release stage; do not append a letter or stage label mechanically.
+- The website displays one user-facing website version. Internal build identifiers are diagnostic metadata, not a second version number.
