@@ -1444,7 +1444,6 @@ def apply_global_elo_lambda_adjustment(
     # reliability into the prior weight a second time. The remaining pair
     # confidence represents only current-division label freshness; missing
     # labels do not erase a valid historical match-network connection.
-    team_pair_confidence = 1.0
     pair_confidence = 1.0
     home_league_freshness = league_assignment_confidence["home"]
     away_league_freshness = league_assignment_confidence["away"]
@@ -1819,6 +1818,7 @@ def apply_global_elo_lambda_adjustment(
         ),
         "base_goal_difference": round(base_goal_diff, 4),
         "target_goal_difference": round(target_goal_diff, 4),
+        "pair_blend_confidence": round(pair_confidence, 4),
         "club_strength_blend_weight": round(tier_goal_diff_blend_weight, 4),
         "cup_goal_diff_blend_weight": round(tier_goal_diff_blend_weight, 4),
         "tier_prior_conflict_discount": round(tier_prior_conflict_discount, 4),
