@@ -10960,8 +10960,9 @@ async def _run_tick_impl():
         # This keeps new scores/statuses visible without loading snapshots, ratings or ML archives.
         lightweight_rows = []
         for match_id, item in event_records.items():
-            if match_id in full_due_ids:
-                continue
+            # Persist provider facts for every fixture before any expensive model,
+            # lineup-detail or post-match learning work. A due prediction must not
+            # delay the visible score/status/clock facts it was triggered by.
             state = item["state"]
             prev = state_map.get(match_id)
             changed = not prev or any(
@@ -11085,9 +11086,32 @@ async def _run_tick_impl():
                 except Exception as patch_exc:
                     errors.append(f"learning retry throttle {match_id} err: {type(patch_exc).__name__}")
 
-        # Due event updates only. Non-due fixtures have already been synchronized above.
+        # Process the most time-sensitive facts first. All scoreboard facts have
+        # already been persisted above, so this ordering only prioritizes expensive
+        # detail/prediction work; it does not change model inputs or update cadence.
+        def _due_match_priority(match_id: str):
+            item = event_records.get(match_id) or {}
+            state = item.get("state") or {}
+            prev = state_map.get(match_id) or {}
+            status = str(state.get("status") or "").upper()
+            prev_status = str(prev.get("status") or "").upper()
+            score_changed = (
+                str(state.get("home_score")) != str(prev.get("home_score"))
+                or str(state.get("away_score")) != str(prev.get("away_score"))
+            )
+            status_changed = status != prev_status
+            if score_changed or status_changed:
+                return (0, match_id)
+            if match_id in lineup_poll_ids:
+                return (1, match_id)
+            if status in ("IN_PLAY", "PAUSED"):
+                return (2, match_id)
+            if status == "FINISHED":
+                return (3, match_id)
+            return (4, match_id)
+
         # A queued manual request takes over after the current match completes.
-        for match_id in sorted(full_due_ids):
+        for match_id in sorted(full_due_ids, key=_due_match_priority):
             if _match_update_gate.manual_pending:
                 return _yield_tick_for_manual_update()
             item = event_records.get(match_id)
