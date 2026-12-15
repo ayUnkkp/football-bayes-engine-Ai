@@ -948,6 +948,14 @@ def apply_global_elo_lambda_adjustment(
         if len(set(values)) == 1
     }
 
+    def current_override_for(team_name: str) -> str:
+        exact_key = normalize_team_key(team_name)
+        return (
+            current_overrides.get(exact_key)
+            or core_current_overrides.get(normalize_team_identity_key(team_name))
+            or ""
+        )
+
     local_lookup = build_team_record_lookup(local_ratings, aliases=aliases)
     core_local_groups: Dict[str, list[Any]] = {}
     for key, value in local_lookup.items():
@@ -1051,10 +1059,10 @@ def apply_global_elo_lambda_adjustment(
     )
     # A fresh current division may fill a missing Elo league label. It does not
     # pretend that the club had historical results in that division.
-    home_historical_league = home_record_league or current_overrides.get(home_key, "")
-    away_historical_league = away_record_league or current_overrides.get(away_key, "")
-    home_current_league = current_overrides.get(home_key) or home_historical_league
-    away_current_league = current_overrides.get(away_key) or away_historical_league
+    home_historical_league = home_record_league or current_override_for(home_team)
+    away_historical_league = away_record_league or current_override_for(away_team)
+    home_current_league = current_override_for(home_team) or home_historical_league
+    away_current_league = current_override_for(away_team) or away_historical_league
     home_rebased = home_current_league != home_historical_league
     away_rebased = away_current_league != away_historical_league
 
@@ -1087,8 +1095,8 @@ def apply_global_elo_lambda_adjustment(
     league_assignment_age_days: Dict[str, Optional[float]] = {}
     league_assignment_source: Dict[str, str] = {}
     for side, record, override, historical_league in (
-        ("home", home_record, current_overrides.get(home_key), home_historical_league),
-        ("away", away_record, current_overrides.get(away_key), away_historical_league),
+        ("home", home_record, current_override_for(home_team), home_historical_league),
+        ("away", away_record, current_override_for(away_team), away_historical_league),
     ):
         if override:
             league_assignment_confidence[side] = 1.0
@@ -1145,7 +1153,7 @@ def apply_global_elo_lambda_adjustment(
     # historical pair link through the known domestic pyramid. Never infer a
     # current tier from a stale historical label alone.
     both_current_assignments_fresh = bool(
-        current_overrides.get(home_key) and current_overrides.get(away_key)
+        current_override_for(home_team) and current_override_for(away_team)
     )
     home_tier_info = _league_tier_info(home_current_league)
     away_tier_info = _league_tier_info(away_current_league)
@@ -1232,7 +1240,9 @@ def apply_global_elo_lambda_adjustment(
         bridge_support = _widest_league_bridge_support(
             historical_league, current_league, pair_counts
         )
-        verified_current_tier_transition = bool(current_overrides.get(team_key)) and _same_country_tier_pair(
+        verified_current_tier_transition = bool(current_override_for(
+            home_team if side == "home" else away_team
+        )) and _same_country_tier_pair(
             historical_league, current_league
         )
         if bridge_support <= 0:
@@ -1361,7 +1371,9 @@ def apply_global_elo_lambda_adjustment(
         if current != historical and current_offset is None:
             current_key = home_key if display_side == "home" else away_key
             verified_tier_transition = (
-                bool(current_overrides.get(current_key))
+                bool(current_override_for(
+                    home_team if display_side == "home" else away_team
+                ))
                 and _same_country_tier_pair(historical, current)
             )
             if verified_tier_transition or network_connected:
