@@ -1005,11 +1005,15 @@
           const groups = await fetchSnapshotsForMatchIds(batch.map(m => m.match_id));
           for (const match of batch) {
             const snaps = groups[match.match_id] || [];
-            checkedIds.add(match.match_id);
             if (!snaps.length) {
+              // A match can become FINISHED before its FULLTIME snapshot is
+              // persisted. Do not mark it permanently checked: retry on the
+              // next dashboard sync so this newly finished match enters stats.
+              checkedIds.delete(match.match_id);
               evaluations.delete(match.match_id);
               continue;
             }
+            checkedIds.add(match.match_id);
             const ev = evaluateFinishedMatch(match, snaps);
             if (ev.hasSnaps) evaluations.set(match.match_id, packHistoryEvaluation(match, ev));
             else evaluations.delete(match.match_id);
@@ -1242,9 +1246,14 @@
             lastFinishedDetailRenderKey = null;
             renderDetailPanel();
           }
+          const historyStatusLabel = historyStatsCache?.backfill?.status === "complete"
+            ? "历史统计已更新"
+            : historyStatsCache?.backfill?.status === "running"
+              ? "历史统计后台更新中"
+              : "历史统计读取中";
           document.getElementById("lastSyncText").textContent = partialSync
             ? `部分同步：${matchesError ? "比赛列表暂不可用，保留上次数据" : "比赛列表已更新"}；${snapshotsError ? "概率索引暂不可用，保留上次数据" : "概率索引已更新"} · ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`
-            : `${manual ? "比赛列表已同步" : "比赛列表自动同步"} · 历史统计后台更新中 · ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
+            : `${manual ? "比赛列表已同步" : "比赛列表自动同步"} · ${historyStatusLabel} · ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
           if (!uiStateRestored) restoreUiStateAfterRender();
           else saveUiState();
 
