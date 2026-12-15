@@ -1,5 +1,23 @@
 # DFIS Changelog
 
+## V4.01 — 2026-12-15
+
+### Stable release
+- Added explicit cup competition round labels to the fixture list for all currently scheduled cup-style competitions.
+- Added a nullable `round_label` field to `matches_history`; the scheduler updates it from ESPN event round/stage metadata when available.
+- Fixtures are grouped by competition and explicit round. Unknown rounds remain unlabelled rather than being inferred from dates or tournament format.
+- Added normalized Chinese labels for common knockout rounds, group/league phases, qualifying rounds and first/second legs.
+- Updated the internal frontend build identifier to `DFIS-20261215.14`.
+- This is display metadata only: prediction calculations, probability snapshots, team ratings, ELO, post-match learning and historical prediction data are unchanged.
+
+### Compatibility
+- ESPN does not expose a usable round label for every event. Coverage is therefore best-effort and source-dependent; missing values remain NULL.
+- The database migration is additive and does not rewrite existing match or prediction records.
+
+---
+
+# DFIS Changelog
+
 ## V4.00 — 2026-12-15
 
 ### Stable release
