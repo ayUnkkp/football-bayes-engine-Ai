@@ -202,6 +202,41 @@ class EspnTeamResolutionTests(unittest.TestCase):
             "malaga-1",
         )
 
+    def test_real_avila_never_matches_real_madrid_location_fragment(self):
+        payload = {"teams": [{"team": {
+            "id": "real-madrid",
+            "displayName": "Real Madrid",
+            "shortDisplayName": "Madrid",
+            "location": "Real",
+            "nickname": "Los Blancos",
+            "abbreviation": "RMA",
+        }}]}
+        self.assertEqual(
+            resolve_espn_team_id_from_payload(payload, "Real Ávila"),
+            "",
+        )
+
+    def test_provider_club_suffix_is_allowed_without_substring_guessing(self):
+        payload = {"teams": [{"team": {
+            "id": "real-avila",
+            "displayName": "Real Ávila CF",
+            "shortDisplayName": "Ávila CF",
+        }}]}
+        self.assertEqual(
+            resolve_espn_team_id_from_payload(payload, "Real Avila"),
+            "real-avila",
+        )
+
+    def test_ambiguous_suffix_matches_are_rejected(self):
+        payload = {"teams": [
+            {"team": {"id": "avila-cf", "displayName": "Real Ávila CF"}},
+            {"team": {"id": "avila-club", "displayName": "Real Ávila Club"}},
+        ]}
+        self.assertEqual(
+            resolve_espn_team_id_from_payload(payload, "Real Ávila"),
+            "",
+        )
+
 
 class GroupedCompetitionLookupTests(unittest.TestCase):
     def test_spanish_primera_federacion_probes_both_groups(self):
