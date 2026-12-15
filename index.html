@@ -3111,8 +3111,8 @@
 
               const meta = getMeta(s);
               const dyn = extractMatchDynamics(s);
-              const manualBadge = meta.is_manual_force
-                ? `<span class="px-1.5 py-0.5 rounded text-[10px] bg-purple-500/20 text-purple-300 border border-purple-500/40">手动测试·不占冷却</span>`
+              const manualBadge = meta.is_manual_force && !String(s.stage_label || "").includes("强制更新")
+                ? `<span class="px-1.5 py-0.5 rounded text-[10px] bg-purple-500/20 text-purple-300 border border-purple-500/40">⚡ 手动强制更新</span>`
                 : "";
               const clockTag = meta.clock_label
                 ? meta.clock_label
@@ -3486,17 +3486,31 @@
           const addMarker = (idx, marker) => {
             if (!marker) return;
             if (!markerGroups.has(idx)) markerGroups.set(idx, []);
-            markerGroups.get(idx).push(marker);
+            const group = markerGroups.get(idx);
+            // 同一快照同一种标记只显示一次，避免事件元数据重复造成双图标。
+            if (!group.some(item => item.icon === marker.icon)) group.push(marker);
           };
 
+          let lastManualForceAt = null;
           probChartDataContext.snaps.forEach((snap, sourceIdx) => {
             const meta = getMeta(snap);
             const events = Array.isArray(meta.new_events) ? meta.new_events : [];
+            const stageText = String(snap?.stage_label || "");
+            const isQuarterHourTick = /15\s*分钟|15分钟固定|固定节奏/.test(stageText) ||
+              meta.update_kind === "scheduled_15m" || meta.update_interval_minutes === 15;
 
-            // 普通自动更新是常规采样点，不在事件轴重复画标记；
-            // 只突出用户主动触发的强制更新，避免每个快照都堆一个圆圈。
+            // 15分钟固定节点使用独立时钟标记；普通后台采样仍不逐条标记。
+            if (isQuarterHourTick) {
+              addMarker(sourceIdx, { icon: "⏱️", color: "#0ea5e9" });
+            }
+
+            // 手动强制更新按5分钟窗口合并，只保留每组第一次标记，避免短时间连点挤满图表。
             if (meta.is_manual_force) {
-              addMarker(sourceIdx, { icon: "⚡", color: "#c084fc" });
+              const createdAt = new Date(snap?.created_at || 0).getTime();
+              if (!lastManualForceAt || !Number.isFinite(createdAt) || createdAt - lastManualForceAt >= 5 * 60 * 1000) {
+                addMarker(sourceIdx, { icon: "⚡", color: "#c084fc" });
+                if (Number.isFinite(createdAt) && createdAt > 0) lastManualForceAt = createdAt;
+              }
             }
 
             events.forEach((evItem) => {
@@ -3545,7 +3559,7 @@
             const point = pointElements[idx];
             if (!point) return;
             const x = point.x;
-            const visibleMarkers = markers.slice(0, 3);
+            const visibleMarkers = markers.slice(0, 2);
             const rowGap = 18;
             const firstY = chartArea.bottom + 18;
 
