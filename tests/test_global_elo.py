@@ -70,6 +70,49 @@ class GlobalEloCachePolicyTests(unittest.TestCase):
 
 
 class GlobalEloTests(unittest.TestCase):
+    def test_low_sample_team_elo_is_shrunk_toward_global_league_baseline(self):
+        data = {
+            "teams": {
+                "lower tier club": {
+                    "name": "Lower Tier Club", "rating": 1900.0,
+                    "team_rating": 1900.0, "league": "primera federacion",
+                    "matches": 2,
+                    "last_match_at": "2026-12-14T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-14T12:00:00+00:00",
+                },
+                "top tier club": {
+                    "name": "Top Tier Club", "rating": 1600.0,
+                    "team_rating": 1600.0, "league": "la liga",
+                    "matches": 180,
+                    "last_match_at": "2026-12-14T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-14T12:00:00+00:00",
+                },
+            },
+            "league_offsets": {},
+            "league_pair_cross_games": {},
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.50, 1.20, "Lower Tier Club", "Top Tier Club", data,
+            target_date="2026-12-15T20:00:00+00:00",
+            current_league_overrides={
+                "Lower Tier Club": "primera federacion",
+                "Top Tier Club": "la liga",
+            },
+        )
+        diag = result["diagnostics"]
+        low_reliability = 2.0 / 14.0 * math.exp(-8.0 / 900.0)
+        high_reliability = 180.0 / 192.0 * math.exp(-8.0 / 900.0)
+        self.assertAlmostEqual(diag["home_elo_sample_reliability"], low_reliability, places=4)
+        self.assertAlmostEqual(diag["away_elo_sample_reliability"], high_reliability, places=4)
+        expected_home_elo = 1500.0 + 400.0 * low_reliability
+        expected_away_elo = 1500.0 + 100.0 * high_reliability
+        self.assertAlmostEqual(diag["home_elo"], expected_home_elo, places=1)
+        self.assertAlmostEqual(diag["away_elo"], expected_away_elo, places=1)
+        self.assertLess(diag["home_elo"], 1600.0)
+        self.assertTrue(diag["same_country_tier_pair"])
+        self.assertLess(result["lambda_home"], 1.50)
+        self.assertGreater(result["lambda_away"], 1.20)
+
     def test_short_name_resolves_unique_legal_suffix_elo_record(self):
         data = {
             "teams": {
