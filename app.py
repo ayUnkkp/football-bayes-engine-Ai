@@ -3874,13 +3874,24 @@ async def fetch_team_recent_form(
         # from a cup fixture is therefore not assumed to be valid in every
         # domestic-tier namespace (notably esp.3). Resolve the club inside each
         # schedule namespace before requesting its recent results.
-        schedule_team_id = resolved_id
-        roster_verified = bool(schedule_team_id) if slg == league_slug else False
-        if slg != league_slug:
+        # A team ID supplied by the target fixture (or by another
+        # competition namespace) is NOT proof that the club belongs to this
+        # league. Only a successful exact-name lookup in this namespace can
+        # establish active-roster membership. The /all feed remains useful for
+        # cross-competition history, but its events are individually checked
+        # against competitor names below and never establish a domestic tier.
+        if slg == "all":
+            schedule_team_id = resolved_id
+            roster_verified = False
+        else:
             league_specific_id = await _resolve_espn_team_id(client, slg, team_name)
-            if league_specific_id:
-                schedule_team_id = league_specific_id
-                roster_verified = True
+            if not league_specific_id:
+                return slg, [], "", False
+            schedule_team_id = league_specific_id
+            roster_verified = bool(elo_league_for_schedule_slug(slg))
+
+        if not schedule_team_id:
+            return slg, [], "", False
 
         cache_key = f"{slg}:{schedule_team_id}"
         now_utc = datetime.now(timezone.utc)
