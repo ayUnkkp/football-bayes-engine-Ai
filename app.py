@@ -26,6 +26,10 @@ from learning_queue import finished_matches_pending_learning
 from comeback_momentum import comeback_features
 from lead_fragility import lead_fragility_features
 from snapshot_persistence import ensure_successful_writes
+from team_identity import (
+    build_team_alias_map, canonical_team_key, canonical_team_name,
+    merge_team_rating_rows,
+)
 from live_update_scheduler import select_automatic_live_update
 from player_performance import extract_player_match_performances, build_archived_player_profiles
 from global_elo import (build_global_elo_ratings, apply_global_elo_lambda_adjustment,
@@ -3746,7 +3750,10 @@ def compute_context_weighted_form_stats(
     elo_match_snapshots = elo_meta.get("match_snapshots") or {}
     alias_lookup = {
         normalize_team_key(alias): normalize_team_key(canonical)
-        for alias, canonical in elo_aliases.items()
+        for alias, canonical in {
+            **((ratings_map or {}).get("_team_aliases") or {}),
+            **elo_aliases,
+        }.items()
         if normalize_team_key(alias) and normalize_team_key(canonical)
     }
 
@@ -5945,9 +5952,12 @@ async def persist_learned_match(
             "already_learned": True,
         }
 
-    home_team = str(match_row.get("home_team") or "").strip()
-    away_team = str(match_row.get("away_team") or "").strip()
-    if not home_team or not away_team:
+    raw_home_team = str(match_row.get("home_team") or "").strip()
+    raw_away_team = str(match_row.get("away_team") or "").strip()
+    identity_aliases = (ratings_map or {}).get("_team_aliases") or {}
+    home_team = canonical_team_name(raw_home_team, identity_aliases)
+    away_team = canonical_team_name(raw_away_team, identity_aliases)
+    if not home_team or not away_team or canonical_team_key(home_team, identity_aliases) == canonical_team_key(away_team, identity_aliases):
         return None
 
     prematch_expected = _get_prematch_expected_goals(match_row, snaps)
@@ -6130,8 +6140,12 @@ def estimate_base_lambdas(
     lam_a = float(form_result["lambda_away"])
     context_result = apply_pre_match_context(
         lam_h, lam_a,
-        home_profile=(ratings_map or {}).get("_feature_profiles", {}).get(home_team),
-        away_profile=(ratings_map or {}).get("_feature_profiles", {}).get(away_team),
+        home_profile=(ratings_map or {}).get("_feature_profiles", {}).get(
+            canonical_team_name(home_team, (ratings_map or {}).get("_team_aliases") or {})
+        ),
+        away_profile=(ratings_map or {}).get("_feature_profiles", {}).get(
+            canonical_team_name(away_team, (ratings_map or {}).get("_team_aliases") or {})
+        ),
         all_profiles=(ratings_map or {}).get("_feature_profiles", {}),
         home_schedule=(match_context or {}).get("home_schedule"),
         away_schedule=(match_context or {}).get("away_schedule"),
@@ -6150,9 +6164,13 @@ def estimate_base_lambdas(
     form_h_def = float(form_result["home_defence_effective_factor"])
 
     elo_meta = (ratings_map or {}).get("_global_elo") or {}
+    team_aliases = {
+        **((ratings_map or {}).get("_team_aliases") or {}),
+        **(elo_meta.get("aliases") or {}),
+    }
     team_rating_lookup = build_team_record_lookup(
         ratings_map,
-        aliases=elo_meta.get("aliases") or {},
+        aliases=team_aliases,
     )
     hr = team_rating_lookup.get(normalize_team_key(home_team)) or {}
     ar = team_rating_lookup.get(normalize_team_key(away_team)) or {}
@@ -6204,8 +6222,15 @@ def estimate_base_lambdas(
         row_date = _parse_iso_utc(str(archived.get("match_date") or ""))
         if target_date is not None and (row_date is None or row_date >= target_date):
             continue
-        pair = {str(archived.get("home_team") or "").casefold(), str(archived.get("away_team") or "").casefold()}
-        if pair != {str(home_team).casefold(), str(away_team).casefold()}:
+        pair = {
+            canonical_team_key(archived.get("home_team"), team_aliases),
+            canonical_team_key(archived.get("away_team"), team_aliases),
+        }
+        target_pair = {
+            canonical_team_key(home_team, team_aliases),
+            canonical_team_key(away_team, team_aliases),
+        }
+        if pair != target_pair:
             continue
         fd = archived.get("feature_data") or {}
         # Require a genuine saved prematch expectation and a valid final score.
@@ -6218,8 +6243,8 @@ def estimate_base_lambdas(
     if h2h_n >= 2:
         weighted = []
         for archived, fd in h2h_rows:
-            old_home = str(archived.get("home_team") or "").casefold()
-            home_is_old_home = old_home == str(home_team).casefold()
+            old_home = canonical_team_key(archived.get("home_team"), team_aliases)
+            home_is_old_home = old_home == canonical_team_key(home_team, team_aliases)
             own_key = "goal_residual_h" if home_is_old_home else "goal_residual_a"
             opp_key = "goal_residual_a" if home_is_old_home else "goal_residual_h"
             own_lam_key = "prematch_lambda_h" if home_is_old_home else "prematch_lambda_a"
