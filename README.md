@@ -4,7 +4,7 @@
 >
 > 本文档以当前 main 分支代码为准，只公开已经存在于代码、数据库迁移和前端中的算法与功能。未实现、未验证或依赖外部部署的能力会明确标注，不把规划写成现成功能。
 >
-> **当前稳定版本：`4.00`**（2026-12-15）。该版本号标识当前稳定发布基线，不代表预测准确率已通过充分样本外验证。
+> **当前稳定版本：`4.01`**（2026-12-15，杯赛轮次展示与赛事元数据同步）。该版本号标识当前稳定发布基线，不代表预测准确率已通过充分样本外验证。
 
 ## 目录
 
@@ -1642,3 +1642,13 @@ LIMIT 30;
 - Missing or unconfirmed lineups remain neutral. Player-level ability is still a conservative position/frequency proxy, not verified player performance data.
 - Full prematch lineup/schedule/style context is stored inside the immutable opponent matchup archive. Residual ridge training now receives lineup, bench, rest and schedule-density features, and remains gated by chronological out-of-sample validation.
 - Live substitution-aware lineup strength remains a separate in-play calculation. Match importance remains neutral until a reliable standings/qualification data source is available.
+
+
+## 16.3 Cup competition round labels (V4.01)
+
+- The fixture list reads the optional `round_label` field from `matches_history` and separates fixtures by competition plus explicit round when a label is available.
+- Round metadata is parsed from supported ESPN event competition fields (including explicit round/stage properties and competition notes) for all currently scheduled cup-style competitions: UEFA Champions League, UEFA Europa League, UEFA Conference League, FA Cup, EFL Cup, Copa del Rey, Coppa Italia, DFB-Pokal and Coupe de France.
+- Known round names are normalized to Chinese labels such as 64强、32强、16强、8强、半决赛、决赛、资格赛、小组赛、联赛阶段 and 淘汰赛附加赛. First/second-leg information is appended only when explicitly supplied.
+- DFIS never infers a round from a fixture date, team count or tournament format. If ESPN omits a usable label, `round_label` remains NULL and the fixture stays in the ordinary competition group.
+- The metadata update does not trigger prediction recalculation, probability snapshots, ELO updates or post-match learning. Existing fixture rows gain labels as their corresponding ESPN fixtures are seen by the normal scheduler.
+- Database migration: `supabase/migrations/20261215180000_competition_round_labels.sql`.
