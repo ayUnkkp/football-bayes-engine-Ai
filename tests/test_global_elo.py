@@ -70,6 +70,90 @@ class GlobalEloCachePolicyTests(unittest.TestCase):
 
 
 class GlobalEloTests(unittest.TestCase):
+    def test_sample_shrinkage_is_not_applied_twice_to_same_league_prior(self):
+        import math
+
+        data = {
+            "teams": {
+                "small sample": {
+                    "name": "Small Sample", "rating": 1900.0, "team_rating": 1900.0,
+                    "league": "la liga", "matches": 2,
+                    "last_match_at": "2026-12-14T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-14T12:00:00+00:00",
+                },
+                "mature team": {
+                    "name": "Mature Team", "rating": 1600.0, "team_rating": 1600.0,
+                    "league": "la liga", "matches": 180,
+                    "last_match_at": "2026-12-14T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-14T12:00:00+00:00",
+                },
+            },
+            "league_offsets": {},
+            "league_pair_cross_games": {},
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.50, 1.20, "Small Sample", "Mature Team", data,
+            target_date="2026-12-15T20:00:00+00:00",
+            current_league_overrides={
+                "Small Sample": "la liga", "Mature Team": "la liga",
+            },
+        )
+        diag = result["diagnostics"]
+        self.assertAlmostEqual(diag["home_elo_sample_reliability"], 2.0 / 14.0 * math.exp(-(32.0 / 24.0) / 900.0), places=4)
+        self.assertAlmostEqual(diag["away_elo_sample_reliability"], 180.0 / 192.0 * math.exp(-(32.0 / 24.0) / 900.0), places=4)
+        self.assertEqual(diag["pair_blend_confidence"], 1.0)
+        self.assertGreater(diag["club_strength_blend_weight"], 0.45)
+        self.assertLess(diag["home_elo"], 1600.0)
+        self.assertLess(result["lambda_home"], 1.50)
+        self.assertGreater(result["lambda_away"], 1.20)
+
+    def test_low_sample_team_elo_is_shrunk_toward_global_league_baseline(self):
+        import math
+
+        data = {
+            "teams": {
+                "lower tier club": {
+                    "name": "Lower Tier Club", "rating": 1900.0,
+                    "team_rating": 1900.0, "league": "primera federacion",
+                    "matches": 2,
+                    "last_match_at": "2026-12-14T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-14T12:00:00+00:00",
+                },
+                "top tier club": {
+                    "name": "Top Tier Club", "rating": 1600.0,
+                    "team_rating": 1600.0, "league": "la liga",
+                    "matches": 180,
+                    "last_match_at": "2026-12-14T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-14T12:00:00+00:00",
+                },
+            },
+            "league_offsets": {},
+            "league_pair_cross_games": {},
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.50, 1.20, "Lower Tier Club", "Top Tier Club", data,
+            target_date="2026-12-15T20:00:00+00:00",
+            current_league_overrides={
+                "Lower Tier Club": "primera federacion",
+                "Top Tier Club": "la liga",
+            },
+        )
+        diag = result["diagnostics"]
+        age_days = 32.0 / 24.0
+        freshness = math.exp(-age_days / 900.0)
+        low_reliability = 2.0 / 14.0 * freshness
+        high_reliability = 180.0 / 192.0 * freshness
+        self.assertAlmostEqual(diag["home_elo_sample_reliability"], low_reliability, places=4)
+        self.assertAlmostEqual(diag["away_elo_sample_reliability"], high_reliability, places=4)
+        expected_home_elo = 1500.0 + 400.0 * low_reliability
+        expected_away_elo = 1500.0 + 100.0 * high_reliability
+        self.assertAlmostEqual(diag["home_elo"], expected_home_elo, places=1)
+        self.assertAlmostEqual(diag["away_elo"], expected_away_elo, places=1)
+        self.assertLess(diag["home_elo"], 1600.0)
+        self.assertTrue(diag["same_country_tier_pair"])
+        self.assertLess(result["lambda_home"], 1.50)
+        self.assertGreater(result["lambda_away"], 1.20)
+
     def test_short_name_resolves_unique_legal_suffix_elo_record(self):
         data = {
             "teams": {
@@ -283,8 +367,14 @@ class GlobalEloTests(unittest.TestCase):
             1.50, 1.20, "Alpha United", "Beta FC", data,
             target_date="2024-08-20T00:00:00+00:00",
         )
-        self.assertTrue(result["diagnostics"]["applied"])
-        self.assertAlmostEqual(result["diagnostics"]["home_elo"], self.elo["teams"]["alpha fc"]["rating"], places=1)
+        diag = result["diagnostics"]
+        self.assertTrue(diag["applied"])
+        self.assertEqual(diag["home_elo_record_source"], "global_elo")
+        self.assertAlmostEqual(
+            diag["home_historical_elo"], self.elo["teams"]["alpha fc"]["rating"], places=1
+        )
+        self.assertLess(diag["home_elo"], diag["home_historical_elo"])
+        self.assertGreater(diag["home_elo"], 1500.0)
 
     def test_existing_local_rating_shrinks_duplicate_elo_signal(self):
         unshrunk = apply_global_elo_lambda_adjustment(
@@ -438,6 +528,9 @@ class LeaguePairAndFreshnessTests(unittest.TestCase):
         self.assertEqual(data["league_cross_games"]["premier league"], 9)
 
     def test_current_division_override_rebases_using_current_league_offset(self):
+        import math
+        from datetime import datetime, timezone
+
         data = self._linked_data()
         data["league_offsets"]["championship"] = -35.0
         data["league_pair_cross_games"]["championship|la liga"] = 8
@@ -460,7 +553,17 @@ class LeaguePairAndFreshnessTests(unittest.TestCase):
         self.assertTrue(result["diagnostics"]["applied"])
         self.assertTrue(result["diagnostics"]["home_league_rebased"])
         self.assertEqual(result["diagnostics"]["home_current_league"], "championship")
-        self.assertAlmostEqual(result["diagnostics"]["home_elo"], 1515.0, places=1)
+        age_days = (
+            datetime(2024, 10, 1, tzinfo=timezone.utc)
+            - datetime(2024, 9, 10, 15, 0, tzinfo=timezone.utc)
+        ).total_seconds() / 86400.0
+        expected_reliability = (21.0 / 33.0) * math.exp(-age_days / 900.0)
+        expected_home_elo = 1500.0 + 50.0 * expected_reliability - 35.0
+        self.assertAlmostEqual(
+            result["diagnostics"]["home_elo_sample_reliability"],
+            expected_reliability, places=4,
+        )
+        self.assertAlmostEqual(result["diagnostics"]["home_elo"], expected_home_elo, places=1)
         self.assertEqual(result["diagnostics"]["transition_bridge_matches"]["home"], 5)
         self.assertAlmostEqual(
             result["lambda_home"] + result["lambda_away"],
@@ -824,13 +927,15 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
             },
         )
 
-        self.assertTrue(result["diagnostics"]["applied"])
+        diag = result["diagnostics"]
+        self.assertTrue(diag["applied"])
         self.assertEqual(
-            result["diagnostics"]["adjustment_method"],
+            diag["adjustment_method"],
             "global_elo_tier_goal_difference",
         )
-        self.assertTrue(result["diagnostics"]["same_country_tier_pair"])
-        self.assertEqual(result["diagnostics"]["home_domestic_tier"], 3)
+        self.assertTrue(diag["same_country_tier_pair"])
+        self.assertGreater(diag["home_elo"], diag["home_historical_elo"])
+        self.assertEqual(diag["home_domestic_tier"], 3)
         self.assertEqual(result["diagnostics"]["away_domestic_tier"], 1)
         self.assertEqual(result["diagnostics"]["domestic_tier_gap"], 2)
         self.assertEqual(
@@ -842,14 +947,14 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
         # dictating the match outcome.
         self.assertGreater(result["diagnostics"]["cup_goal_diff_blend_weight"], 0.0)
         self.assertLessEqual(result["diagnostics"]["cup_goal_diff_blend_weight"], 0.55)
-        self.assertLess(result["lambda_home"], 0.80)
+        self.assertLess(result["lambda_home"], 0.82)
         self.assertGreater(result["lambda_away"], 2.20)
         self.assertGreater(
             result["lambda_home"] + result["lambda_away"], 2.755
         )
         self.assertGreater(result["diagnostics"]["total_goals_change"], 0.0)
         self.assertLess(
-            result["diagnostics"]["target_goal_difference"], -1.70
+            result["diagnostics"]["target_goal_difference"], -1.50
         )
 
     def test_tier_prior_is_discounted_when_local_ratings_already_cover_history(self):
@@ -959,17 +1064,21 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
         # the target fixture is a cup or a league match. It must move the
         # favourite's scoring mean up, reduce the underdog's, and may increase
         # the total expected-goals budget for a large mismatch.
-        self.assertLess(result["lambda_home"], 0.80)
+        self.assertLess(result["lambda_home"], 0.82)
+        self.assertEqual(diag["home_elo_record_source"], "global_elo")
+        self.assertGreater(diag["home_elo"], diag["home_historical_elo"])
+        # The old Zaragoza Elo is more than a year stale. Its deviation from
+        # baseline is therefore shrunk before the cross-league bridge is used.
         # No hard-coded 3.0 goal floor: the favourite's expected goals
         # follow the continuous Elo/bridge calibration for this strength gap.
-        self.assertGreater(result["lambda_away"], 2.40)
+        self.assertGreater(result["lambda_away"], 2.20)
         self.assertLess(result["lambda_away"], 2.80)
         self.assertNotIn("high_mismatch_favorite_lambda_floor", diag)
         self.assertNotIn("club_strength_floor_applied", diag)
         self.assertGreater(
             result["lambda_home"] + result["lambda_away"], 2.67
         )
-        self.assertLess(diag["target_goal_difference"], -1.70)
+        self.assertLess(diag["target_goal_difference"], -1.50)
         self.assertGreater(diag["total_goals_change"], 0.0)
 
     def test_historical_bridge_prior_is_competition_independent(self):
