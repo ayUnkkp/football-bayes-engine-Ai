@@ -36,7 +36,14 @@ from team_lifecycle import (
     observed_name_matches_identity, provider_identity_cache_key,
     scheduled_fixture_team_payloads,
 )
-from live_update_scheduler import select_automatic_live_update
+from live_update_scheduler import (
+    select_automatic_live_update,
+    select_unseen_event_batch,
+    events_from_snapshots,
+    unreported_events_from_snapshots,
+    reconcile_score_from_events,
+    reconcile_clock_from_events,
+)
 from update_priority import ManualPriorityGate
 from player_performance import extract_player_match_performances, build_archived_player_profiles
 from global_elo import (build_global_elo_ratings, apply_global_elo_lambda_adjustment,
@@ -8569,6 +8576,43 @@ async def execute_single_match_update(
 
     all_events = extract_concrete_events(summary_data, home_team_id, home_team, away_team)
 
+    # ESPN's summary keyEvents may advance before header.competitions score/clock.
+    # A credited goal/event clock is a lower bound: never let the visible match row
+    # remain behind an already-observed goal or card in the same provider payload.
+    # The previously persisted event ledger also covers providers that return only
+    # a rolling keyEvents window. Deduplicate by provider UID before counting goals.
+    score_events_by_uid = {}
+    for event in all_events + events_from_snapshots(match_snaps):
+        uid = str(event.get("uid") or "")
+        if uid:
+            score_events_by_uid[uid] = event
+    score_clock_evidence = list(score_events_by_uid.values())
+    provider_score_pair = (home_score, away_score)
+    home_score, away_score = reconcile_score_from_events(
+        home_score, away_score, score_clock_evidence
+    )
+    previous_minute = minute_val
+    minute_val, observed_clock_label = reconcile_clock_from_events(
+        minute_val, clock_label, score_clock_evidence
+    )
+    if minute_val > previous_minute:
+        clock_label = observed_clock_label or f"{minute_val}'"
+        clock_seconds = max(clock_seconds, minute_val * 60)
+    clock_patch.update({
+        "home_score": home_score,
+        "away_score": away_score,
+        "clock_minute": minute_val,
+        "clock_label": clock_label,
+        "clock_seconds": clock_seconds,
+    })
+    if (home_score, away_score) != provider_score_pair:
+        print(
+            "[LIVE_SCORE_RECONCILED]",
+            {"match_id": match_id, "provider": provider_score_pair,
+             "event_ledger": (home_score, away_score), "clock": clock_label},
+            flush=True,
+        )
+
     # Keep visible live shot counters coherent with the goal-event ledger.
     # A credited non-own goal is necessarily a shot on target, even when the
     # provider's cumulative SOT counter is one refresh behind the score event.
@@ -8699,10 +8743,25 @@ async def execute_single_match_update(
         }
 
     prev_seen_uids = set(prev_meta.get("seen_event_uids") or [])
-    new_events = [e for e in all_events if e["uid"] not in prev_seen_uids]
-    # Keep an append-only per-match event ledger: some providers return only a
-    # rolling event window, so replacing this list could replay old goal events.
-    current_seen_uids = sorted(prev_seen_uids | {e["uid"] for e in all_events})
+    newly_observed_events = [
+        event for event in all_events
+        if str(event.get("uid") or "") not in prev_seen_uids
+    ]
+    # Recover secondary events swallowed by pre-fix snapshots (e.g. a goal and
+    # yellow card saved together under only the goal stage label).
+    historical_unreported_events = unreported_events_from_snapshots(match_snaps)
+    event_candidates_by_uid = {}
+    for event in newly_observed_events + historical_unreported_events:
+        uid = str(event.get("uid") or "")
+        if uid:
+            event_candidates_by_uid[uid] = event
+
+    # One report per event class per pass. Any other newly observed event remains
+    # unseen, so the next /tick can give it its own stage and AI explanation.
+    new_events = select_unseen_event_batch(list(event_candidates_by_uid.values()))
+    current_seen_uids = sorted(
+        prev_seen_uids | {str(event.get("uid") or "") for event in new_events}
+    )
 
     # Poll lightweight state promptly, but select exactly one scheduled update.
     # Newly observed key events are persisted before the one-time halftime report;
@@ -8772,6 +8831,30 @@ async def execute_single_match_update(
             late_game_tick=late_game_tick,
         )
         if automatic_live_update is None:
+            # Even without a new probability snapshot, keep the match row's
+            # displayed score/clock aligned with confirmed key-event evidence.
+            try:
+                stored_minute = int(prev_match.get("clock_minute") or 0)
+            except (TypeError, ValueError):
+                stored_minute = 0
+            stored_score = (
+                int(prev_match.get("home_score") or 0),
+                int(prev_match.get("away_score") or 0),
+            )
+            state_needs_sync = (
+                stored_score != (home_score, away_score)
+                or prev_match.get("status") != norm_status
+                or minute_val > stored_minute
+                or str(prev_match.get("clock_label") or "") != str(clock_label or "")
+            )
+            if state_needs_sync:
+                state_resp = await client.patch(
+                    f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_id}",
+                    headers=supa_headers(),
+                    json=clock_patch,
+                )
+                ensure_successful_writes((("live score/clock sync", state_resp),), match_id)
+                prev_match.update(clock_patch)
             return None
 
     observation_interval_minutes = 0.0

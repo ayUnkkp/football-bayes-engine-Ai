@@ -1,6 +1,155 @@
 """Deterministic selection of automatic live-match update triggers."""
 
 from typing import Optional, Tuple
+import re
+
+
+
+def select_unseen_event_batch(events):
+    """Select one reportable event class, leaving other classes for later ticks."""
+    rows = [event for event in (events or []) if isinstance(event, dict)]
+    if not rows:
+        return []
+
+    types_present = {str(event.get("type") or "") for event in rows}
+    if "goal" in types_present:
+        selected = [event for event in rows if event.get("type") == "goal"]
+    elif "red_card" in types_present:
+        selected = [event for event in rows if event.get("type") == "red_card"]
+    elif any(event.get("is_injury") for event in rows):
+        selected = [
+            event for event in rows
+            if event.get("type") == "sub" and event.get("is_injury")
+        ]
+    elif "sub" in types_present:
+        selected = [event for event in rows if event.get("type") == "sub"]
+    elif "yellow_card" in types_present:
+        selected = [event for event in rows if event.get("type") == "yellow_card"]
+    else:
+        first_type = str(rows[0].get("type") or "")
+        selected = [event for event in rows if str(event.get("type") or "") == first_type]
+    return selected
+
+
+def events_from_snapshots(snaps):
+    """Return one deduplicated copy of every concrete event stored in snapshots."""
+    ledger = {}
+    for snap in snaps or []:
+        if not isinstance(snap, dict):
+            continue
+        meta = ((snap.get("top_scores") or {}).get("_dfis_meta") or {})
+        events = meta.get("new_events") or []
+        if not isinstance(events, list):
+            continue
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            uid = str(event.get("uid") or "")
+            if uid:
+                ledger[uid] = event
+    return list(ledger.values())
+
+
+def unreported_events_from_snapshots(snaps):
+    """Recover secondary key events swallowed by older mixed-event snapshots.
+
+    Older releases marked every event in a polling batch as seen while writing
+    only one narrative snapshot (for example, goal + yellow card -> goal report).
+    Treat an event as reported only when a matching event-specific stage exists,
+    or when a manual/generic key-event report explicitly covered the batch.
+    """
+    ledger = {}
+    reported_uids = set()
+    stage_matchers = (
+        ("进球战况更新", lambda event: event.get("type") == "goal"),
+        ("红牌减员战况更新", lambda event: event.get("type") == "red_card"),
+        ("伤退换人战况更新", lambda event: event.get("type") == "sub" and bool(event.get("is_injury"))),
+        ("换人调整战况更新", lambda event: event.get("type") == "sub" and not bool(event.get("is_injury"))),
+        ("黄牌警告战况更新", lambda event: event.get("type") == "yellow_card"),
+    )
+
+    for snap in snaps or []:
+        if not isinstance(snap, dict):
+            continue
+        meta = ((snap.get("top_scores") or {}).get("_dfis_meta") or {})
+        events = meta.get("new_events") or []
+        if not isinstance(events, list):
+            continue
+        stage = str(snap.get("stage_label") or "")
+        is_manual = bool(meta.get("is_manual_force"))
+        is_generic_key_report = "关键事件战况更新" in stage
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            uid = str(event.get("uid") or "")
+            if not uid:
+                continue
+            ledger[uid] = event
+            if is_manual or is_generic_key_report:
+                reported_uids.add(uid)
+                continue
+            for stage_text, matcher in stage_matchers:
+                if stage_text in stage and matcher(event):
+                    reported_uids.add(uid)
+                    break
+
+    return [event for uid, event in ledger.items() if uid not in reported_uids]
+
+
+def reconcile_score_from_events(home_score, away_score, events):
+    """Raise stale provider scores to the minimum supported by credited goal events."""
+    try:
+        home_value = max(0, int(home_score or 0))
+    except (TypeError, ValueError):
+        home_value = 0
+    try:
+        away_value = max(0, int(away_score or 0))
+    except (TypeError, ValueError):
+        away_value = 0
+
+    event_home = 0
+    event_away = 0
+    for event in events or []:
+        if not isinstance(event, dict) or event.get("type") != "goal":
+            continue
+        side = str(event.get("side_key") or "").upper()
+        own_goal = bool(event.get("is_own_goal"))
+        if side == "HOME":
+            if own_goal:
+                event_away += 1
+            else:
+                event_home += 1
+        elif side == "AWAY":
+            if own_goal:
+                event_home += 1
+            else:
+                event_away += 1
+    return max(home_value, event_home), max(away_value, event_away)
+
+
+def reconcile_clock_from_events(provider_minute, provider_label, events):
+    """Use a later observed key-event clock when the scoreboard clock lags behind."""
+    try:
+        best_minute = max(0, int(provider_minute or 0))
+    except (TypeError, ValueError):
+        best_minute = 0
+    best_label = str(provider_label or "")
+    for event in events or []:
+        if not isinstance(event, dict):
+            continue
+        raw_clock = str(event.get("clock") or "").strip()
+        match = re.search(
+            r"(?<!\d)(\d{1,3})(?:\+(\d{1,2}))?\s*(?:['′]|min)?$",
+            raw_clock,
+            re.IGNORECASE,
+        )
+        if not match:
+            continue
+        minute = int(match.group(1)) + int(match.group(2) or 0)
+        if minute > best_minute:
+            best_minute = minute
+            best_label = raw_clock or f"{minute}'"
+    return best_minute, best_label
 
 
 def select_automatic_live_update(

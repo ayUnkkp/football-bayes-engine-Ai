@@ -1,6 +1,13 @@
 import unittest
 
-from live_update_scheduler import select_automatic_live_update
+from live_update_scheduler import (
+    select_automatic_live_update,
+    select_unseen_event_batch,
+    events_from_snapshots,
+    unreported_events_from_snapshots,
+    reconcile_score_from_events,
+    reconcile_clock_from_events,
+)
 
 
 class AutomaticLiveUpdateTests(unittest.TestCase):
@@ -78,6 +85,114 @@ class AutomaticLiveUpdateTests(unittest.TestCase):
             clock_label="60'",
         )
         self.assertEqual(result, ("60分钟固定节点战况更新 (60')", "LIVE_TICK"))
+
+    def test_30_minute_node_remains_due_after_event_report_is_drained(self):
+        event_result = self.select(
+            norm_status="IN_PLAY",
+            new_event_reason="进球战况更新",
+            periodic_live_tick=True,
+            due_periodic_node=30,
+            clock_label="38'",
+        )
+        self.assertEqual(event_result, ("进球战况更新", "LIVE_TICK"))
+        periodic_result = self.select(
+            norm_status="IN_PLAY",
+            new_event_reason=None,
+            periodic_live_tick=True,
+            due_periodic_node=30,
+            clock_label="38'",
+        )
+        self.assertEqual(
+            periodic_result, ("30分钟固定节点战况更新 (38')", "LIVE_TICK")
+        )
+
+
+class LiveEventReconciliationTests(unittest.TestCase):
+    def setUp(self):
+        self.goal = {
+            "uid": "goal-33", "type": "goal", "side_key": "AWAY",
+            "is_own_goal": False, "clock": "33'",
+        }
+        self.yellow = {
+            "uid": "yellow-38", "type": "yellow_card", "side_key": "HOME",
+            "clock": "38'",
+        }
+
+    def test_goal_and_yellow_are_reported_in_separate_batches(self):
+        first = select_unseen_event_batch([self.goal, self.yellow])
+        self.assertEqual([event["uid"] for event in first], ["goal-33"])
+        second = select_unseen_event_batch([self.yellow])
+        self.assertEqual([event["uid"] for event in second], ["yellow-38"])
+
+    def test_old_mixed_snapshot_recovers_the_unreported_yellow_card(self):
+        mixed_snapshot = {
+            "stage_label": "进球战况更新",
+            "top_scores": {"_dfis_meta": {"new_events": [self.goal, self.yellow]}},
+        }
+        backlog = unreported_events_from_snapshots([mixed_snapshot])
+        self.assertEqual([event["uid"] for event in backlog], ["yellow-38"])
+
+        yellow_snapshot = {
+            "stage_label": "黄牌警告战况更新",
+            "top_scores": {"_dfis_meta": {"new_events": [self.yellow]}},
+        }
+        self.assertEqual(
+            unreported_events_from_snapshots([mixed_snapshot, yellow_snapshot]), []
+        )
+
+    def test_manual_report_counts_all_included_events_as_reported(self):
+        manual_snapshot = {
+            "stage_label": "强制刷新·即时战况解读",
+            "top_scores": {
+                "_dfis_meta": {
+                    "is_manual_force": True,
+                    "new_events": [self.goal, self.yellow],
+                }
+            },
+        }
+        self.assertEqual(unreported_events_from_snapshots([manual_snapshot]), [])
+
+    def test_snapshot_event_ledger_is_deduplicated(self):
+        snapshot = {
+            "stage_label": "进球战况更新",
+            "top_scores": {"_dfis_meta": {"new_events": [self.goal, self.goal]}},
+        }
+        self.assertEqual(
+            [event["uid"] for event in events_from_snapshots([snapshot])], ["goal-33"]
+        )
+
+    def test_stale_score_is_raised_to_credited_goal_event_score(self):
+        self.assertEqual(
+            reconcile_score_from_events(0, 0, [self.goal]), (0, 1)
+        )
+
+    def test_own_goal_is_credited_to_the_opposing_side(self):
+        own_goal = {
+            "uid": "own-40", "type": "goal", "side_key": "HOME",
+            "is_own_goal": True, "clock": "40'",
+        }
+        self.assertEqual(
+            reconcile_score_from_events(0, 0, [own_goal]), (0, 1)
+        )
+
+    def test_later_event_clock_overrides_stale_scoreboard_clock(self):
+        self.assertEqual(
+            reconcile_clock_from_events(31, "31'", [self.yellow]), (38, "38'")
+        )
+
+    def test_bare_event_minute_is_accepted(self):
+        event = {"uid": "yellow-40", "type": "yellow_card", "side_key": "HOME",
+                 "clock": "40"}
+        self.assertEqual(
+            reconcile_clock_from_events(31, "31'", [event]), (40, "40")
+        )
+
+    def test_stoppage_time_is_preserved_and_used_as_elapsed_minute(self):
+        event = {"uid": "goal-45+2", "type": "goal", "side_key": "AWAY",
+                 "is_own_goal": False, "clock": "45+2'"}
+        self.assertEqual(
+            reconcile_clock_from_events(45, "45'", [event]), (47, "45+2'")
+        )
 
 
 if __name__ == "__main__":

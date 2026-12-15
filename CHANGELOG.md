@@ -1,5 +1,20 @@
 # DFIS Changelog
 
+## Live timeline and chart reliability — 2026-12-15
+
+### Fixed
+- Probability-chart expanded state and interaction handlers no longer leak when switching between matches; same-match refreshes preserve the user's current chart view.
+- A polling batch containing different key-event classes now produces separate event reports. Unprocessed events remain pending instead of being marked as seen prematurely.
+- Existing mixed-event snapshots are inspected for secondary events that were shown only as badges; missing event-specific reports are recovered automatically, and their badges no longer appear twice.
+- Live score and clock are reconciled upward when ESPN key-event evidence is newer than its scoreboard header, using both the current event feed and the persisted event ledger.
+- The match row is synchronized even when no new probability snapshot is due.
+- Pending 30-minute checkpoints remain eligible after goal/card reports and are emitted on the next eligible scheduler pass.
+
+### Unchanged
+- Prediction formulas, Poisson probabilities, Bayesian evidence weights, ELO, model learning and the existing 15-minute/key-event trigger cadence are unchanged.
+
+---
+
 ## Backend scheduler update — 2026-12-15
 
 ### Changed

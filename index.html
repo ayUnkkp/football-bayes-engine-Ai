@@ -2240,6 +2240,13 @@
 
     function closeMobileDetail() {
       mobileDetailOpen = false;
+      const chartWrap = document.getElementById("probabilityChartWrap");
+      if (chartWrap?.classList.contains("is-expanded")) {
+        chartWrap.classList.remove("is-expanded");
+        const expandBtn = document.getElementById("probChartExpand");
+        if (expandBtn) expandBtn.textContent = "⛶ 展开";
+      }
+      document.body.style.overflow = "";
       syncResponsiveContainers();
     }
 
@@ -3084,6 +3091,29 @@
           ? buildPrematchMatrixHTML(m, latest)
           : "";
 
+        const eventMatchesReportStage = (event, stageLabel) => {
+          const type = String(event?.type || "");
+          const label = String(stageLabel || "");
+          if (label.includes("进球战况更新")) return type === "goal";
+          if (label.includes("红牌减员战况更新")) return type === "red_card";
+          if (label.includes("伤退换人战况更新")) return type === "sub" && Boolean(event?.is_injury);
+          if (label.includes("换人调整战况更新")) return type === "sub" && !Boolean(event?.is_injury);
+          if (label.includes("黄牌警告战况更新")) return type === "yellow_card";
+          return false;
+        };
+        const eventReportOwners = new Map();
+        snaps.forEach((snap, snapIdx) => {
+          const snapMeta = getMeta(snap);
+          if (snapMeta.is_manual_force) return;
+          const stageLabel = String(snap.stage_label || "");
+          for (const event of (snapMeta.new_events || [])) {
+            const uid = String(event?.uid || "");
+            if (uid && eventMatchesReportStage(event, stageLabel)) {
+              eventReportOwners.set(uid, snapIdx);
+            }
+          }
+        });
+
         const timelineItemsHTML = snaps.length
           ? snaps.map((s, idx) => ({ s, idx })).reverse().map(({ s, idx }) => {
               const prev = idx > 0 ? snaps[idx - 1] : null;
@@ -3118,7 +3148,15 @@
               const clockTag = meta.clock_label
                 ? meta.clock_label
                 : (Number(s.minute || 0) > 0 ? `${s.minute}'` : "赛前");
-              const eventBadgesHTML = buildEventBadgesHTML(meta);
+              const visibleEventMeta = {
+                ...meta,
+                new_events: (meta.new_events || []).filter(event => {
+                  const uid = String(event?.uid || "");
+                  const reportOwner = uid ? eventReportOwners.get(uid) : undefined;
+                  return reportOwner === undefined || reportOwner === idx;
+                }),
+              };
+              const eventBadgesHTML = buildEventBadgesHTML(visibleEventMeta);
               const edHdr = getNodeEditorialHeader(meta);
 
               const dynMiniBar = (dyn.openness !== null || dyn.uncertainty !== null)
@@ -3179,7 +3217,21 @@
 
         const mobileTopBarBg = currentTheme === "light" ? "bg-slate-50/95" : "bg-slate-950/95";
 
-        const preservedChartWrap = panel.querySelector("#probabilityChartWrap");
+        const canPreserveChart = Boolean(
+          probChartInstance && probChartInstance.$dfisMatchId === m.match_id
+        );
+        const preservedChartWrap = canPreserveChart
+          ? panel.querySelector("#probabilityChartWrap")
+          : null;
+        if (!canPreserveChart) {
+          const staleChartWrap = panel.querySelector("#probabilityChartWrap");
+          staleChartWrap?.classList.remove("is-expanded");
+          if (probChartInstance) {
+            probChartInstance.destroy();
+            probChartInstance = null;
+          }
+          document.body.style.overflow = "";
+        }
         panel.innerHTML = `
           <div class="lg:hidden sticky top-0 z-20 -mx-3 px-3 py-2.5 ${mobileTopBarBg} backdrop-blur border-b border-slate-800 flex items-center justify-between gap-1.5 shadow-lg">
             <button type="button" onclick="closeMobileDetail()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-sky-300 active:scale-95 transition touch-manipulation shrink-0">
@@ -3802,12 +3854,12 @@
         viewMax = Math.max(0, probChartDataContext.snaps.length - 1);
         applyView();
       };
-      expandBtn?.addEventListener("click", () => {
+      if (expandBtn) expandBtn.onclick = () => {
         const expanded = chartWrap.classList.toggle("is-expanded");
         expandBtn.textContent = expanded ? "收起" : "⛶ 展开";
         document.body.style.overflow = expanded ? "hidden" : "";
-        probChartInstance.resize();
-      });
+        probChartInstance?.resize();
+      };
 
       const chartCanvas = document.getElementById("probTrendChart");
       if (chartCanvas) {
