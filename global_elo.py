@@ -1219,6 +1219,19 @@ def apply_global_elo_lambda_adjustment(
         else:
             required_link_counts.append(matchup_bridge_support)
 
+    # Current-division offset support is distinct from historical club
+    # bridges and must be available before current-pair confidence is computed.
+    league_cross_games = data.get("league_cross_games") or {}
+    home_league_offset_support = max(
+        0, int(_number(league_cross_games.get(home_current_league)) or 0)
+    )
+    away_league_offset_support = max(
+        0, int(_number(league_cross_games.get(away_current_league)) or 0)
+    )
+    league_offset_support = min(
+        home_league_offset_support, away_league_offset_support
+    )
+
     if historical_cross_league_pair and historical_bridge_support > 0:
         required_link_counts.append(historical_bridge_support)
 
@@ -1475,20 +1488,10 @@ def apply_global_elo_lambda_adjustment(
         # If the two current divisions have no mature direct bridge, their
         # documented tier gap supplies a bounded structural prior. Each direct
         # cross-tier result gradually replaces this prior, avoiding double count.
-        league_cross_games = data.get("league_cross_games") or {}
-        home_league_offset_support = max(
-            0, int(_number(league_cross_games.get(home_current_league)) or 0)
-        )
-        away_league_offset_support = max(
-            0, int(_number(league_cross_games.get(away_current_league)) or 0)
-        )
         # The Elo gap already contains the learned league offsets. Use their
         # sample support to decide how much of that observed gap to retain
         # versus the structural domestic-tier prior. Do not add the full tier
         # prior on top of offsets learned from the very same cup results.
-        league_offset_support = min(
-            home_league_offset_support, away_league_offset_support
-        )
         if use_current_tier_prior:
             # Only evidence connecting the two CURRENT divisions can replace
             # their structural tier prior. Historical club-division bridges
