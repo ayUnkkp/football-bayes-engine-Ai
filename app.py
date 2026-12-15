@@ -24,6 +24,7 @@ from match_context import apply_pre_match_context, team_schedule_context
 from bayesian_evidence import reconcile_cumulative_counter, reconcile_delayed_goal_sot, reconcile_shot_sot_counters
 from learning_queue import finished_matches_pending_learning
 from comeback_momentum import comeback_features
+from competition_rounds import extract_cup_round_label
 from lead_fragility import lead_fragility_features
 from snapshot_persistence import ensure_successful_writes
 from team_identity import (
@@ -7978,6 +7979,7 @@ async def execute_single_match_update(
     if not comps:
         return None
     comp = comps[0]
+    round_label = extract_cup_round_label(ev, league_slug)
     competitors = comp.get("competitors") or []
     if len(competitors) < 2:
         return None
@@ -8067,6 +8069,7 @@ async def execute_single_match_update(
         new_row = {
             "match_id": match_id,
             "league": league_cn,
+            "round_label": round_label,
             "home_team": home_team,
             "away_team": away_team,
             "match_date": match_date,
@@ -8207,6 +8210,9 @@ async def execute_single_match_update(
         "clock_seconds": clock_seconds,
         "clock_observed_at": now_utc.isoformat(),
     }
+    # Cup stage is optional provider metadata; preserve the last known value when ESPN omits it.
+    if round_label:
+        clock_patch["round_label"] = round_label
     # If the global snapshot batch missed this match (e.g. Supabase timeout),
     # verify the indexed FULLTIME idempotency key before paying for another AI call.
     # Fail closed on lookup errors: the next tick can retry when Supabase recovers.
@@ -10119,8 +10125,10 @@ def _minimal_scoreboard_state(ev: Dict[str, Any], league_cn: str, now_utc: datet
     elif norm_status == "IN_PLAY":
         clock_seconds = minute_val * 60
 
+    round_label = extract_cup_round_label(ev, LEAGUE_CN_TO_SLUG.get(league_cn))
     return {
         "match_id": f"espn_{raw_id}",
+        "round_label": round_label,
         "league": league_cn,
         "match_date": match_date,
         "home_team": home_team,
