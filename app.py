@@ -4015,7 +4015,7 @@ async def fetch_team_recent_form(
     for slg, events, schedule_team_id, _roster_verified in schedule_payloads:
         for ev in events:
             ev_id = str(ev.get("id") or "")
-            if not ev_id:
+            if not ev_id or ev_id in seen_ids:
                 continue
 
             comps = ev.get("competitions") or []
@@ -4043,7 +4043,13 @@ async def fetch_team_recent_form(
             actual_event_slug, actual_competition_label = (
                 schedule_event_competition_slug(ev, fallback_slug="")
             )
-            event_slug = actual_event_slug or (slg if slg != "all" else "all")
+            # Do not silently label an event with the namespace used to fetch
+            # it. If ESPN omits the actual competition, skip this event rather
+            # than contaminating form windows or current-division assignments.
+            if not actual_event_slug:
+                continue
+            seen_ids.add(ev_id)
+            event_slug = actual_event_slug
             actual_domestic_league = (
                 elo_league_for_schedule_slug(actual_event_slug)
                 if actual_competition_label else None
