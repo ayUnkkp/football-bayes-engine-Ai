@@ -1439,11 +1439,13 @@ def apply_global_elo_lambda_adjustment(
 
     # Keep team-rating freshness separate from division-label freshness. A
     # stale league assignment must not erase a well-supported club Elo gap.
-    team_pair_confidence = math.sqrt(max(0.0, home_conf * away_conf))
-    pair_confidence = team_pair_confidence
-
-    # Keep both raw values for diagnostics; only available assignments shrink
-    # the pair confidence, while missing labels do not erase network evidence.
+    # Club sample size and recency have already shrunk each rating toward
+    # the 1500 baseline in effective_rating(). Do not multiply the same
+    # reliability into the prior weight a second time. The remaining pair
+    # confidence represents only current-division label freshness; missing
+    # labels do not erase a valid historical match-network connection.
+    team_pair_confidence = 1.0
+    pair_confidence = 1.0
     home_league_freshness = league_assignment_confidence["home"]
     away_league_freshness = league_assignment_confidence["away"]
     available_assignment_confidence = [
@@ -1543,7 +1545,7 @@ def apply_global_elo_lambda_adjustment(
                 historical_pair_count >= 8
                 and min(home_matches, away_matches) >= 100
             )
-            blend_confidence = 1.0 if mature_bridge else team_pair_confidence
+            blend_confidence = 1.0 if mature_bridge else pair_confidence
             prior_source = "historical_cross_league_bridge"
             blend_base = CROSS_LEAGUE_ELO_GOAL_DIFF_BLEND_BASE
             blend_max = CROSS_LEAGUE_ELO_GOAL_DIFF_BLEND_MAX
@@ -1574,7 +1576,7 @@ def apply_global_elo_lambda_adjustment(
             # Historical match edges connect the clubs despite missing league
             # labels. Use a smaller blend and let sample reliability shrink it.
             country = "default"
-            blend_confidence = team_pair_confidence
+            blend_confidence = pair_confidence
             prior_source = "connected_team_match_network"
             blend_base = 0.35
             blend_max = 0.60
@@ -1767,6 +1769,8 @@ def apply_global_elo_lambda_adjustment(
         "home_elo_sample_reliability": round(home_conf, 4),
         "away_elo_sample_reliability": round(away_conf, 4),
         "elo_sample_shrinkage_method": "league_baseline_1500_sample_and_recency",
+        "club_rating_sample_reliability_applied_once": True,
+        "pair_blend_confidence_source": "league_assignment_freshness_and_bridge_evidence",
         "cross_league_confidence": round(cross_confidence, 4),
         "cross_league_confidence_source": cross_confidence_source,
         "league_pair_cross_games": matchup_pair_count,
