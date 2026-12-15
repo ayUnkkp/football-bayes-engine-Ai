@@ -10861,11 +10861,21 @@ async def run_tick():
     if _match_update_lock.locked():
         return {
             "status": "skipped",
-            "reason": "another DFIS match update is already running",
             "triggered_count": 0,
         }
     async with _match_update_lock:
-        return await _run_tick_impl()
+        # Keep the complete scheduler, prediction and post-match learning work
+        # unchanged, but never expose its internal summary through the HTTP body.
+        # Full diagnostics remain available in Render application logs.
+        summary = await _run_tick_impl()
+        return {
+            "status": str(summary.get("status") or "completed"),
+            "time": summary.get("time"),
+            "matches_scanned": int(summary.get("matches_scanned") or 0),
+            "due_matches": int(summary.get("due_matches") or 0),
+            "triggered_count": int(summary.get("triggered_count") or 0),
+            "error_count": int(summary.get("error_count") or 0),
+        }
 
 
 @app.get("/repair-historical-logos")
