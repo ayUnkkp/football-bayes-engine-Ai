@@ -2789,7 +2789,7 @@
       const officialSeconds = Number(match.clock_seconds);
       if (!Number.isFinite(officialSeconds) || !Number.isFinite(observedAt) || observedAt <= 0) return null;
       const ageSeconds = Math.max(0, (now - observedAt) / 1000);
-      return Math.max(0, officialSeconds + Math.min(ageSeconds, 90));
+      return Math.max(0, officialSeconds + ageSeconds);
     }
 
     function getLiveClockSeconds(match, now = Date.now()) {
