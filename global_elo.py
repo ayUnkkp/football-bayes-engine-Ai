@@ -228,6 +228,26 @@ _DOMESTIC_LEAGUE_TIERS = {
     "national": ("fra", 3),
     "national 2": ("fra", 4),
     "national 3": ("fra", 5),
+    # Additional European pyramids surfaced by ESPN's all-team schedule.
+    "eredivisie": ("ned", 1),
+    "eerste divisie": ("ned", 2),
+    "tweede divisie": ("ned", 3),
+    "derde divisie": ("ned", 4),
+    "primeira liga": ("por", 1),
+    "liga portugal 2": ("por", 2),
+    "liga 3": ("por", 3),
+    "campeonato de portugal": ("por", 4),
+    "scottish premiership": ("sco", 1),
+    "scottish championship": ("sco", 2),
+    "scottish league one": ("sco", 3),
+    "scottish league two": ("sco", 4),
+    "pro league": ("bel", 1),
+    "challenger pro league": ("bel", 2),
+    "belgian national division 1": ("bel", 3),
+    "super lig": ("tur", 1),
+    "tff 1 lig": ("tur", 2),
+    "tff 2 lig": ("tur", 3),
+    "tff 3 lig": ("tur", 4),
 }
 
 
