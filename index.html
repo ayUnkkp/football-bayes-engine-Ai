@@ -2717,23 +2717,35 @@
             ${isScheduled ? `
               <div class="py-5 sm:py-7">
                 <div class="text-center text-[clamp(3rem,9vw,6rem)] font-light tracking-tight text-white tabular-nums leading-none">${new Date(m.match_date).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}</div>
-                <div class="grid grid-cols-3 items-center text-center mt-6 sm:mt-8">
-                  <div class="text-[clamp(1.15rem,4vw,2.5rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.home_team}</div>
+                <div class="grid grid-cols-3 items-center text-center mt-6 sm:mt-8 gap-1">
+                  <div class="min-w-0 flex flex-col items-center justify-center gap-2 px-1">
+                    ${footballLogoHTML(m.home_logo_url, m.home_team, "w-12 h-12 sm:w-16 sm:h-16")}
+                    <div class="w-full text-[clamp(0.95rem,3.7vw,2rem)] font-bold text-white leading-tight break-words">${m.home_team}</div>
+                  </div>
                   <div class="min-w-0 flex flex-col items-center">
                     <div data-detail-match-label="true" class="text-xs sm:text-sm font-semibold text-emerald-300 mb-1">${getPreMatchDateLabel(m)}</div>
                     <div data-detail-match-countdown="true" class="text-xs sm:text-sm font-mono font-bold text-emerald-200 tabular-nums">${getPreMatchCountdown(m)}</div>
                   </div>
-                  <div class="text-[clamp(1.15rem,4vw,2.5rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.away_team}</div>
+                  <div class="min-w-0 flex flex-col items-center justify-center gap-2 px-1">
+                    ${footballLogoHTML(m.away_logo_url, m.away_team, "w-12 h-12 sm:w-16 sm:h-16")}
+                    <div class="w-full text-[clamp(0.95rem,3.7vw,2rem)] font-bold text-white leading-tight break-words">${m.away_team}</div>
+                  </div>
                 </div>
               </div>
             ` : `
-              <div class="grid grid-cols-3 items-center text-center py-1.5 sm:py-2">
-                <div class="text-[clamp(1.2rem,4vw,3rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.home_team}</div>
+              <div class="grid grid-cols-3 items-center text-center py-1.5 sm:py-2 gap-1">
+                <div class="min-w-0 flex flex-col items-center justify-center gap-2 px-1">
+                  ${footballLogoHTML(m.home_logo_url, m.home_team, "w-12 h-12 sm:w-16 sm:h-16")}
+                  <div class="w-full text-[clamp(0.95rem,3.7vw,2rem)] font-bold text-white leading-tight break-words">${m.home_team}</div>
+                </div>
                 <div class="min-w-0 flex flex-col items-center">
                   <div class="text-[clamp(3rem,9vw,6.5rem)] font-extrabold tracking-wider leading-none ${isActiveMatch ? "text-rose-400" : "text-white"}">${scoreDisplay}</div>
                   ${isLive ? `<div data-detail-match-clock="true" class="mt-2 text-base sm:text-lg font-bold font-mono tabular-nums tracking-wider text-rose-300">${getMatchClockText(m)}</div>` : isPaused ? `<div class="mt-2 text-xs sm:text-sm font-semibold text-amber-300">中场休息</div>` : `<div class="mt-2 text-xs sm:text-sm text-slate-400">全场结束</div>`}
                 </div>
-                <div class="text-[clamp(1.2rem,4vw,3rem)] font-bold text-white leading-tight truncate px-1 sm:px-2">${m.away_team}</div>
+                <div class="min-w-0 flex flex-col items-center justify-center gap-2 px-1">
+                  ${footballLogoHTML(m.away_logo_url, m.away_team, "w-12 h-12 sm:w-16 sm:h-16")}
+                  <div class="w-full text-[clamp(0.95rem,3.7vw,2rem)] font-bold text-white leading-tight break-words">${m.away_team}</div>
+                </div>
                 ${isFin && ev ? `<div class="col-span-3 text-center text-[11px] text-emerald-300 mt-3">终场赛果：${ev.actualLabel}</div>` : ""}
               </div>
             `}
