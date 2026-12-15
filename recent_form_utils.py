@@ -280,6 +280,8 @@ def team_names_equivalent(expected_name: Any, observed_name: Any) -> bool:
     observed = _normalise_label(observed_name)
     if not expected or not observed:
         return False
+    if canonical_team_key(expected) == canonical_team_key(observed):
+        return True
     return expected == observed or _club_core_name(expected) == _club_core_name(observed)
 
 
