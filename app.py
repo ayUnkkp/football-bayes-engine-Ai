@@ -858,12 +858,15 @@ async def _persist_football_logo_asset(
 ) -> str:
     """Download a provider crest once and persist it in public Supabase Storage."""
     source_url = _extract_espn_logo_url(source_payload, fallback_provider_id)
-    if not source_url or not SUPABASE_URL or not SUPABASE_KEY or not asset_key:
-        return ""
     now = datetime.now(timezone.utc)
     cached = _FOOTBALL_LOGO_CACHE.get(asset_key)
     if cached and cached[0] > now:
         return cached[1]
+    if not source_url:
+        _FOOTBALL_LOGO_CACHE[asset_key] = (now + timedelta(days=7), "")
+        return ""
+    if not SUPABASE_URL or not SUPABASE_KEY or not asset_key:
+        return ""
 
     try:
         lookup = await client.get(
@@ -879,6 +882,10 @@ async def _persist_football_logo_asset(
                 return public_url
 
         image_response = await client.get(source_url, timeout=12.0, follow_redirects=True)
+        if image_response.status_code == 404:
+            # Some lower-tier clubs have no ESPN CDN crest; avoid retrying each scheduler tick.
+            _FOOTBALL_LOGO_CACHE[asset_key] = (now + timedelta(days=7), "")
+            return ""
         image_response.raise_for_status()
         content_type = str(image_response.headers.get("content-type") or "").split(";")[0].lower()
         extensions = {
@@ -889,6 +896,7 @@ async def _persist_football_logo_asset(
         extension = extensions.get(content_type)
         image_bytes = image_response.content
         if not extension or not image_bytes or len(image_bytes) > 2 * 1024 * 1024:
+            _FOOTBALL_LOGO_CACHE[asset_key] = (now + timedelta(days=7), "")
             return ""
 
         safe_key = re.sub(r"[^a-zA-Z0-9_-]+", "_", asset_key).strip("_")
