@@ -215,6 +215,11 @@ class HalftimeStatusDetectionTests(unittest.TestCase):
         }
         self.assertTrue(is_halftime_status(status))
 
+    def test_period_two_overrides_stale_halftime_wording(self):
+        status = {"period": 2, "type": {"name": "STATUS_IN_PROGRESS",
+                  "description": "Halftime", "detail": "Halftime", "state": "in"}}
+        self.assertFalse(is_halftime_status(status))
+
     def test_detects_halftime_in_detail_field(self):
         status = {
             "type": {

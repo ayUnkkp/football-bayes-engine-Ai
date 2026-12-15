@@ -2209,13 +2209,18 @@ def parse_clock_info(status_obj: Dict[str, Any], norm_status: str) -> Tuple[int,
 
     period = int(status_obj.get("period") or 1)
     disp = str(status_obj.get("displayClock") or "").strip()
-    m = re.match(r"^(\d+)(?:\+(\d+))?", disp)
+    mmss = re.match(r"^(\d{1,3}):(\d{2})$", disp)
+    if mmss:
+        minute = int(mmss.group(1))
+        if period == 2 and minute < 45:
+            minute += 45
+        return minute, f"{minute}'"
+    m = re.match(r"^(\d+)(?:\+(\d+))?$", disp)
     if m:
         base_min = int(m.group(1))
         extra_min = int(m.group(2)) if m.group(2) else 0
         label = f"{base_min}+{extra_min}'" if extra_min > 0 else f"{base_min}'"
         return base_min + extra_min, label
-
     clock_sec = float(status_obj.get("clock") or 0)
     approx_min = max(1, int(clock_sec // 60))
     if period == 2 and approx_min < 45:
@@ -8048,8 +8053,9 @@ async def execute_single_match_update(
     live_candidate = max(
         live_candidates,
         key=lambda item: (
-            parse_clock_info(item[2], "IN_PLAY")[0],
             int(item[2].get("period") or 1),
+            int(is_halftime_status(item[2])),
+            parse_clock_info(item[2], "IN_PLAY")[0],
         ),
         default=None,
     )
@@ -10196,7 +10202,11 @@ def _minimal_scoreboard_state(ev: Dict[str, Any], league_cn: str, now_utc: datet
     live = [x for x in candidates if x[0] == "in"]
     live_state = max(
         live,
-        key=lambda x: (parse_clock_info(x[2], "IN_PLAY")[0], int(x[2].get("period") or 1)),
+        key=lambda x: (
+            int(x[2].get("period") or 1),
+            int(is_halftime_status(x[2])),
+            parse_clock_info(x[2], "IN_PLAY")[0],
+        ),
         default=None,
     )
     if finished:
@@ -10204,7 +10214,7 @@ def _minimal_scoreboard_state(ev: Dict[str, Any], league_cn: str, now_utc: datet
         norm_status = "FINISHED"
     elif live_state:
         status_obj = live_state[2]
-        norm_status = "PAUSED" if "HALFTIME" in live_state[1] else "IN_PLAY"
+        norm_status = "PAUSED" if is_halftime_status(live_state[2]) else "IN_PLAY"
     else:
         status_obj = candidates[0][2] if candidates else {}
         norm_status = "SCHEDULED"
@@ -10220,6 +10230,10 @@ def _minimal_scoreboard_state(ev: Dict[str, Any], league_cn: str, now_utc: datet
             clock_seconds += 45 * 60
     elif norm_status == "IN_PLAY":
         clock_seconds = minute_val * 60
+    elif norm_status == "PAUSED":
+        clock_seconds = 45 * 60
+    elif norm_status == "PAUSED":
+        clock_seconds = 45 * 60
 
     round_label = extract_cup_round_label(ev, LEAGUE_CN_TO_SLUG.get(league_cn))
     return {

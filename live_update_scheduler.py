@@ -9,6 +9,8 @@ def is_halftime_status(status_obj):
     """Recognize ESPN halftime across type.name/description/detail variants."""
     if not isinstance(status_obj, dict):
         return False
+    if int(status_obj.get("period") or 1) >= 2:
+        return False
     status_type = status_obj.get("type") or {}
     fields = []
     if isinstance(status_type, dict):
