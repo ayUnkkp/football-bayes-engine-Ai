@@ -5307,7 +5307,7 @@ def _extract_prior_stage_digest(match_snaps: List[dict]) -> str:
 
 def _prematch_report_contains_live_timeline(text: str) -> bool:
     """Reject live-match narration in reports generated before kickoff."""
-    content = re.sub(r"\\s+", "", str(text or ""))
+    content = re.sub(r"\s+", "", str(text or ""))
     forbidden_patterns = (
         r"开场哨",
         r"主裁判.{0,12}(吹响|鸣响|宣布)开场",
@@ -5317,8 +5317,8 @@ def _prematch_report_contains_live_timeline(text: str) -> bool:
         r"场上(比分|局势|形势)",
         r"上半场",
         r"下半场",
-        r"比赛来到第?\\d+分钟",
-        r"第\\d+分钟",
+        r"比赛来到第?\d+分钟",
+        r"第\d+分钟",
         r"易边再战",
         r"终场哨",
         r"全场比赛结束",
