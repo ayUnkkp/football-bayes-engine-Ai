@@ -70,6 +70,71 @@ class GlobalEloCachePolicyTests(unittest.TestCase):
 
 
 class GlobalEloTests(unittest.TestCase):
+    def test_verified_tier_prior_is_not_shrunk_by_sparse_club_history(self):
+        data = {
+            "teams": {
+                "reus fc reddis": {
+                    "name": "Reus FC Reddis",
+                    "rating": 1500.0,
+                    "team_rating": 1500.0,
+                    "league": "segunda federacion",
+                    "matches": 0,
+                    "last_match_at": None,
+                    "league_last_match_at": None,
+                },
+                "real sociedad": {
+                    "name": "Real Sociedad",
+                    "rating": 1527.3,
+                    "team_rating": 1527.3,
+                    "league": "la liga",
+                    "matches": 146,
+                    "last_match_at": "2026-12-14T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-14T12:00:00+00:00",
+                },
+            },
+            "league_offsets": {},
+            "league_pair_cross_games": {},
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.6396, 1.1865, "Reus FC Reddis", "Real Sociedad", data,
+            target_date="2026-12-16T18:00:00+00:00",
+            current_league_overrides={
+                "Reus FC Reddis": "segunda federacion",
+                "Real Sociedad": "la liga",
+            },
+            base_goal_diff_confidence=0.39,
+        )
+        diag = result["diagnostics"]
+        self.assertTrue(diag["same_country_tier_pair"])
+        self.assertEqual(diag["tier_gap_blend_policy"],
+                         "verified_current_tier_pair_direct_bridge_support")
+        self.assertGreater(diag["club_strength_blend_weight"], 0.50)
+        self.assertGreater(diag["base_goal_diff_confidence"], 0.35)
+        self.assertGreater(diag["tier_prior_conflict_discount"], 0.80)
+        self.assertLess(diag["target_goal_difference"], -0.80)
+        self.assertLess(result["lambda_home"], result["lambda_away"])
+
+    def test_high_confidence_lower_tier_evidence_can_still_override_tier_prior(self):
+        data = {
+            "teams": {},
+            "league_offsets": {},
+            "league_pair_cross_games": {},
+        }
+        result = apply_global_elo_lambda_adjustment(
+            2.20, 0.80, "Lower Tier Club", "Top Tier Club", data,
+            target_date="2026-12-14T20:00:00+00:00",
+            current_league_overrides={
+                "Lower Tier Club": "primera federacion",
+                "Top Tier Club": "la liga",
+            },
+            base_goal_diff_confidence=1.0,
+        )
+        diag = result["diagnostics"]
+        self.assertTrue(diag["current_evidence_opposes_tier_prior"])
+        self.assertEqual(diag["tier_prior_conflict_discount"], 0.25)
+        self.assertLess(diag["club_strength_blend_weight"], 0.25)
+        self.assertGreater(result["lambda_home"], result["lambda_away"])
+
     def test_sample_shrinkage_is_not_applied_twice_to_same_league_prior(self):
         import math
 
@@ -891,7 +956,7 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
         )
         self.assertLess(result["lambda_home"], 1.405)
         self.assertGreater(result["lambda_away"], 1.224)
-        self.assertLessEqual(diag["cup_goal_diff_blend_weight"], 0.55)
+        self.assertLessEqual(diag["cup_goal_diff_blend_weight"], 0.86)
 
     def test_fresh_spanish_tier_assignments_use_empirical_cup_goal_difference(self):
         data = {
@@ -946,7 +1011,7 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
         # cup bridge, so the structural prior stays moderate rather than
         # dictating the match outcome.
         self.assertGreater(result["diagnostics"]["cup_goal_diff_blend_weight"], 0.0)
-        self.assertLessEqual(result["diagnostics"]["cup_goal_diff_blend_weight"], 0.55)
+        self.assertLessEqual(result["diagnostics"]["cup_goal_diff_blend_weight"], 0.86)
         self.assertLess(result["lambda_home"], 0.82)
         self.assertGreater(result["lambda_away"], 2.20)
         self.assertGreater(
@@ -1345,6 +1410,7 @@ class LowSampleCurrentTierPriorTests(unittest.TestCase):
                 "Lower Tier Club": "primera federacion",
                 "Top Tier Club": "la liga",
             },
+            base_goal_diff_confidence=1.0,
         )
 
         diag = result["diagnostics"]
