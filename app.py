@@ -4763,6 +4763,13 @@ async def generate_narrative_analysis_with_ai(
         "- 绝不把轮换人数、杯赛身份、主场优势、球队排名或比赛重要性重复换算成战力系数。"
     )
 
+    if box_stats.get("injury_adjustment_applied"):
+        mod_calibration_rule += (
+            "\\n- 本场已由 DFIS 球员级伤停模型将确认伤停折算进 λ；"
+            "===MOD=== 不得再次因同一伤停调整 home_mod、away_mod 或 total_goals_mod，"
+            "这些数值若仅由伤停驱动必须输出 1.00。"
+        )
+
     events_timeline_str = "\n".join(f"- {e['text_cn']}" for e in all_events) if all_events else "暂无关键事件记录"
     new_events_str = "\n".join(f"- {e['text_cn']}" for e in new_events) if new_events else "无新增进球/红黄牌/换人"
     stats_str = (
@@ -7468,6 +7475,14 @@ async def execute_single_match_update(
             float(season_profile.get("reliability") or 0.0),
             float(archived_profile.get("reliability") or 0.0),
         )
+        merged["minutes"] = max(
+            float(season_profile.get("minutes") or 0.0),
+            float(archived_profile.get("minutes") or 0.0),
+        )
+        merged["appearances"] = max(
+            float(season_profile.get("appearances") or 0.0),
+            float(archived_profile.get("appearances") or 0.0),
+        )
         merged["source"] = "merged_espn_season_and_archived_match_profiles"
         merged["athlete_id"] = season_profile.get("athlete_id") or archived_profile.get("athlete_id")
         merged["archive_source"] = archived_profile.get("source")
@@ -7585,6 +7600,13 @@ async def execute_single_match_update(
             )),
         },
     )
+
+    matchup_audit = (ratings_map or {}).get("_matchup_context_by_match", {}).get(str(match_id))
+    injury_diagnostics = (
+        (matchup_audit or {}).get("pre_match_context") or {}
+    ).get("injury_context") or {}
+    box_stats["injury_adjustment_applied"] = bool(injury_diagnostics.get("applied"))
+    box_stats["injury_adjustment_diagnostics"] = injury_diagnostics
 
     # Auditable bridge: prove which archived player profiles matched the announced
     # XI/bench and record the actual lineup factors passed into the lambda model.
@@ -8026,6 +8048,11 @@ async def execute_single_match_update(
     )
 
     mods_updated = False
+    # Do not apply a second un-auditable LLM scalar when structured injury
+    # losses have already modified prematch lambda; retain the narrative text.
+    if box_stats.get("injury_adjustment_applied"):
+        ai_mods = {}
+        box_stats["injury_ai_mods_suppressed"] = True
     # Official XI and local lineup-strength logic already account for confirmed starters.
     # Do not let a second AI opinion apply the same lineup information again.
     if ai_mods and narrative_mode in ("PREMATCH_INITIAL", "PREMATCH_6H", "PREMATCH_INTEL"):
