@@ -1300,32 +1300,51 @@ def apply_global_elo_lambda_adjustment(
         else:
             required_link_counts.append(matchup_bridge_support)
 
+    # Division-offset support and historical club-bridge support are different
+    # evidence sets. A promoted/relegated club's OLD division pairing cannot
+    # calibrate the CURRENT division pairing of today's fixture.
+    league_cross_games = data.get("league_cross_games") or {}
+    home_league_offset_support = max(
+        0, int(_number(league_cross_games.get(home_current_league)) or 0)
+    )
+    away_league_offset_support = max(
+        0, int(_number(league_cross_games.get(away_current_league)) or 0)
+    )
+    league_offset_support = min(
+        home_league_offset_support, away_league_offset_support
+    )
+
     if historical_cross_league_pair and historical_bridge_support > 0:
         required_link_counts.append(historical_bridge_support)
 
-    # Direct cup links remain preferred. When the current same-country tiers
-    # are verified but no direct pair exists, use a conservative hierarchy
-    # confidence; the goal-difference prior itself is trained on historical cups.
-    if required_link_counts:
+    # A fresh current same-country tier assignment takes precedence. Only
+    # bridge matches between the CURRENT pair (or offsets learned from current
+    # divisions) may replace the structural hierarchy prior.
+    if same_country_tier_pair:
+        current_pair_evidence = max(matchup_bridge_support, league_offset_support)
+        if current_pair_evidence > 0:
+            weakest_link_count = current_pair_evidence
+            cross_confidence = min(
+                0.75,
+                current_pair_evidence / (current_pair_evidence + 6.0),
+            )
+            cross_confidence_source = "direct_cup_bridge"
+        else:
+            weakest_link_count = 0
+            cross_confidence = 0.55
+            cross_confidence_source = "same_country_tier_hierarchy"
+    elif required_link_counts:
         weakest_link_count = min(required_link_counts)
         cross_confidence = min(
             0.75,
             weakest_link_count / (weakest_link_count + 6.0),
         )
         if cross_confidence < 0.15:
-            if same_country_tier_pair or same_country_tier_proxy_pair:
-                # One isolated cup result is not a reliable bridge. Fall back
-                # to the documented hierarchy, while dated historical tier
-                # proxies retain their own age-based confidence.
-                cross_confidence = (
-                    0.55 if same_country_tier_pair
-                    else 0.55 * tier_proxy_confidence
-                )
-                cross_confidence_source = (
-                    "same_country_tier_hierarchy_fallback"
-                    if same_country_tier_pair
-                    else "dated_domestic_tier_proxy_fallback"
-                )
+            if same_country_tier_proxy_pair:
+                # A dated tier proxy is weaker than a fresh current roster
+                # assignment; retain its age-based confidence.
+                cross_confidence = 0.55 * tier_proxy_confidence
+                cross_confidence_source = "dated_domestic_tier_proxy_fallback"
             else:
                 return unchanged(
                     "cross_league_evidence_insufficient",
@@ -1336,10 +1355,6 @@ def apply_global_elo_lambda_adjustment(
                 )
         else:
             cross_confidence_source = "direct_cup_bridge"
-    elif same_country_tier_pair:
-        weakest_link_count = 0
-        cross_confidence = 0.55
-        cross_confidence_source = "same_country_tier_hierarchy"
     elif same_country_tier_proxy_pair:
         weakest_link_count = 0
         cross_confidence = 0.55 * tier_proxy_confidence
@@ -1551,29 +1566,26 @@ def apply_global_elo_lambda_adjustment(
         # If the two current divisions have no mature direct bridge, their
         # documented tier gap supplies a bounded structural prior. Each direct
         # cross-tier result gradually replaces this prior, avoiding double count.
-        league_cross_games = data.get("league_cross_games") or {}
-        home_league_offset_support = max(
-            0, int(_number(league_cross_games.get(home_current_league)) or 0)
-        )
-        away_league_offset_support = max(
-            0, int(_number(league_cross_games.get(away_current_league)) or 0)
-        )
-        # The Elo gap already contains the learned league offsets. Use their
-        # sample support to decide how much of that observed gap to retain
-        # versus the structural domestic-tier prior. Do not add the full tier
-        # prior on top of offsets learned from the very same cup results.
-        league_offset_support = min(
-            home_league_offset_support, away_league_offset_support
-        )
-        bridge_evidence_count = max(
-            [
+        # The Elo gap already contains learned league offsets. For a fresh
+        # current-tier pair, only evidence about those CURRENT divisions may
+        # replace the structural tier prior. Old-division bridges and a
+        # promotion transition are valid club-history evidence, but do not
+        # calibrate a different current division pair.
+        if use_current_tier_prior:
+            bridge_evidence_count = max(
                 matchup_bridge_support,
-                historical_bridge_support,
-                *transition_bridge_supports.values(),
                 league_offset_support,
-            ],
-            default=0,
-        )
+            )
+        else:
+            bridge_evidence_count = max(
+                [
+                    matchup_bridge_support,
+                    historical_bridge_support,
+                    *transition_bridge_supports.values(),
+                    league_offset_support,
+                ],
+                default=0,
+            )
         tier_gap_bridge_confidence = min(1.0, bridge_evidence_count / 8.0)
         tier_gap_rating_adjustment = 0.0
         tier_gap_structural_rating_prior = 0.0
