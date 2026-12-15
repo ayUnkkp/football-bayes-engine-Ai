@@ -1,5 +1,19 @@
 # DFIS Changelog
 
+## V4.00 — 2026-12-15
+
+### Stable release
+- Promoted the DFIS website release label to `V4.00` (stable).
+- Updated the frontend version badge and internal version dialog to `V4.00`.
+- Updated the internal build identifier to `DFIS-20261215.13`.
+- This is a release/version alignment only; prediction algorithms, probability calculations, team ratings, post-match learning, database schemas, match records, and prediction snapshots are unchanged.
+
+### Compatibility
+- The stable label identifies the current website release baseline. It does not certify prediction accuracy or guarantee third-party data-source availability.
+- No database migration or historical data rewrite is required for this version-label update.
+
+---
+
 ## V3.9.3 — 2026-12-15
 
 ### Stable release
