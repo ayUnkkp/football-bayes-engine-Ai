@@ -4223,6 +4223,195 @@ def _strip_html(raw: str) -> str:
     return re.sub(r"\s+", " ", txt).strip()
 
 
+def _parse_espn_league_injury_payload(payload: Any, source_slug: str) -> List[Dict[str, Any]]:
+    """Parse ESPN's league-wide soccer injury report into named team/player rows."""
+    if isinstance(payload, list):
+        rows = payload
+    elif isinstance(payload, dict):
+        rows = None
+        for key in ("injuries", "teams", "items", "entries"):
+            candidate = payload.get(key)
+            if isinstance(candidate, list):
+                rows = candidate
+                break
+        if rows is None:
+            rows = []
+    else:
+        rows = []
+
+    parsed: List[Dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        team_obj = row.get("team") or {}
+        team_name = str(
+            team_obj.get("displayName") or team_obj.get("display_name")
+            or row.get("displayName") or row.get("display_name")
+            or row.get("teamName") or row.get("name") or ""
+        ).strip()
+        items = row.get("injuries")
+        if not isinstance(items, list):
+            items = [row] if (row.get("athlete") or row.get("player")) else []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            athlete = item.get("athlete") or item.get("player") or {}
+            if not isinstance(athlete, dict):
+                athlete = {}
+            athlete_name = str(
+                athlete.get("displayName") or athlete.get("fullName")
+                or athlete.get("shortName") or item.get("displayName")
+                or item.get("athleteName") or item.get("name") or ""
+            ).strip()
+            status_obj = item.get("status")
+            if isinstance(status_obj, dict):
+                status = str(
+                    status_obj.get("displayName") or status_obj.get("name")
+                    or status_obj.get("type") or ""
+                ).strip()
+            else:
+                status = str(status_obj or (item.get("fantasy") or {}).get("status") or "").strip()
+            if not team_name or not athlete_name or not status:
+                continue
+            position_obj = athlete.get("position") or item.get("position") or {}
+            position = (
+                position_obj.get("abbreviation") or position_obj.get("displayName")
+                if isinstance(position_obj, dict) else position_obj
+            )
+            injury_type = item.get("type") or {}
+            if isinstance(injury_type, dict):
+                injury_type = injury_type.get("description") or injury_type.get("name") or injury_type.get("abbreviation")
+            parsed.append({
+                "team_name": team_name,
+                "athlete_name": athlete_name,
+                "athlete_id": str(athlete.get("id") or item.get("athleteId") or "").strip(),
+                "position": str(position or ""),
+                "status": status,
+                "injury_type": str(injury_type or ""),
+                "details": str(item.get("details") or item.get("detail") or item.get("location") or ""),
+                "date": item.get("date"),
+                "source": f"espn_league_injuries:{source_slug}",
+            })
+    return parsed
+
+
+async def _fetch_espn_league_injury_report(
+    client: httpx.AsyncClient,
+    league_slug: str,
+) -> List[Dict[str, Any]]:
+    """Fetch/cache ESPN's league-wide injury report; empty soccer feeds stay unknown."""
+    slug = str(league_slug or "").strip()
+    if not slug:
+        return []
+    now = datetime.now(timezone.utc)
+    cached = _INJURY_REPORT_CACHE.get(slug)
+    if cached and now - cached[0] < _INJURY_REPORT_CACHE_TTL:
+        return cached[1]
+    records: List[Dict[str, Any]] = []
+    try:
+        response = await client.get(
+            f"{ESPN_BASE}/{slug}/injuries",
+            timeout=5.0,
+            headers=ESPN_HEADERS,
+        )
+        if response.status_code == 200:
+            records = _parse_espn_league_injury_payload(response.json(), slug)
+    except Exception:
+        records = []
+    _INJURY_REPORT_CACHE[slug] = (now, records)
+    if len(_INJURY_REPORT_CACHE) > 80:
+        stale = [
+            key for key, (cached_at, _) in _INJURY_REPORT_CACHE.items()
+            if now - cached_at >= _INJURY_REPORT_CACHE_TTL
+        ]
+        for key in stale:
+            _INJURY_REPORT_CACHE.pop(key, None)
+    return records
+
+
+def _injury_report_league_slugs(
+    league_slug: str,
+    home_form: Optional[Dict[str, Any]],
+    away_form: Optional[Dict[str, Any]],
+) -> List[str]:
+    """Resolve at most two verified domestic league injury feeds for the clubs."""
+    domestic_slugs = {
+        slug for values in DOMESTIC_SCHEDULE_SLUGS.values() for slug in values
+    }
+    reverse = {
+        league_name: slug
+        for slug, league_name in SCHEDULE_SLUG_TO_ELO_LEAGUE.items()
+        if slug in domestic_slugs
+    }
+    found: List[str] = []
+    for form in (home_form or {}, away_form or {}):
+        current_league = str(form.get("latest_domestic_elo_league") or "").strip()
+        slug = reverse.get(current_league)
+        if slug:
+            found.append(slug)
+    if found:
+        return list(dict.fromkeys(found))[:2]
+
+    # When a domestic league itself is the target competition, it is safe to
+    # query that league's report. Cup/UEFA fixtures without a verified current
+    # division do not guess a team's domestic league.
+    if league_slug in domestic_slugs:
+        return [league_slug]
+    return []
+
+
+async def fetch_pre_match_injury_context(
+    client: httpx.AsyncClient,
+    league_slug: str,
+    home_team: str,
+    away_team: str,
+    home_form: Optional[Dict[str, Any]],
+    away_form: Optional[Dict[str, Any]],
+    box_stats: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Join official ESPN injury rows to the two clubs by full team identity."""
+    records = list(box_stats.get("espn_injury_records") or [])
+    report_slugs = _injury_report_league_slugs(league_slug, home_form, away_form)
+    report_batches = await asyncio.gather(*(
+        _fetch_espn_league_injury_report(client, slug) for slug in report_slugs
+    )) if report_slugs else []
+    for batch in report_batches:
+        records.extend(batch)
+
+    # Deduplicate the match-summary and league report versions of the same injury.
+    unique: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for item in records:
+        if not isinstance(item, dict):
+            continue
+        team_name = str(item.get("team_name") or "").strip()
+        player_name = str(item.get("athlete_name") or "").strip()
+        if not team_name or not player_name:
+            continue
+        identity = str(item.get("athlete_id") or re.sub(r"[^a-z0-9]+", "", player_name.casefold()))
+        unique[(re.sub(r"[^a-z0-9]+", "", team_name.casefold()), identity)] = item
+
+    home_records: List[Dict[str, Any]] = []
+    away_records: List[Dict[str, Any]] = []
+    for item in unique.values():
+        team_name = item.get("team_name") or ""
+        if team_names_equivalent(home_team, team_name):
+            home_records.append(item)
+        elif team_names_equivalent(away_team, team_name):
+            away_records.append(item)
+
+    sources = sorted({str(item.get("source") or "") for item in unique.values() if item.get("source")})
+    available = bool(home_records or away_records)
+    return {
+        "available": available,
+        "source": ";".join(sources) if sources else ("espn_league_injuries_empty" if report_slugs else "espn_injury_feed_unavailable"),
+        "report_slugs": report_slugs,
+        "home": {"count": len(home_records), "players": home_records},
+        "away": {"count": len(away_records), "players": away_records},
+        "reported_total": len(unique),
+        "unmatched_team_records": max(0, len(unique) - len(home_records) - len(away_records)),
+    }
+
+
 async def fetch_free_prematch_news(
     client: httpx.AsyncClient,
     home_team: str,
