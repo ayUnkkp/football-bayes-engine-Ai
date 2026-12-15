@@ -124,6 +124,9 @@ ESPN_HEADERS = {
 # Process-local cache prevents repeated athlete requests on every live tick.
 _PLAYER_PROFILE_CACHE: Dict[str, Tuple[datetime, Dict[str, Any]]] = {}
 _PLAYER_PROFILE_CACHE_TTL = timedelta(hours=18)
+# Cup round labels are display metadata; cache positive/negative ESPN summary lookups.
+_CUP_ROUND_LABEL_CACHE: Dict[str, Tuple[datetime, Optional[str]]] = {}
+_CUP_ROUND_LABEL_CACHE_TTL = timedelta(hours=12)
 _TEAM_ROSTER_CACHE: Dict[str, Tuple[datetime, Dict[str, str]]] = {}
 _TEAM_SCHEDULE_CACHE: Dict[str, Tuple[datetime, List[Dict[str, Any]]]] = {}
 _TEAM_SCHEDULE_CACHE_TTL = timedelta(minutes=20)
@@ -10461,6 +10464,54 @@ async def _run_tick_impl():
                     }
                     state["league_logo_source"] = _extract_espn_logo_url(league_logo_payload)
 
+        # ESPN's compact scoreboard often omits the tournament round. Fetch the
+        # match summary only for cup fixtures whose round is still unknown, then
+        # cache the result so routine schedule ticks do not repeatedly hit summary.
+        cup_round_sem = asyncio.Semaphore(4)
+
+        async def fetch_cup_round_metadata(match_id: str, item: Dict[str, Any]) -> None:
+            slug = str(item.get("league_slug") or "")
+            if slug not in CUP_COMPETITION_SLUGS:
+                return
+            state = item.get("state") or {}
+            if state.get("round_label"):
+                return
+            cached = _CUP_ROUND_LABEL_CACHE.get(match_id)
+            if cached and now_utc - cached[0] < _CUP_ROUND_LABEL_CACHE_TTL:
+                if cached[1]:
+                    state["round_label"] = cached[1]
+                return
+            raw_id = str((item.get("event") or {}).get("id") or "").strip()
+            if not raw_id.isdigit():
+                return
+            async with cup_round_sem:
+                try:
+                    summary_url = f"{ESPN_BASE}/{slug}/summary?event={raw_id}"
+                    summary_resp = await client.get(
+                        summary_url, timeout=7.0, headers=ESPN_HEADERS
+                    )
+                    label = None
+                    if summary_resp.status_code == 200:
+                        summary = summary_resp.json()
+                        header = summary.get("header") or {}
+                        label = (
+                            extract_cup_round_label(header, slug)
+                            or extract_cup_round_label(summary, slug)
+                        )
+                    _CUP_ROUND_LABEL_CACHE[match_id] = (now_utc, label)
+                    if label:
+                        state["round_label"] = label
+                except Exception as exc:
+                    print("DFIS_CUP_ROUND_LOOKUP_ERROR", {
+                        "match_id": match_id,
+                        "error": f"{type(exc).__name__}: {str(exc)[:140]}",
+                    }, flush=True)
+
+        await asyncio.gather(*[
+            fetch_cup_round_metadata(match_id, item)
+            for match_id, item in event_records.items()
+        ])
+
         # Persist every configured competition crest independently of team identity
         # resolution. A league badge must not depend on either club being newly mapped.
         persisted_competition_logos: Dict[str, str] = {}
@@ -10696,13 +10747,13 @@ async def _run_tick_impl():
                 for key in ("match_date", "status", "home_score", "away_score")
             ) or any(
                 state.get(key) and str(prev.get(key) if prev else None) != str(state.get(key))
-                for key in ("home_logo_url", "away_logo_url", "league_logo_url")
+                for key in ("home_logo_url", "away_logo_url", "league_logo_url", "round_label")
             )
             if changed:
                 row = {
                     key: state[key]
                     for key in (
-                        "match_id", "league", "match_date", "home_team", "away_team",
+                        "match_id", "league", "round_label", "match_date", "home_team", "away_team",
                         "status", "home_score", "away_score",
                     )
                 }
