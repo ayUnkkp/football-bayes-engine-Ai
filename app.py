@@ -78,6 +78,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# One in-process scheduled tick at a time. The HTTP cron endpoint only
+# acknowledges the trigger; the same full tick continues in the server event loop.
+_DFIS_SCHEDULED_TICK_TASK: Optional[asyncio.Task] = None
+
 # Manual operations queue ahead of future automatic ticks. An active tick yields
 # only after the current match's writes finish; no database write is interrupted.
 # The gate is worker-local; auto_dedupe_key remains the cross-worker DB safeguard.
@@ -11230,22 +11234,58 @@ async def _run_tick_impl():
 @app.get("/tick")
 @app.post("/tick")
 async def run_tick():
-    async def _run_scheduled_tick():
-        # Keep the complete scheduler, prediction and post-match learning work
-        # unchanged, but never expose its internal summary through the HTTP body.
-        # Full diagnostics remain available in Render application logs.
-        summary = await _run_tick_impl()
+    global _DFIS_SCHEDULED_TICK_TASK
+
+    # Render Cron has a short HTTP response/size budget. Acknowledge the trigger
+    # immediately, while the exact same scheduler pipeline continues in-process.
+    # This does not move work to a slower cadence or alter match/model logic.
+    current = _DFIS_SCHEDULED_TICK_TASK
+    if current is not None and not current.done():
         return {
+            "status": "already_running",
+            "message": "Scheduled tick is still processing",
+        }
+
+    async def _run_scheduled_tick():
+        summary = await _run_tick_impl()
+        print("DFIS_TICK_BACKGROUND_RESULT", {
             "status": str(summary.get("status") or "completed"),
             "time": summary.get("time"),
             "matches_scanned": int(summary.get("matches_scanned") or 0),
             "due_matches": int(summary.get("due_matches") or 0),
             "triggered_count": int(summary.get("triggered_count") or 0),
             "error_count": int(summary.get("error_count") or 0),
-        }
+        }, flush=True)
+        return summary
 
-    # Scheduled ticks are skipped while manual work is queued or in progress.
-    return await _match_update_gate.run_automatic(_run_scheduled_tick)
+    async def _run_with_gate():
+        result = await _match_update_gate.run_automatic(_run_scheduled_tick)
+        if isinstance(result, dict) and result.get("status") in ("skipped", "paused_for_manual_update"):
+            print("DFIS_TICK_NOT_STARTED", {
+                "status": result.get("status"),
+                "reason": "manual_update_or_existing_gate_lock",
+            }, flush=True)
+        return result
+
+    task = asyncio.create_task(_run_with_gate(), name="dfis-scheduled-tick")
+    _DFIS_SCHEDULED_TICK_TASK = task
+
+    def _log_scheduled_tick_failure(done_task):
+        try:
+            exc = done_task.exception()
+        except asyncio.CancelledError:
+            print("DFIS_TICK_BACKGROUND_CANCELLED", flush=True)
+            return
+        if exc is not None:
+            print("DFIS_TICK_BACKGROUND_ERROR", {
+                "error": f"{type(exc).__name__}: {str(exc)[:240]}",
+            }, flush=True)
+
+    task.add_done_callback(_log_scheduled_tick_failure)
+    return {
+        "status": "accepted",
+        "message": "Scheduled tick started",
+    }
 
 
 async def _repair_historical_logos_impl():
