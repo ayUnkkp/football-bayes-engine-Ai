@@ -37,7 +37,7 @@ def event_identity_key(event):
     # lets a stat-derived yellow-card fallback match its later concrete row.
     return "|".join((
         str(event.get("type") or "").strip().lower(),
-        re.sub(r"\\s+", "", str(event.get("clock") or "")).lower(),
+        re.sub(r"\s+", "", str(event.get("clock") or "")).lower(),
         str(event.get("side_key") or "").strip().upper(),
     ))
 
@@ -176,7 +176,7 @@ def synthesize_yellow_card_events(stats, prev_meta, minute, clock_label, existin
     """
     existing = {
         (str(event.get("type") or ""), str(event.get("side_key") or "").upper(),
-         re.sub(r"\\s+", "", str(event.get("clock") or "")).lower())
+         re.sub(r"\s+", "", str(event.get("clock") or "")).lower())
         for event in (existing_events or []) if isinstance(event, dict)
     }
     generated = []
@@ -189,7 +189,7 @@ def synthesize_yellow_card_events(stats, prev_meta, minute, clock_label, existin
         delta = max(0, int(current - previous))
         for offset in range(delta):
             clock = str(clock_label or f"{minute}'")
-            identity = ("yellow_card", side_key, re.sub(r"\\s+", "", clock).lower())
+            identity = ("yellow_card", side_key, re.sub(r"\s+", "", clock).lower())
             if identity in existing:
                 continue
             side = "主队" if side_key == "HOME" else "客队"
