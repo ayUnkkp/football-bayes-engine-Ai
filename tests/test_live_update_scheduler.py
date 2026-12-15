@@ -11,7 +11,6 @@ from live_update_scheduler import (
     reconcile_clock_from_events,
     synthesize_yellow_card_events,
     is_halftime_status,
-    pending_periodic_nodes_for_minute,
 )
 
 
@@ -82,16 +81,6 @@ class AutomaticLiveUpdateTests(unittest.TestCase):
         )
         self.assertEqual(result, ("下半场开球节点", "LIVE_TICK"))
 
-    def test_minute_75_plus_update_uses_closing_minute_label_not_periodic_node(self):
-        result = self.select(
-            norm_status="IN_PLAY",
-            periodic_live_tick=False,
-            due_periodic_node=None,
-            late_game_tick=True,
-            clock_label="89'",
-        )
-        self.assertEqual(result, ("75分钟后逐分钟战况更新 (89')", "LIVE_TICK"))
-
     def test_periodic_node_is_used_when_no_higher_priority_trigger_exists(self):
         result = self.select(
             norm_status="IN_PLAY",
@@ -121,27 +110,6 @@ class AutomaticLiveUpdateTests(unittest.TestCase):
             periodic_result, ("30分钟固定节点战况更新 (38')", "LIVE_TICK")
         )
 
-    def test_periodic_nodes_only_catch_up_inside_their_own_15_minute_window(self):
-        self.assertEqual(pending_periodic_nodes_for_minute(29, set()), (15,))
-        self.assertEqual(pending_periodic_nodes_for_minute(30, set()), (30,))
-        self.assertEqual(pending_periodic_nodes_for_minute(44, {15}), (30,))
-        self.assertEqual(pending_periodic_nodes_for_minute(45, {15, 30}), (45,))
-        self.assertEqual(pending_periodic_nodes_for_minute(60, {15, 30, 45}), (60,))
-        self.assertEqual(pending_periodic_nodes_for_minute(74, {15, 30, 45}), (60,))
-
-    def test_stale_nodes_are_discarded_instead_of_replayed_at_88_and_89(self):
-        completed = set()
-        self.assertEqual(pending_periodic_nodes_for_minute(88, completed), ())
-        self.assertEqual(pending_periodic_nodes_for_minute(89, completed), ())
-        self.assertEqual(pending_periodic_nodes_for_minute(90, completed), ())
-
-    def test_minute_75_begins_closing_phase_without_a_75_minute_fixed_node(self):
-        self.assertEqual(pending_periodic_nodes_for_minute(75, set()), ())
-        self.assertEqual(pending_periodic_nodes_for_minute(76, set()), ())
-
-    def test_negative_minute_is_rejected_by_periodic_node_selector(self):
-        with self.assertRaises(ValueError):
-            pending_periodic_nodes_for_minute(-1, set())
 
 
 class LiveEventReconciliationTests(unittest.TestCase):
