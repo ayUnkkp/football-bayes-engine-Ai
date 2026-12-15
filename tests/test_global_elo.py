@@ -513,6 +513,16 @@ if __name__ == "__main__":
 
 
 class HistoryEloSourceTests(unittest.TestCase):
+    def test_blank_competition_type_recognizes_non_english_domestic_league_labels(self):
+        data = build_global_elo_ratings([
+            make_match(
+                "2026-12-10", "Local A", "Local B", 2, 0,
+                "La Liga", competition_type="",
+            )
+        ])
+        self.assertEqual(data["teams"]["local a"]["league"], "la liga")
+        self.assertIsNotNone(data["teams"]["local a"]["league_last_match_at"])
+
     def test_normalizes_finished_domestic_results_and_cup_type(self):
         rows = normalize_history_elo_results([
             {
@@ -787,7 +797,7 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
             "historical_cross_league_bridge",
         )
 
-    def test_stale_assignment_without_both_current_clubs_does_not_use_tier_fallback(self):
+    def test_one_current_assignment_and_recent_opponent_history_enable_tier_proxy(self):
         data = {
             "teams": {
                 "real zaragoza": {
@@ -817,11 +827,79 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
             target_date="2026-12-15T20:00:00+00:00",
             current_league_overrides={"Real Zaragoza": "primera federacion"},
         )
-        self.assertFalse(result["diagnostics"]["applied"])
-        self.assertEqual(
-            result["diagnostics"]["reason"],
-            "current_league_transition_not_connected",
+
+        diag = result["diagnostics"]
+        self.assertTrue(diag["applied"])
+        self.assertTrue(diag["same_country_tier_proxy_pair"])
+        self.assertEqual(diag["club_strength_prior_source"], "dated_domestic_tier_proxy")
+        self.assertAlmostEqual(diag["tier_proxy_confidence"], 0.415, places=2)
+        self.assertEqual(diag["home_domestic_tier"], 3)
+        self.assertEqual(diag["away_domestic_tier"], 1)
+        self.assertLess(result["lambda_home"], 1.406)
+        self.assertGreater(result["lambda_away"], 1.349)
+
+    def test_recent_historical_domestic_records_need_no_per_team_registry(self):
+        data = {
+            "teams": {
+                "real avila": {
+                    "name": "Real Ávila",
+                    "rating": 1510.0, "team_rating": 1510.0,
+                    "league": "Segunda Federación", "matches": 35,
+                    "last_match_at": "2026-12-10T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-10T12:00:00+00:00",
+                },
+                "real madrid": {
+                    "name": "Real Madrid",
+                    "rating": 1710.0, "team_rating": 1710.0,
+                    "league": "La Liga", "matches": 180,
+                    "last_match_at": "2026-12-12T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-12T12:00:00+00:00",
+                },
+            },
+            "league_offsets": {},
+            "league_pair_cross_games": {},
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.50, 1.20, "Real Ávila", "Real Madrid", data,
+            target_date="2026-12-15T20:00:00+00:00",
         )
+
+        diag = result["diagnostics"]
+        self.assertTrue(diag["applied"])
+        self.assertTrue(diag["same_country_tier_proxy_pair"])
+        self.assertEqual(diag["club_strength_prior_source"], "dated_domestic_tier_proxy")
+        self.assertEqual(diag["domestic_tier_gap"], 3)
+        self.assertLess(result["lambda_home"], 1.50)
+        self.assertGreater(result["lambda_away"], 1.20)
+
+    def test_old_domestic_tier_proxy_is_not_treated_as_current(self):
+        data = {
+            "teams": {
+                "old lower tier": {
+                    "name": "Old Lower Tier",
+                    "rating": 1500.0, "team_rating": 1500.0,
+                    "league": "Segunda Federación", "matches": 80,
+                    "last_match_at": "2025-03-01T12:00:00+00:00",
+                    "league_last_match_at": "2025-03-01T12:00:00+00:00",
+                },
+                "top tier": {
+                    "name": "Top Tier",
+                    "rating": 1500.0, "team_rating": 1500.0,
+                    "league": "La Liga", "matches": 80,
+                    "last_match_at": "2026-12-12T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-12T12:00:00+00:00",
+                },
+            },
+            "league_offsets": {},
+            "league_pair_cross_games": {},
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.50, 1.20, "Old Lower Tier", "Top Tier", data,
+            target_date="2026-12-15T20:00:00+00:00",
+        )
+        self.assertFalse(result["diagnostics"]["applied"])
+        self.assertFalse(result["diagnostics"].get("same_country_tier_proxy_pair", False))
+        self.assertEqual(result["diagnostics"]["reason"], "cross_league_network_disconnected")
 
 
 
