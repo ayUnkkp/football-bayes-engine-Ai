@@ -46,7 +46,7 @@ from recent_form_utils import (
 from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="DFIS Football Narrative Engine", version="4.1.0-lineup-conditioned-learning")
+app = FastAPI(title="DFIS Football Narrative Engine", version="4.2.0")
 
 app.add_middleware(
     CORSMiddleware,
