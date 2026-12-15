@@ -8,6 +8,10 @@
 - Fixed match timeline presentation and mobile match-detail interaction issues.
 - Improved light-mode text contrast, score-matrix readability, and prediction-panel colors.
 - Updated the website version badge and internal build identifier to `DFIS-20261215.07`.
+- Added a horizontally swipeable match-date selector above the fixture list, with the selected date retained across reloads.
+- Date navigation includes past dates available in the loaded match history and limits upcoming dates to the feed's three-day forecast window.
+- Combined date selection with the existing All / Live / Scheduled / Finished filters; selecting a past date keeps its matches visible instead of hiding them in the recent-history archive.
+- Date navigation changes only fixture-list filtering and does not alter prediction, learning, or match-data collection logic.
 
 ### Compatibility
 - This is a website release label. It does not by itself assert that every backend prediction, learning, or live-update change has passed production validation.
