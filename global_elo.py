@@ -40,7 +40,7 @@ def global_elo_cache_needs_refresh(
     return now_utc - dirty_at >= debounce
 
 
-ELO_VERSION = "DFIS-global-elo-v10-current-tier-evidence-weighted"
+ELO_VERSION = "DFIS-global-elo-v11-canonical-team-identity"
 DEFAULT_ELO = 1500.0
 ELO_K = 12.0
 HOME_ADVANTAGE_ELO = 45.0
