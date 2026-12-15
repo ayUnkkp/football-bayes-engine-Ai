@@ -1617,6 +1617,45 @@
         .trim();
     }
 
+    const competitionLogoNamespaceByAlias = (() => {
+      const map = Object.create(null);
+      const entries = [
+        ["eng.1", ["英超", "Premier League", "English Premier League"]],
+        ["esp.1", ["西甲", "La Liga", "LALIGA"]],
+        ["ita.1", ["意甲", "Serie A", "Italian Serie A"]],
+        ["ger.1", ["德甲", "Bundesliga", "German Bundesliga"]],
+        ["fra.1", ["法甲", "Ligue 1", "French Ligue 1"]],
+        ["uefa.champions", ["欧冠", "Champions League", "UEFA Champions League"]],
+        ["uefa.europa", ["欧联", "Europa League", "UEFA Europa League"]],
+        ["uefa.europa.conf", ["欧协联", "Conference League", "UEFA Conference League"]],
+        ["eng.fa", ["足总杯", "FA Cup"]],
+        ["eng.league_cup", ["英联杯", "EFL Cup", "Carabao Cup"]],
+        ["esp.copa_del_rey", ["国王杯", "Copa del Rey"]],
+        ["ita.coppa_italia", ["意大利杯", "Coppa Italia"]],
+        ["ger.dfb_pokal", ["德国杯", "DFB-Pokal"]],
+        ["fra.coupe_de_france", ["法国杯", "Coupe de France"]]
+      ];
+      for (const [namespace, aliases] of entries) {
+        for (const alias of aliases) map[normalizeFootballLogoAlias(alias)] = namespace;
+      }
+      return map;
+    })();
+
+    function footballCompetitionLogoHTML(url, label, sizeClass = "w-4 h-4") {
+      const key = normalizeFootballLogoAlias(label);
+      const namespace = competitionLogoNamespaceByAlias[key];
+      const storedFallback = namespace
+        ? `${SUPABASE_URL}/storage/v1/object/public/dfis-football-assets/competition_${namespace.replace(/[^a-zA-Z0-9_-]+/g, "_")}.png`
+        : "";
+      const safeUrl = String(url || storedFallback).trim();
+      if (!/^https:\/\//i.test(safeUrl)) return "";
+      const escapedUrl = safeUrl.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+      const escapedLabel = String(label || "Competition logo").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+      return `<img src="${escapedUrl}" alt="${escapedLabel}" loading="lazy" decoding="async"
+        referrerpolicy="no-referrer" class="${sizeClass} object-contain shrink-0"
+        onerror="this.style.display='none'" />`;
+    }
+
     function footballLogoHTML(url, label, sizeClass = "w-7 h-7") {
       const lookupKey = normalizeFootballLogoAlias(label);
       const safeUrl = String(url || teamLogoByAlias[lookupKey] || "").trim();
@@ -1720,7 +1759,7 @@
                : "bg-slate-900/75 border-slate-800 hover:border-slate-700"}">
           <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400 mb-1.5">
             <div class="flex items-center gap-1.5 min-w-0">
-              ${footballLogoHTML(m.league_logo_url, m.league || "League", "w-4 h-4")}
+              ${footballCompetitionLogoHTML(m.league_logo_url, m.league || "League", "w-4 h-4")}
               <span class="font-medium text-slate-300 shrink-0">${m.league || ""}</span>
               <span class="text-slate-600">·</span>
               <span class="font-mono text-slate-400 shrink-0">${kickoffLabel}</span>
@@ -3569,7 +3608,7 @@
         </div>
         <div class="rounded-xl border border-slate-700 bg-slate-950/70 p-3">
           <div class="text-xs text-slate-400">内部构建编号</div>
-          <div class="mt-1 font-mono text-lg font-bold tracking-wide text-sky-300">DFIS-20261215.01</div>
+          <div class="mt-1 font-mono text-lg font-bold tracking-wide text-sky-300">DFIS-20261215.02</div>
         </div>
         <p class="text-xs leading-relaxed text-slate-400">每次发布新前端版本时都会更新内部构建编号。刷新后点击顶部版本标识，即可确认当前加载的版本。</p>
       </div>
