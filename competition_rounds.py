@@ -27,7 +27,7 @@ _TEXT_KEYS = {
     "round", "roundname", "round_name", "rounddisplayname", "round_display_name",
     "stage", "stagename", "stage_name", "stagedisplayname", "stage_display_name",
     "phase", "phasename", "phase_name", "headline", "text", "shorttext",
-    "short_text", "description", "displayname", "display_name", "name", "abbreviation",
+    "short_text", "description", "displayname", "display_name", "name", "abbreviation",\n    "title", "label", "value", "shortname",
 }
 _CONTAINER_KEYS = {
     "competitions", "notes", "season", "week", "round", "stage", "phase",
@@ -81,7 +81,11 @@ def _candidate_texts(event: dict[str, Any], competition: dict[str, Any]) -> Iter
                         child = value.get(child_key)
                         if isinstance(child, str) and child.strip():
                             yield child.strip()
-            if normalized_key in _CONTAINER_KEYS and isinstance(value, (dict, list)):
+            # ESPN's summary/header schema is not fully consistent across competitions.
+            # Walk nested metadata containers (bounded depth/array width) so round
+            # text under notes, week, season, series, or provider-specific wrappers
+            # is not silently missed.
+            if isinstance(value, (dict, list)):
                 stack.append((value, depth + 1))
 
 
