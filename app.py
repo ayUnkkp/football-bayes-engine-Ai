@@ -4005,57 +4005,72 @@ async def fetch_team_recent_form(
         "uefa.champions": "欧冠", "uefa.europa": "欧联",
     }
 
-    # A verified active-team roster is current-division evidence even when
-    # ESPN's team schedule is empty or omits recent completed results. Only use
-    # this live roster evidence for present/future predictions, never historical
-    # backtests whose target date predates the roster lookup.
+    # A team appearing in a provider's /teams response is NOT sufficient
+    # proof that it currently belongs to that domestic division. Some ESPN
+    # namespaces expose cross-competition participants and IDs can be reused.
+    # Establish current division only from the actual competition attached to
+    # an identified fixture (past or scheduled), never from the lookup namespace.
     roster_lookup_at = datetime.now(timezone.utc)
     allow_current_roster_evidence = cutoff_dt >= roster_lookup_at - timedelta(hours=12)
-    for slg, events, schedule_team_id, roster_verified in schedule_payloads:
-        roster_elo_league = elo_league_for_schedule_slug(slg)
-        if (
-            allow_current_roster_evidence
-            and roster_verified
-            and roster_elo_league
-            and (
-                latest_domestic is None
-                or cutoff_dt >= latest_domestic[0]
-            )
-        ):
-            latest_domestic = (cutoff_dt, roster_elo_league, slg)
-            latest_domestic_source = "verified_active_competition_roster"
-
+    for slg, events, schedule_team_id, _roster_verified in schedule_payloads:
         for ev in events:
             ev_id = str(ev.get("id") or "")
-            if not ev_id or ev_id in seen_ids:
+            if not ev_id:
                 continue
-            seen_ids.add(ev_id)
 
             comps = ev.get("competitions") or []
             if not comps:
                 continue
             comp = comps[0]
-            st_state = str(((comp.get("status") or {}).get("type") or {}).get("state") or "").lower()
-            if st_state != "post":
-                continue
-
             ev_date_str = str(ev.get("date") or comp.get("date") or "")
             if not ev_date_str:
                 continue
             ev_dt = _parse_iso_utc(ev_date_str)
-            if ev_dt >= cutoff_dt:
-                continue
             competitors = comp.get("competitors") or []
             if len(competitors) < 2:
                 continue
 
             # Team IDs are not globally unique across ESPN competition
-            # namespaces. An ID match alone can attach another club's schedule
-            # (for example a /all endpoint collision) to this team. Attribute
-            # the fixture only when the competitor's own displayed club name
-            # matches the requested club exactly or by a standard FC/CF suffix.
+            # namespaces. Confirm the requested club by competitor identity.
             my_c = find_matching_team_competitor(competitors, team_name)
             if my_c is None:
+                continue
+
+            # Always classify from the event's actual competition metadata,
+            # even when the schedule was requested through a league namespace.
+            # The requested slug is only a form-source fallback; it must never
+            # overwrite a contradictory or missing event competition label.
+            actual_event_slug, actual_competition_label = (
+                schedule_event_competition_slug(ev, fallback_slug="")
+            )
+            event_slug = actual_event_slug or (slg if slg != "all" else "all")
+            actual_domestic_league = (
+                elo_league_for_schedule_slug(actual_event_slug)
+                if actual_competition_label else None
+            )
+
+            # Current/future scheduled fixtures are valid membership evidence
+            # only for live predictions and only when their actual competition
+            # label identifies a domestic league. A cup fixture is never a
+            # domestic-tier assignment.
+            if actual_domestic_league:
+                age_days = abs((cutoff_dt - ev_dt).total_seconds()) / 86400.0
+                if age_days <= 180.0 and (
+                    ev_dt < cutoff_dt or allow_current_roster_evidence
+                ):
+                    assignment_dt = ev_dt if ev_dt < cutoff_dt else cutoff_dt
+                    if latest_domestic is None or assignment_dt >= latest_domestic[0]:
+                        latest_domestic = (
+                            assignment_dt, actual_domestic_league, actual_event_slug
+                        )
+                        latest_domestic_source = (
+                            "actual_scheduled_domestic_fixture"
+                            if ev_dt >= cutoff_dt else "actual_completed_domestic_fixture"
+                        )
+
+            # Only completed events enter the form window.
+            st_state = str(((comp.get("status") or {}).get("type") or {}).get("state") or "").lower()
+            if st_state != "post" or ev_dt >= cutoff_dt:
                 continue
             opp_c = next((x for x in competitors if x is not my_c), None)
             if not my_c or not opp_c:
@@ -4074,10 +4089,7 @@ async def fetch_team_recent_form(
             is_home = my_c.get("homeAway") == "home"
             venue_cn = "主场" if is_home else "客场"
             date_short = ev_dt.strftime("%m-%d")
-            event_slug, event_competition_label = (
-                schedule_event_competition_slug(ev, fallback_slug=slg)
-                if slg == "all" else (slg, "")
-            )
+            event_competition_label = actual_competition_label
             lg_label = (
                 schedule_labels.get(event_slug)
                 or event_competition_label
@@ -4118,12 +4130,8 @@ async def fetch_team_recent_form(
                 "rotated_count": rot_cnt,
                 "has_red": has_red,
             })
-            current_elo_league = elo_league_for_schedule_slug(event_slug)
-            if current_elo_league and (
-                latest_domestic is None or ev_dt > latest_domestic[0]
-            ):
-                latest_domestic = (ev_dt, current_elo_league, slg)
-                latest_domestic_source = "completed_domestic_fixture"
+            # Current-division assignment was already derived above from
+            # the event's explicit competition label, not its request namespace.
 
     # Always merge the stored DFIS result window, even when ESPN already
     # returned five matches. Otherwise a newer domestic result may be omitted
