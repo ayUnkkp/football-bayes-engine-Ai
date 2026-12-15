@@ -41,6 +41,8 @@ from live_update_scheduler import (
     select_unseen_event_batch,
     events_from_snapshots,
     unreported_events_from_snapshots,
+    reported_event_identity_keys,
+    event_identity_key,
     reconcile_score_from_events,
     reconcile_clock_from_events,
     is_halftime_status,
@@ -2261,7 +2263,7 @@ def extract_concrete_events(
             if n:
                 names.append(str(n).strip())
 
-        ev_id = str(ev.get("id") or f"{clock}_{type_text}_{'_'.join(names)}_{idx}")
+        ev_id = str(ev.get("id") or f"{clock}_{type_text}_{side_key}_{'_'.join(names)}")
         low_raw = raw_text.lower()
 
         if ev.get("scoringPlay") or "goal" in type_text or "penalty - scored" in type_text:
@@ -8800,22 +8802,24 @@ async def execute_single_match_update(
         }
 
     prev_seen_uids = set(prev_meta.get("seen_event_uids") or [])
+    reported_event_keys = reported_event_identity_keys(match_snaps)
     newly_observed_events = [
         event for event in all_events
         if str(event.get("uid") or "") not in prev_seen_uids
+        and event_identity_key(event) not in reported_event_keys
     ]
     # Recover secondary events swallowed by pre-fix snapshots (e.g. a goal and
     # yellow card saved together under only the goal stage label).
     historical_unreported_events = unreported_events_from_snapshots(match_snaps)
-    event_candidates_by_uid = {}
+    event_candidates_by_identity = {}
     for event in newly_observed_events + historical_unreported_events:
-        uid = str(event.get("uid") or "")
-        if uid:
-            event_candidates_by_uid[uid] = event
+        identity = event_identity_key(event)
+        if identity:
+            event_candidates_by_identity[identity] = event
 
-    # One report per event class per pass. Any other newly observed event remains
-    # unseen, so the next /tick can give it its own stage and AI explanation.
-    new_events = select_unseen_event_batch(list(event_candidates_by_uid.values()))
+    # Deduplicate semantically as well as by provider UID: rolling event feeds
+    # can reissue one goal under a changed/missing provider ID.
+    new_events = select_unseen_event_batch(list(event_candidates_by_identity.values()))
     current_seen_uids = sorted(
         prev_seen_uids | {str(event.get("uid") or "") for event in new_events}
     )

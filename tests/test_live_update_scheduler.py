@@ -5,6 +5,8 @@ from live_update_scheduler import (
     select_unseen_event_batch,
     events_from_snapshots,
     unreported_events_from_snapshots,
+    reported_event_identity_keys,
+    event_identity_key,
     reconcile_score_from_events,
     reconcile_clock_from_events,
     is_halftime_status,
@@ -133,6 +135,24 @@ class LiveEventReconciliationTests(unittest.TestCase):
         self.assertEqual([event["uid"] for event in first], ["goal-33"])
         second = select_unseen_event_batch([self.yellow])
         self.assertEqual([event["uid"] for event in second], ["yellow-38"])
+
+    def test_reported_goal_is_not_replayed_when_provider_uid_changes(self):
+        old_goal = dict(self.goal, uid="old-provider-id", text_cn="⚽ 33' [客队] Player 进球")
+        reissued_goal = dict(self.goal, uid="new-provider-id", text_cn="⚽ 33' [客队] Player 进球")
+        reported = {"stage_label": "进球战况更新",
+                    "top_scores": {"_dfis_meta": {"new_events": [old_goal]}}}
+        reported_keys = reported_event_identity_keys([reported])
+        self.assertIn(event_identity_key(reissued_goal), reported_keys)
+        candidates = [
+            event for event in [reissued_goal]
+            if event_identity_key(event) not in reported_keys
+        ]
+        self.assertEqual(candidates, [])
+
+    def test_event_identity_ignores_provider_uid(self):
+        a = dict(self.goal, uid="id-a", text_cn="⚽ 33' [客队] Player 进球")
+        b = dict(self.goal, uid="id-b", text_cn="⚽ 33' [客队] Player 进球")
+        self.assertEqual(event_identity_key(a), event_identity_key(b))
 
     def test_previously_reported_penalty_award_is_not_recovered_again(self):
         award = {"uid": "penalty-award-50", "type": "penalty_awarded",

@@ -28,6 +28,48 @@ def is_halftime_status(status_obj):
 
 
 
+def event_identity_key(event):
+    """Stable semantic identity for a match event, independent of provider IDs."""
+    if not isinstance(event, dict):
+        return ""
+    return "|".join((
+        str(event.get("type") or "").strip().lower(),
+        re.sub(r"\\s+", "", str(event.get("clock") or "")).lower(),
+        str(event.get("side_key") or "").strip().upper(),
+        re.sub(r"\\s+", " ", str(event.get("text_cn") or "")).strip().lower(),
+    ))
+
+
+def reported_event_identity_keys(snaps):
+    """Return semantic identities already covered by a persisted report."""
+    reported = set()
+    stage_matchers = (
+        ("点球判罚战况更新", lambda event: event.get("type") == "penalty_awarded"),
+        ("进球战况更新", lambda event: event.get("type") == "goal"),
+        ("红牌减员战况更新", lambda event: event.get("type") == "red_card"),
+        ("伤退换人战况更新", lambda event: event.get("type") == "sub" and bool(event.get("is_injury"))),
+        ("换人调整战况更新", lambda event: event.get("type") == "sub" and not bool(event.get("is_injury"))),
+        ("黄牌警告战况更新", lambda event: event.get("type") == "yellow_card"),
+    )
+    for snap in snaps or []:
+        if not isinstance(snap, dict):
+            continue
+        meta = ((snap.get("top_scores") or {}).get("_dfis_meta") or {})
+        stage = str(snap.get("stage_label") or "")
+        is_manual = bool(meta.get("is_manual_force"))
+        is_generic = "关键事件战况更新" in stage
+        for event in meta.get("new_events") or []:
+            if not isinstance(event, dict):
+                continue
+            if is_manual or is_generic or any(
+                label in stage and matcher(event) for label, matcher in stage_matchers
+            ):
+                key = event_identity_key(event)
+                if key:
+                    reported.add(key)
+    return reported
+
+
 def select_unseen_event_batch(events):
     """Select one reportable event class, leaving other classes for later ticks."""
     rows = [event for event in (events or []) if isinstance(event, dict)]
@@ -88,7 +130,7 @@ def unreported_events_from_snapshots(snaps):
     or when a manual/generic key-event report explicitly covered the batch.
     """
     ledger = {}
-    reported_uids = set()
+    reported_keys = set()
     stage_matchers = (
         ("点球判罚战况更新", lambda event: event.get("type") == "penalty_awarded"),
         ("进球战况更新", lambda event: event.get("type") == "goal"),
@@ -111,19 +153,19 @@ def unreported_events_from_snapshots(snaps):
         for event in events:
             if not isinstance(event, dict):
                 continue
-            uid = str(event.get("uid") or "")
-            if not uid:
+            key = event_identity_key(event)
+            if not key:
                 continue
-            ledger[uid] = event
+            ledger[key] = event
             if is_manual or is_generic_key_report:
-                reported_uids.add(uid)
+                reported_keys.add(key)
                 continue
             for stage_text, matcher in stage_matchers:
                 if stage_text in stage and matcher(event):
-                    reported_uids.add(uid)
+                    reported_keys.add(key)
                     break
 
-    return [event for uid, event in ledger.items() if uid not in reported_uids]
+    return [event for key, event in ledger.items() if key not in reported_keys]
 
 
 def reconcile_score_from_events(home_score, away_score, events):
