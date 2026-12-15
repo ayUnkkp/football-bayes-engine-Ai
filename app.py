@@ -2225,7 +2225,9 @@ async def fetch_espn_player_profiles(
         cache_key = f"{league_slug}:{athlete_id}:defense-merge-v2"
         cached = _PLAYER_PROFILE_CACHE.get(cache_key)
         if cached and now - cached[0] < _PLAYER_PROFILE_CACHE_TTL:
-            result[name] = cached[1]
+            cached_profile = dict(cached[1])
+            cached_profile.setdefault("athlete_id", athlete_id)
+            result[name] = cached_profile
             return
 
         # Durable season-profile cache survives Render restarts. These rows are
@@ -2245,8 +2247,9 @@ async def fetch_espn_player_profiles(
                 saved = db_resp.json()[0]
                 collected_at = _parse_iso_utc(str(saved.get("collected_at") or ""), fallback=now)
                 if now - collected_at < timedelta(hours=24):
-                    saved_profile = saved.get("profile_data") or {}
+                    saved_profile = dict(saved.get("profile_data") or {})
                     if saved_profile:
+                        saved_profile.setdefault("athlete_id", athlete_id)
                         _PLAYER_PROFILE_CACHE[cache_key] = (now, saved_profile)
                         result[name] = saved_profile
                         return
@@ -2292,6 +2295,8 @@ async def fetch_espn_player_profiles(
 
         profile = _build_player_performance_profile(combined)
         if profile:
+            profile["athlete_id"] = athlete_id
+            profile["player_name"] = name
             defensive_keys = {
                 "tackles", "totaltackles", "wontackles", "tackleswon",
                 "interceptions", "totalinterceptions", "clearances",
@@ -7464,6 +7469,7 @@ async def execute_single_match_update(
             float(archived_profile.get("reliability") or 0.0),
         )
         merged["source"] = "merged_espn_season_and_archived_match_profiles"
+        merged["athlete_id"] = season_profile.get("athlete_id") or archived_profile.get("athlete_id")
         merged["archive_source"] = archived_profile.get("source")
         player_profiles[player_key] = merged
     box_stats["archived_player_profile_count"] = len(archived_player_profiles)
