@@ -2764,9 +2764,6 @@
         html += `<div class="text-xs text-amber-200/90">${meta.event_desc}</div>`;
       }
 
-      if (meta.ai_sub_comment && Array.isArray(meta.new_events) && meta.new_events.some(e => e.type === "sub")) {
-        html += `<div class="text-[11px] text-indigo-200 bg-indigo-950/35 border border-indigo-500/30 rounded-lg px-2.5 py-1.5 leading-relaxed">🔄 ${meta.ai_sub_comment}</div>`;
-      }
       return html;
     }
 
