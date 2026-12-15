@@ -3125,7 +3125,8 @@
         const eventReportOwners = new Map();
         snaps.forEach((snap, snapIdx) => {
           const snapMeta = getMeta(snap);
-          if (snapMeta.is_manual_force) return;
+          // Manual snapshots can also visibly carry event badges, so they
+          // participate in first-occurrence ownership as well.
           for (const event of (snapMeta.new_events || [])) {
             const uid = String(event?.uid || "");
             if (uid && !eventReportOwners.has(uid)) {
