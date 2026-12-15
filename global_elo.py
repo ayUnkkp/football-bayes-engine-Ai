@@ -13,6 +13,8 @@ import unicodedata
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, Optional
 
+from team_identity import canonical_team_name
+
 def global_elo_cache_needs_refresh(
     now_utc: datetime,
     cache_at: Optional[datetime],
@@ -38,7 +40,7 @@ def global_elo_cache_needs_refresh(
     return now_utc - dirty_at >= debounce
 
 
-ELO_VERSION = "DFIS-global-elo-v10-current-tier-evidence-weighted"
+ELO_VERSION = "DFIS-global-elo-v11-canonical-team-identity"
 DEFAULT_ELO = 1500.0
 ELO_K = 12.0
 HOME_ADVANTAGE_ELO = 45.0
@@ -397,15 +399,22 @@ def _build_team_match_network(
     return output
 
 
-def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
-    """Replay historical results chronologically into one conservative Elo scale."""
+def build_global_elo_ratings(
+    match_rows: Iterable[Dict[str, Any]],
+    aliases: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Replay historical results chronologically into one conservative Elo scale.
+
+    Resolve provider/competition name variants before creating Elo keys so one
+    real club cannot accumulate separate ratings under alternate spellings.
+    """
     ordered = []
     for row in match_rows or []:
         if not isinstance(row, dict):
             continue
         kickoff = _parse_datetime(row.get("kickoff_at") or row.get("match_date"))
-        home = _team_name(row, "home")
-        away = _team_name(row, "away")
+        home = canonical_team_name(_team_name(row, "home"), aliases)
+        away = canonical_team_name(_team_name(row, "away"), aliases)
         home_score = _number(row.get("home_score") if row.get("home_score") is not None else row.get("hg"))
         away_score = _number(row.get("away_score") if row.get("away_score") is not None else row.get("ag"))
         if (
@@ -449,8 +458,8 @@ def build_global_elo_ratings(match_rows: Iterable[Dict[str, Any]]) -> Dict[str, 
     for kickoff, home_key, away_key, source_row in ordered:
         # Derive the small set of fields needed for this replay step from the
         # original row. This avoids holding a second dictionary for every match.
-        home_name = _team_name(source_row, "home")
-        away_name = _team_name(source_row, "away")
+        home_name = canonical_team_name(_team_name(source_row, "home"), aliases)
+        away_name = canonical_team_name(_team_name(source_row, "away"), aliases)
         home_score_raw = _number(
             source_row.get("home_score") if source_row.get("home_score") is not None
             else source_row.get("hg")

@@ -6,6 +6,8 @@ import unicodedata
 from datetime import date, datetime
 from typing import Any, Optional, Tuple
 
+from team_identity import canonical_team_key
+
 
 # Only list domestic competitions whose ESPN schedule namespaces are documented.
 # Some third-tier leagues are not exposed by ESPN; do not probe guessed slugs.
@@ -280,6 +282,8 @@ def team_names_equivalent(expected_name: Any, observed_name: Any) -> bool:
     observed = _normalise_label(observed_name)
     if not expected or not observed:
         return False
+    if canonical_team_key(expected) == canonical_team_key(observed):
+        return True
     return expected == observed or _club_core_name(expected) == _club_core_name(observed)
 
 

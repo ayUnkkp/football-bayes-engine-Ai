@@ -26,6 +26,10 @@ from learning_queue import finished_matches_pending_learning
 from comeback_momentum import comeback_features
 from lead_fragility import lead_fragility_features
 from snapshot_persistence import ensure_successful_writes
+from team_identity import (
+    build_team_alias_map, canonical_team_key, canonical_team_name,
+    merge_team_rating_rows,
+)
 from live_update_scheduler import select_automatic_live_update
 from player_performance import extract_player_match_performances, build_archived_player_profiles
 from global_elo import (build_global_elo_ratings, apply_global_elo_lambda_adjustment,
@@ -3741,12 +3745,18 @@ def compute_context_weighted_form_stats(
     elo_aliases = elo_meta.get("aliases") or {}
     opponent_rating_lookup = build_team_record_lookup(
         ratings_map,
-        aliases=elo_aliases,
+        aliases={
+            **((ratings_map or {}).get("_team_aliases") or {}),
+            **elo_aliases,
+        },
     )
     elo_match_snapshots = elo_meta.get("match_snapshots") or {}
     alias_lookup = {
         normalize_team_key(alias): normalize_team_key(canonical)
-        for alias, canonical in elo_aliases.items()
+        for alias, canonical in {
+            **((ratings_map or {}).get("_team_aliases") or {}),
+            **elo_aliases,
+        }.items()
         if normalize_team_key(alias) and normalize_team_key(canonical)
     }
 
@@ -5945,9 +5955,12 @@ async def persist_learned_match(
             "already_learned": True,
         }
 
-    home_team = str(match_row.get("home_team") or "").strip()
-    away_team = str(match_row.get("away_team") or "").strip()
-    if not home_team or not away_team:
+    raw_home_team = str(match_row.get("home_team") or "").strip()
+    raw_away_team = str(match_row.get("away_team") or "").strip()
+    identity_aliases = (ratings_map or {}).get("_team_aliases") or {}
+    home_team = canonical_team_name(raw_home_team, identity_aliases)
+    away_team = canonical_team_name(raw_away_team, identity_aliases)
+    if not home_team or not away_team or canonical_team_key(home_team, identity_aliases) == canonical_team_key(away_team, identity_aliases):
         return None
 
     prematch_expected = _get_prematch_expected_goals(match_row, snaps)
@@ -6130,8 +6143,12 @@ def estimate_base_lambdas(
     lam_a = float(form_result["lambda_away"])
     context_result = apply_pre_match_context(
         lam_h, lam_a,
-        home_profile=(ratings_map or {}).get("_feature_profiles", {}).get(home_team),
-        away_profile=(ratings_map or {}).get("_feature_profiles", {}).get(away_team),
+        home_profile=(ratings_map or {}).get("_feature_profiles", {}).get(
+            canonical_team_name(home_team, (ratings_map or {}).get("_team_aliases") or {})
+        ),
+        away_profile=(ratings_map or {}).get("_feature_profiles", {}).get(
+            canonical_team_name(away_team, (ratings_map or {}).get("_team_aliases") or {})
+        ),
         all_profiles=(ratings_map or {}).get("_feature_profiles", {}),
         home_schedule=(match_context or {}).get("home_schedule"),
         away_schedule=(match_context or {}).get("away_schedule"),
@@ -6150,9 +6167,13 @@ def estimate_base_lambdas(
     form_h_def = float(form_result["home_defence_effective_factor"])
 
     elo_meta = (ratings_map or {}).get("_global_elo") or {}
+    team_aliases = {
+        **((ratings_map or {}).get("_team_aliases") or {}),
+        **(elo_meta.get("aliases") or {}),
+    }
     team_rating_lookup = build_team_record_lookup(
         ratings_map,
-        aliases=elo_meta.get("aliases") or {},
+        aliases=team_aliases,
     )
     hr = team_rating_lookup.get(normalize_team_key(home_team)) or {}
     ar = team_rating_lookup.get(normalize_team_key(away_team)) or {}
@@ -6204,8 +6225,15 @@ def estimate_base_lambdas(
         row_date = _parse_iso_utc(str(archived.get("match_date") or ""))
         if target_date is not None and (row_date is None or row_date >= target_date):
             continue
-        pair = {str(archived.get("home_team") or "").casefold(), str(archived.get("away_team") or "").casefold()}
-        if pair != {str(home_team).casefold(), str(away_team).casefold()}:
+        pair = {
+            canonical_team_key(archived.get("home_team"), team_aliases),
+            canonical_team_key(archived.get("away_team"), team_aliases),
+        }
+        target_pair = {
+            canonical_team_key(home_team, team_aliases),
+            canonical_team_key(away_team, team_aliases),
+        }
+        if pair != target_pair:
             continue
         fd = archived.get("feature_data") or {}
         # Require a genuine saved prematch expectation and a valid final score.
@@ -6218,8 +6246,8 @@ def estimate_base_lambdas(
     if h2h_n >= 2:
         weighted = []
         for archived, fd in h2h_rows:
-            old_home = str(archived.get("home_team") or "").casefold()
-            home_is_old_home = old_home == str(home_team).casefold()
+            old_home = canonical_team_key(archived.get("home_team"), team_aliases)
+            home_is_old_home = old_home == canonical_team_key(home_team, team_aliases)
             own_key = "goal_residual_h" if home_is_old_home else "goal_residual_a"
             opp_key = "goal_residual_a" if home_is_old_home else "goal_residual_h"
             own_lam_key = "prematch_lambda_h" if home_is_old_home else "prematch_lambda_a"
@@ -6678,8 +6706,11 @@ async def load_global_elo_ratings(
             del page_responses, external_page_responses, history_page_responses
             del response, batch
 
+            identity_alias_map = build_team_alias_map(team_rows, alias_rows)
             team_names = {
-                str(row.get("team_id") or ""): str(row.get("canonical_name") or "").strip()
+                str(row.get("team_id") or ""): canonical_team_name(
+                    row.get("canonical_name"), identity_alias_map
+                )
                 for row in team_rows
                 if row.get("team_id") and row.get("canonical_name")
             }
@@ -6691,7 +6722,11 @@ async def load_global_elo_ratings(
 
             # Resolve source variants to existing canonical club names first.
             # Unknown external names remain as supplied and are never fabricated.
-            alias_map: Dict[str, str] = {}
+            alias_map: Dict[str, str] = {
+                normalize_team_key(alias): normalize_team_key(canonical)
+                for alias, canonical in identity_alias_map.items()
+                if normalize_team_key(alias) and normalize_team_key(canonical)
+            }
             for alias_row in alias_rows:
                 canonical_name = team_names.get(str(alias_row.get("team_id") or ""), "")
                 if not canonical_name:
@@ -6750,7 +6785,7 @@ async def load_global_elo_ratings(
             # Once the Elo snapshot has been built, its per-match snapshots and
             # team aggregates are self-contained; release the replay input before
             # caching the much smaller result structure.
-            built = build_global_elo_ratings(elo_rows)
+            built = build_global_elo_ratings(elo_rows, aliases=identity_alias_map)
             del elo_rows
             built["aliases"] = alias_map
             built["history_merge"] = history_merge_stats
@@ -6789,7 +6824,7 @@ async def _load_existing_data_uncached(
     # Fetch compact/control tables together. The three largest JSON datasets
     # (snapshots, learning ledger, feature archive) are fetched and decoded one
     # at a time so their raw HTTP bodies never coexist in memory.
-    m_res, r_res, f_res, c_res, epoch_res = await asyncio.gather(
+    m_res, r_res, f_res, c_res, epoch_res, teams_res, aliases_res = await asyncio.gather(
         client.get(
             f"{SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=300",
             headers=supa_headers(),
@@ -6810,6 +6845,21 @@ async def _load_existing_data_uncached(
             f"{SUPABASE_URL}/rest/v1/dfis_learning_control?select=*&singleton=eq.true&limit=1",
             headers=supa_headers(),
         ),
+        client.get(
+            f"{SUPABASE_URL}/rest/v1/teams?select=team_id,canonical_name&limit=1000",
+            headers=supa_headers(),
+        ),
+        client.get(
+            f"{SUPABASE_URL}/rest/v1/team_aliases?select=team_id,alias,normalized_alias&limit=2000",
+            headers=supa_headers(),
+        ),
+    )
+
+    team_rows = teams_res.json() if teams_res.status_code == 200 else []
+    alias_rows = aliases_res.json() if aliases_res.status_code == 200 else []
+    team_aliases = build_team_alias_map(
+        team_rows if isinstance(team_rows, list) else [],
+        alias_rows if isinstance(alias_rows, list) else [],
     )
 
     matches_map: Dict[str, dict] = {}
@@ -6823,18 +6873,19 @@ async def _load_existing_data_uncached(
     ratings_map: Dict[str, dict] = {}
     if r_res.status_code == 200:
         rating_rows = r_res.json()
-        for row in rating_rows:
-            ratings_map[row["team_name"]] = row
+        ratings_map.update(merge_team_rating_rows(rating_rows, team_aliases))
         del rating_rows
     del r_res
+    ratings_map["_team_aliases"] = team_aliases
 
     feature_profiles: Dict[str, Dict[str, Any]] = {}
     if f_res.status_code == 200:
         feature_profile_rows = f_res.json()
         for row in feature_profile_rows:
-            team = str(row.get("team_name") or "").strip()
+            raw_team = str(row.get("team_name") or "").strip()
+            team = canonical_team_name(raw_team, team_aliases)
             if team:
-                feature_profiles[team] = {
+                incoming = {
                     "matches": int(row.get("matches_count") or 0),
                     "accuracy_n": int(row.get("accuracy_count") or 0),
                     "avg_shots": row.get("avg_shots"),
@@ -6845,6 +6896,24 @@ async def _load_existing_data_uncached(
                     "avg_possession": row.get("avg_possession"),
                     "avg_corners": row.get("avg_corners"),
                 }
+                previous = feature_profiles.get(team)
+                if previous is None:
+                    feature_profiles[team] = incoming
+                else:
+                    old_n = max(0, int(previous.get("matches") or 0))
+                    new_n = max(0, int(incoming.get("matches") or 0))
+                    total_n = old_n + new_n
+                    for metric in ("avg_shots", "avg_sot", "avg_shot_accuracy", "avg_goals",
+                                   "avg_conceded", "avg_possession", "avg_corners"):
+                        old_value, new_value = previous.get(metric), incoming.get(metric)
+                        if old_value is None:
+                            previous[metric] = new_value
+                        elif new_value is not None and total_n:
+                            previous[metric] = (
+                                float(old_value) * old_n + float(new_value) * new_n
+                            ) / total_n
+                    previous["matches"] = total_n
+                    previous["accuracy_n"] = int(previous.get("accuracy_n") or 0) + int(incoming.get("accuracy_n") or 0)
         del feature_profile_rows
     del f_res
     ratings_map["_feature_profiles"] = feature_profiles
@@ -6896,7 +6965,8 @@ async def _load_existing_data_uncached(
         seen_profiles = set()
         for ledger_row in ledger_rows:
             for team_key, rating_key in (("home_team", "home_rating_after"), ("away_team", "away_rating_after")):
-                team_name = str(ledger_row.get(team_key) or "").strip()
+                raw_team_name = str(ledger_row.get(team_key) or "").strip()
+                team_name = canonical_team_name(raw_team_name, team_aliases)
                 rating_data = ledger_row.get(rating_key) or {}
                 profile = rating_data.get("process_profile") if isinstance(rating_data, dict) else None
                 if team_name and team_name not in seen_profiles and isinstance(profile, dict):
