@@ -10145,13 +10145,19 @@ async def _run_tick_impl():
                 league_ok = False
                 all_day_queries_ok = True
                 last_err = ""
+                league_logo_payload: Dict[str, Any] = {}
                 for day_str in day_tokens:
                     try:
                         url = f"{ESPN_BASE}/{league_slug}/scoreboard?dates={day_str}"
                         resp = await client.get(url, timeout=8.0, headers=ESPN_HEADERS)
                         if resp.status_code == 200:
                             league_ok = True
-                            for ev in (resp.json().get("events") or []):
+                            payload = resp.json()
+                            if not league_logo_payload:
+                                league_rows = payload.get("leagues") or []
+                                if league_rows and isinstance(league_rows[0], dict):
+                                    league_logo_payload = league_rows[0]
+                            for ev in (payload.get("events") or []):
                                 event_id = str(ev.get("id") or "")
                                 if event_id:
                                     events_by_id[event_id] = ev
@@ -10171,7 +10177,11 @@ async def _run_tick_impl():
                         )
                         if resp.status_code == 200:
                             league_ok = True
-                            for ev in (resp.json().get("events") or []):
+                            payload = resp.json()
+                            league_rows = payload.get("leagues") or []
+                            if league_rows and isinstance(league_rows[0], dict):
+                                league_logo_payload = league_rows[0]
+                            for ev in (payload.get("events") or []):
                                 event_id = str(ev.get("id") or "")
                                 if event_id:
                                     events_by_id[event_id] = ev
@@ -10179,14 +10189,14 @@ async def _run_tick_impl():
                             last_err = f"{league_slug} scoreboard HTTP {resp.status_code}"
                     except Exception as exc:
                         last_err = f"{league_slug} scoreboard err: {type(exc).__name__}: {exc}"
-                return league_slug, league_cn, league_ok, events_by_id, last_err, all_day_queries_ok
+                return league_slug, league_cn, league_ok, events_by_id, last_err, all_day_queries_ok, league_logo_payload
 
         league_results = await asyncio.gather(
             *[fetch_league_events(slug, cn) for slug, cn in SCHEDULED_LEAGUES]
         )
 
         event_records: Dict[str, Dict[str, Any]] = {}
-        for league_slug, league_cn, league_ok, events_by_id, last_err, _day_window_complete in league_results:
+        for league_slug, league_cn, league_ok, events_by_id, last_err, _day_window_complete, league_logo_payload in league_results:
             if not league_ok:
                 errors.append(last_err or f"{league_slug} scoreboard failed")
                 continue
@@ -10197,8 +10207,10 @@ async def _run_tick_impl():
                         "league_slug": league_slug,
                         "league_cn": league_cn,
                         "event": ev,
+                        "league_logo_payload": league_logo_payload,
                         "state": state,
                     }
+                    state["league_logo_source"] = _extract_espn_logo_url(league_logo_payload)
 
         scanned_count = len(event_records)
 
@@ -10241,8 +10253,7 @@ async def _run_tick_impl():
                     league_logo = await _persist_football_logo_asset(
                         client,
                         f"competition:{fixture.get('namespace') or ''}",
-                        (event_item.get("event") or {}).get("league") or
-                        ((event_item.get("event") or {}).get("competitions") or [{}])[0].get("league") or {},
+                        event_item.get("league_logo_payload") or {},
                     )
                     if league_logo:
                         event_state["league_logo_url"] = league_logo
