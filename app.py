@@ -6814,7 +6814,7 @@ async def _load_existing_data_uncached(
     # Fetch compact/control tables together. The three largest JSON datasets
     # (snapshots, learning ledger, feature archive) are fetched and decoded one
     # at a time so their raw HTTP bodies never coexist in memory.
-    m_res, r_res, f_res, c_res, epoch_res = await asyncio.gather(
+    m_res, r_res, f_res, c_res, epoch_res, teams_res, aliases_res = await asyncio.gather(
         client.get(
             f"{SUPABASE_URL}/rest/v1/matches_history?select=*&order=match_date.desc&limit=300",
             headers=supa_headers(),
@@ -6835,6 +6835,21 @@ async def _load_existing_data_uncached(
             f"{SUPABASE_URL}/rest/v1/dfis_learning_control?select=*&singleton=eq.true&limit=1",
             headers=supa_headers(),
         ),
+        client.get(
+            f"{SUPABASE_URL}/rest/v1/teams?select=team_id,canonical_name&limit=1000",
+            headers=supa_headers(),
+        ),
+        client.get(
+            f"{SUPABASE_URL}/rest/v1/team_aliases?select=team_id,alias,normalized_alias&limit=2000",
+            headers=supa_headers(),
+        ),
+    )
+
+    team_rows = teams_res.json() if teams_res.status_code == 200 else []
+    alias_rows = aliases_res.json() if aliases_res.status_code == 200 else []
+    team_aliases = build_team_alias_map(
+        team_rows if isinstance(team_rows, list) else [],
+        alias_rows if isinstance(alias_rows, list) else [],
     )
 
     matches_map: Dict[str, dict] = {}
@@ -6848,18 +6863,19 @@ async def _load_existing_data_uncached(
     ratings_map: Dict[str, dict] = {}
     if r_res.status_code == 200:
         rating_rows = r_res.json()
-        for row in rating_rows:
-            ratings_map[row["team_name"]] = row
+        ratings_map.update(merge_team_rating_rows(rating_rows, team_aliases))
         del rating_rows
     del r_res
+    ratings_map["_team_aliases"] = team_aliases
 
     feature_profiles: Dict[str, Dict[str, Any]] = {}
     if f_res.status_code == 200:
         feature_profile_rows = f_res.json()
         for row in feature_profile_rows:
-            team = str(row.get("team_name") or "").strip()
+            raw_team = str(row.get("team_name") or "").strip()
+            team = canonical_team_name(raw_team, team_aliases)
             if team:
-                feature_profiles[team] = {
+                incoming = {
                     "matches": int(row.get("matches_count") or 0),
                     "accuracy_n": int(row.get("accuracy_count") or 0),
                     "avg_shots": row.get("avg_shots"),
@@ -6870,6 +6886,24 @@ async def _load_existing_data_uncached(
                     "avg_possession": row.get("avg_possession"),
                     "avg_corners": row.get("avg_corners"),
                 }
+                previous = feature_profiles.get(team)
+                if previous is None:
+                    feature_profiles[team] = incoming
+                else:
+                    old_n = max(0, int(previous.get("matches") or 0))
+                    new_n = max(0, int(incoming.get("matches") or 0))
+                    total_n = old_n + new_n
+                    for metric in ("avg_shots", "avg_sot", "avg_shot_accuracy", "avg_goals",
+                                   "avg_conceded", "avg_possession", "avg_corners"):
+                        old_value, new_value = previous.get(metric), incoming.get(metric)
+                        if old_value is None:
+                            previous[metric] = new_value
+                        elif new_value is not None and total_n:
+                            previous[metric] = (
+                                float(old_value) * old_n + float(new_value) * new_n
+                            ) / total_n
+                    previous["matches"] = total_n
+                    previous["accuracy_n"] = int(previous.get("accuracy_n") or 0) + int(incoming.get("accuracy_n") or 0)
         del feature_profile_rows
     del f_res
     ratings_map["_feature_profiles"] = feature_profiles
