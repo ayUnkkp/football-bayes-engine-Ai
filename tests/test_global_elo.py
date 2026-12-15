@@ -70,6 +70,67 @@ class GlobalEloCachePolicyTests(unittest.TestCase):
 
 
 class GlobalEloTests(unittest.TestCase):
+    def test_short_name_resolves_unique_legal_suffix_elo_record(self):
+        data = {
+            "teams": {
+                "arosa sc": {
+                    "name": "Arosa SC", "rating": 1420.0, "team_rating": 1420.0,
+                    "league": "segunda federacion", "matches": 42,
+                    "last_match_at": "2026-12-13T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-13T12:00:00+00:00",
+                },
+                "atletico madrid": {
+                    "name": "Atletico Madrid", "rating": 1810.0, "team_rating": 1810.0,
+                    "league": "la liga", "matches": 180,
+                    "last_match_at": "2026-12-13T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-13T12:00:00+00:00",
+                },
+            },
+            "league_offsets": {},
+            "league_pair_cross_games": {},
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.41, 1.12, "Arosa", "Atletico Madrid", data,
+            target_date="2026-12-15T20:00:00+00:00",
+            current_league_overrides={
+                "Arosa SC": "segunda federacion",
+                "Atletico Madrid": "la liga",
+            },
+        )
+        diag = result["diagnostics"]
+        self.assertTrue(diag["applied"])
+        self.assertEqual(diag["home_elo_record_source"], "global_elo")
+        self.assertEqual(diag["away_elo_record_source"], "global_elo")
+        self.assertEqual(diag["home_current_league"], "segunda federacion")
+        self.assertEqual(diag["away_current_league"], "la liga")
+        self.assertLess(result["lambda_home"], 1.41)
+        self.assertGreater(result["lambda_away"], 1.12)
+
+    def test_ambiguous_legal_suffix_core_does_not_merge_clubs(self):
+        data = {
+            "teams": {
+                "arosa sc": {"name": "Arosa SC", "rating": 1500, "matches": 10},
+                "arosa club": {"name": "Arosa Club", "rating": 1500, "matches": 10},
+                "atletico madrid": {
+                    "name": "Atletico Madrid", "rating": 1800, "league": "la liga",
+                    "matches": 100, "last_match_at": "2026-12-12T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-12T12:00:00+00:00",
+                },
+            },
+            "league_offsets": {},
+            "league_pair_cross_games": {},
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.4, 1.2, "Arosa", "Atletico Madrid", data,
+            target_date="2026-12-15T20:00:00+00:00",
+            current_league_overrides={
+                "Atletico Madrid": "la liga",
+            },
+        )
+        self.assertFalse(result["diagnostics"]["applied"])
+        self.assertFalse(result["diagnostics"]["home_team_found"])
+
+
     def setUp(self):
         rows = []
         for i in range(12):

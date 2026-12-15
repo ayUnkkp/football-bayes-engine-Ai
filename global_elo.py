@@ -82,6 +82,31 @@ def normalize_team_key(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", " ", raw).strip()
 
 
+def normalize_team_identity_key(value: Any) -> str:
+    """Return a conservative club identity key with legal club suffixes removed.
+
+    This is deliberately narrower than fuzzy matching: it removes only common
+    legal-form tokens (FC/CF/SC/AFC/Club). Callers must reject ambiguous core
+    matches, so two genuinely different clubs can never be merged by collision.
+    """
+    tokens = normalize_team_key(value).split()
+    while len(tokens) > 1 and tokens[0] in {"cf", "fc", "sc", "afc"}:
+        tokens.pop(0)
+    suffixes = (
+        ("football", "club"), ("club", "de", "futbol"),
+        ("futbol", "club"), ("afc",), ("fc",), ("cf",), ("sc",), ("club",),
+    )
+    changed = True
+    while changed and len(tokens) > 1:
+        changed = False
+        for suffix in suffixes:
+            if len(tokens) > len(suffix) and tuple(tokens[-len(suffix):]) == suffix:
+                del tokens[-len(suffix):]
+                changed = True
+                break
+    return " ".join(tokens)
+
+
 def _parse_datetime(value: Any) -> Optional[datetime]:
     if isinstance(value, datetime):
         current = value
@@ -892,21 +917,70 @@ def apply_global_elo_lambda_adjustment(
         if alias_key and canonical_key and canonical_key in current_overrides:
             current_overrides.setdefault(alias_key, current_overrides[canonical_key])
 
+    def unique_core_value(mapping: Dict[str, Any], name: str) -> Any:
+        core = normalize_team_identity_key(name)
+        if not core:
+            return None
+        matches = [
+            value for key, value in mapping.items()
+            if normalize_team_identity_key(key) == core
+        ]
+        return matches[0] if len(matches) == 1 else None
+
+    # Build suffix-insensitive views only for unambiguous club identities.
+    # Exact canonical/alias matches always take precedence.
+    core_team_lookup: Dict[str, Any] = {}
+    core_groups: Dict[str, list[Any]] = {}
+    for key, value in teams.items():
+        core = normalize_team_identity_key(key)
+        if core:
+            core_groups.setdefault(core, []).append(value)
+    core_team_lookup = {
+        key: values[0] for key, values in core_groups.items() if len(values) == 1
+    }
+    core_override_groups: Dict[str, list[str]] = {}
+    for key, value in current_overrides.items():
+        core = normalize_team_identity_key(key)
+        if core:
+            core_override_groups.setdefault(core, []).append(value)
+    core_current_overrides = {
+        key: values[0] for key, values in core_override_groups.items()
+        if len(set(values)) == 1
+    }
+
+    def current_override_for(team_name: str) -> str:
+        exact_key = normalize_team_key(team_name)
+        return (
+            current_overrides.get(exact_key)
+            or core_current_overrides.get(normalize_team_identity_key(team_name))
+            or ""
+        )
+
     local_lookup = build_team_record_lookup(local_ratings, aliases=aliases)
+    core_local_groups: Dict[str, list[Any]] = {}
+    for key, value in local_lookup.items():
+        core = normalize_team_identity_key(key)
+        if core:
+            core_local_groups.setdefault(core, []).append(value)
+    core_local_lookup = {
+        key: values[0] for key, values in core_local_groups.items()
+        if len(values) == 1
+    }
     team_network = data.get("team_network") or {}
     home_network = team_network.get(home_key) or team_network.get(
         normalize_team_key(aliases.get(home_key) or "")
-    ) or {}
+    ) or team_network.get(normalize_team_identity_key(home_team)) or {}
     away_network = team_network.get(away_key) or team_network.get(
         normalize_team_key(aliases.get(away_key) or "")
-    ) or {}
+    ) or team_network.get(normalize_team_identity_key(away_team)) or {}
     network_connected = bool(
         home_network.get("component_id")
         and home_network.get("component_id") == away_network.get("component_id")
     )
 
     def local_proxy_record(team_key: str, display_name: str) -> Optional[Dict[str, Any]]:
-        local = local_lookup.get(team_key) or {}
+        display_core = normalize_team_identity_key(display_name)
+        local = local_lookup.get(team_key) or core_local_lookup.get(display_core) or {}
         if not isinstance(local, dict):
             return None
         try:
@@ -937,13 +1011,18 @@ def apply_global_elo_lambda_adjustment(
 
     def resolve_record(team_key: str, display_name: str) -> tuple[Optional[Dict[str, Any]], str]:
         canonical_key = normalize_team_key(aliases.get(team_key) or "")
-        record = teams.get(team_key) or (teams.get(canonical_key) if canonical_key else None)
+        display_core = normalize_team_identity_key(display_name)
+        record = (
+            teams.get(team_key)
+            or (teams.get(canonical_key) if canonical_key else None)
+            or core_team_lookup.get(display_core)
+        )
         if isinstance(record, dict):
             return record, "global_elo"
         proxy = local_proxy_record(team_key, display_name)
         if proxy is not None:
             return proxy, "local_attack_defence_proxy"
-        override = current_overrides.get(team_key)
+        override = current_overrides.get(team_key) or core_current_overrides.get(display_core)
         known_leagues = set((data.get("league_offsets") or {}).keys())
         known_leagues.update(
             part for key in (data.get("league_pair_cross_games") or {})
@@ -980,10 +1059,10 @@ def apply_global_elo_lambda_adjustment(
     )
     # A fresh current division may fill a missing Elo league label. It does not
     # pretend that the club had historical results in that division.
-    home_historical_league = home_record_league or current_overrides.get(home_key, "")
-    away_historical_league = away_record_league or current_overrides.get(away_key, "")
-    home_current_league = current_overrides.get(home_key) or home_historical_league
-    away_current_league = current_overrides.get(away_key) or away_historical_league
+    home_historical_league = home_record_league or current_override_for(home_team)
+    away_historical_league = away_record_league or current_override_for(away_team)
+    home_current_league = current_override_for(home_team) or home_historical_league
+    away_current_league = current_override_for(away_team) or away_historical_league
     home_rebased = home_current_league != home_historical_league
     away_rebased = away_current_league != away_historical_league
 
@@ -1016,8 +1095,8 @@ def apply_global_elo_lambda_adjustment(
     league_assignment_age_days: Dict[str, Optional[float]] = {}
     league_assignment_source: Dict[str, str] = {}
     for side, record, override, historical_league in (
-        ("home", home_record, current_overrides.get(home_key), home_historical_league),
-        ("away", away_record, current_overrides.get(away_key), away_historical_league),
+        ("home", home_record, current_override_for(home_team), home_historical_league),
+        ("away", away_record, current_override_for(away_team), away_historical_league),
     ):
         if override:
             league_assignment_confidence[side] = 1.0
@@ -1074,7 +1153,7 @@ def apply_global_elo_lambda_adjustment(
     # historical pair link through the known domestic pyramid. Never infer a
     # current tier from a stale historical label alone.
     both_current_assignments_fresh = bool(
-        current_overrides.get(home_key) and current_overrides.get(away_key)
+        current_override_for(home_team) and current_override_for(away_team)
     )
     home_tier_info = _league_tier_info(home_current_league)
     away_tier_info = _league_tier_info(away_current_league)
@@ -1161,7 +1240,9 @@ def apply_global_elo_lambda_adjustment(
         bridge_support = _widest_league_bridge_support(
             historical_league, current_league, pair_counts
         )
-        verified_current_tier_transition = bool(current_overrides.get(team_key)) and _same_country_tier_pair(
+        verified_current_tier_transition = bool(current_override_for(
+            home_team if side == "home" else away_team
+        )) and _same_country_tier_pair(
             historical_league, current_league
         )
         if bridge_support <= 0:
@@ -1290,7 +1371,9 @@ def apply_global_elo_lambda_adjustment(
         if current != historical and current_offset is None:
             current_key = home_key if display_side == "home" else away_key
             verified_tier_transition = (
-                bool(current_overrides.get(current_key))
+                bool(current_override_for(
+                    home_team if display_side == "home" else away_team
+                ))
                 and _same_country_tier_pair(historical, current)
             )
             if verified_tier_transition or network_connected:

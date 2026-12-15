@@ -3942,7 +3942,13 @@ async def fetch_team_recent_form(
         # cross-competition history, but its events are individually checked
         # against competitor names below and never establish a domestic tier.
         if slg == "all":
-            schedule_team_id = resolved_id
+            # The target fixture's competition-scoped ESPN ID is not guaranteed
+            # to be valid in the global /all namespace. Resolve the club again
+            # against /all/teams by its full display name; never borrow a
+            # potentially reused numeric ID across namespaces.
+            schedule_team_id = await _resolve_espn_team_id(
+                client, "all", team_name
+            )
             roster_verified = False
         else:
             league_specific_id = await _resolve_espn_team_id(client, slg, team_name)
@@ -4148,8 +4154,17 @@ async def fetch_team_recent_form(
             continue
         home_name = str(row.get("home_team") or "").strip()
         away_name = str(row.get("away_team") or "").strip()
-        is_home = _recent_team_key(home_name) == target_name
-        is_away = _recent_team_key(away_name) == target_name
+        # Supabase history may use a legal club suffix (e.g. "Arosa SC")
+        # while the fixture provider uses the short display name ("Arosa").
+        # Accept only full-name/legal-suffix equivalence; never substring-match.
+        is_home = (
+            _recent_team_key(home_name) == target_name
+            or team_names_equivalent(home_name, team_name)
+        )
+        is_away = (
+            _recent_team_key(away_name) == target_name
+            or team_names_equivalent(away_name, team_name)
+        )
         if not is_home and not is_away:
             continue
         gf = _parse_score(row.get("home_score") if is_home else row.get("away_score"))

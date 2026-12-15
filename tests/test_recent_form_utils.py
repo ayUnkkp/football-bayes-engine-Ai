@@ -259,6 +259,8 @@ class EspnTeamResolutionTests(unittest.TestCase):
 
     def test_team_identity_accepts_only_full_name_or_standard_suffix_variant(self):
         self.assertTrue(team_names_equivalent("Real Ávila", "Real Avila CF"))
+        self.assertTrue(team_names_equivalent("Arosa", "Arosa SC"))
+        self.assertTrue(team_names_equivalent("Arosa SC", "Arosa"))
         self.assertFalse(team_names_equivalent("Real Ávila", "Real Madrid"))
         self.assertFalse(team_names_equivalent("Real Ávila", "Ávila"))
 
