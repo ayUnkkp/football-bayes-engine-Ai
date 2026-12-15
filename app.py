@@ -11058,33 +11058,7 @@ async def _run_tick_impl():
             print("DFIS_TICK_YIELDED_TO_MANUAL", summary, flush=True)
             return summary
 
-        for finished_row in pending_finished:
-            if _match_update_gate.manual_pending:
-                return _yield_tick_for_manual_update()
-            match_id = str(finished_row["match_id"])
-            match_snaps = existing_snaps.get(match_id) or []
-            try:
-                result = await persist_learned_match(
-                    client=client,
-                    match_row=finished_row,
-                    snaps=match_snaps,
-                    ratings_map=ratings_map,
-                )
-                print("DFIS_POSTMATCH_RESULT", {"match_id": match_id, "result": result}, flush=True)
-                if result:
-                    postmatch_learning_results.append(result)
-            except Exception as exc:
-                errors.append(f"postmatch learning retry {match_id} err: {type(exc).__name__}: {exc}")
-            finally:
-                # A failed/missing-data retry is throttled too; it will be retried after 10 minutes.
-                try:
-                    await client.patch(
-                        f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_id}",
-                        headers=supa_headers(),
-                        json={"last_pred_at": now_utc.isoformat()},
-                    )
-                except Exception as patch_exc:
-                    errors.append(f"learning retry throttle {match_id} err: {type(patch_exc).__name__}")
+        # Deferred until urgent match facts and live updates are persisted.
 
         # Process the most time-sensitive facts first. All scoreboard facts have
         # already been persisted above, so this ordering only prioritizes expensive
@@ -11156,6 +11130,36 @@ async def _run_tick_impl():
                         cached_match["last_pred_at"] = now_utc.isoformat()
             except Exception as exc:
                 errors.append(f"event {match_id} err: {type(exc).__name__}: {exc}")
+
+        # Lower-priority post-match learning retries run only after current
+        # scoreboard facts, urgent events and due live match updates are handled.
+        for finished_row in pending_finished:
+            if _match_update_gate.manual_pending:
+                return _yield_tick_for_manual_update()
+            match_id = str(finished_row["match_id"])
+            match_snaps = existing_snaps.get(match_id) or []
+            try:
+                result = await persist_learned_match(
+                    client=client,
+                    match_row=finished_row,
+                    snaps=match_snaps,
+                    ratings_map=ratings_map,
+                )
+                print("DFIS_POSTMATCH_RESULT", {"match_id": match_id, "result": result}, flush=True)
+                if result:
+                    postmatch_learning_results.append(result)
+            except Exception as exc:
+                errors.append(f"postmatch learning retry {match_id} err: {type(exc).__name__}: {exc}")
+            finally:
+                # A failed/missing-data retry is throttled too; it will be retried after 10 minutes.
+                try:
+                    await client.patch(
+                        f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_id}",
+                        headers=supa_headers(),
+                        json={"last_pred_at": now_utc.isoformat()},
+                    )
+                except Exception as patch_exc:
+                    errors.append(f"learning retry throttle {match_id} err: {type(patch_exc).__name__}")
 
         # Do not start optional maintenance while a manual update is queued.
         if _match_update_gate.manual_pending:
