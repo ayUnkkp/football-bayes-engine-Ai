@@ -483,40 +483,15 @@
     function getMatchDatePickerKeys() {
       const today = new Date();
       const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-      const keys = new Set();
+      const keys = [];
 
-      // Keep a useful swipe area around today, even when one of the days has no fixtures.
-      for (let offset = -3; offset <= 10; offset++) {
+      // The fixture feed is only available three days ahead: today + the next three days.
+      for (let offset = 0; offset <= 3; offset++) {
         const date = new Date(todayStart);
         date.setDate(date.getDate() + offset);
-        keys.add(getLocalDayKey(date));
+        keys.push(getLocalDayKey(date));
       }
-
-      // Include every date represented in the currently loaded fixture dataset.
-      (allMatches || []).forEach(match => {
-        const date = new Date(match?.match_date || "");
-        if (!Number.isNaN(date.getTime())) keys.add(getLocalDayKey(date));
-      });
-      if (selectedMatchDate) keys.add(selectedMatchDate);
-
-      const sortedKeys = [...keys].sort();
-      if (sortedKeys.length < 2) return sortedKeys;
-
-      // Fill gaps for compact schedules; for long archives keep only dates that matter
-      // rather than creating hundreds of empty day buttons.
-      const firstDate = parseLocalDayKey(sortedKeys[0]);
-      const lastDate = parseLocalDayKey(sortedKeys[sortedKeys.length - 1]);
-      if (!firstDate || !lastDate) return sortedKeys;
-      const spanDays = Math.round((lastDate - firstDate) / 86400000) + 1;
-      if (spanDays > 60) return sortedKeys;
-
-      const continuous = [];
-      const cursor = new Date(firstDate);
-      while (cursor <= lastDate) {
-        continuous.push(getLocalDayKey(cursor));
-        cursor.setDate(cursor.getDate() + 1);
-      }
-      return continuous;
+      return keys;
     }
 
     function renderMatchDateScroller() {
@@ -525,8 +500,10 @@
 
       const today = new Date();
       const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+      const availableDates = getMatchDatePickerKeys();
+      if (!availableDates.includes(selectedMatchDate)) selectedMatchDate = availableDates[0];
       const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
-      const html = getMatchDatePickerKeys().map(dayKey => {
+      const html = availableDates.map(dayKey => {
         const date = parseLocalDayKey(dayKey);
         if (!date) return "";
         const dayDiff = Math.round((date - todayStart) / 86400000);
