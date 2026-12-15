@@ -170,6 +170,28 @@ INSERT INTO _dfis_team_name_aliases(alias, canonical_name) VALUES
     ('Vallecano', 'Rayo Vallecano'),
     ('Sociedad', 'Real Sociedad');
 
+-- Extend the reviewed crosswalk with every unambiguous provider alias already
+-- registered in the database. Ambiguous aliases are deliberately excluded.
+WITH alias_candidates AS (
+    SELECT lower(trim(candidate.alias)) AS alias_key,
+           min(trim(candidate.alias)) AS alias,
+           min(team.canonical_name) AS canonical_name
+    FROM public.team_aliases registered
+    JOIN public.teams team ON team.team_id = registered.team_id
+    CROSS JOIN LATERAL (VALUES (registered.alias), (registered.normalized_alias)) candidate(alias)
+    WHERE candidate.alias IS NOT NULL AND trim(candidate.alias) <> ''
+    GROUP BY lower(trim(candidate.alias))
+    HAVING count(DISTINCT team.canonical_name) = 1
+)
+INSERT INTO _dfis_team_name_aliases(alias, canonical_name)
+SELECT candidate.alias, candidate.canonical_name
+FROM alias_candidates candidate
+WHERE NOT EXISTS (
+    SELECT 1 FROM _dfis_team_name_aliases reviewed
+    WHERE lower(reviewed.alias) = candidate.alias_key
+)
+ON CONFLICT (alias) DO NOTHING;
+
 -- Merge legacy learned ratings by sample-weighted means, preserving sample counts.
 CREATE TEMP TABLE _dfis_merged_team_ratings ON COMMIT DROP AS
 SELECT
