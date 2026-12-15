@@ -83,6 +83,236 @@ def _fatigue_factor(schedule: Dict[str, Any]) -> float:
     return max(0.94, 1.0 - penalty)
 
 
+def _player_key(value: Any) -> str:
+    import unicodedata
+    raw = unicodedata.normalize("NFKD", str(value or "").casefold())
+    raw = "".join(ch for ch in raw if not unicodedata.combining(ch))
+    return re.sub(r"[^a-z0-9]+", "", raw)
+
+
+def _injury_absence_probability(status: Any) -> float:
+    value = re.sub(r"[^a-z]+", " ", str(status or "").casefold()).strip()
+    if not value:
+        return 0.0
+    if any(token in value for token in ("suspend", "banned", "suspension")):
+        return 0.0
+    if any(token in value for token in ("out", "ruled out", "injured reserve", "long term", "surgery")):
+        return 1.0
+    if "doubtful" in value or "unlikely" in value:
+        return 0.75
+    if "questionable" in value or "day to day" in value or "late test" in value:
+        return 0.45
+    if "probable" in value or "expected back" in value:
+        return 0.15
+    if value in ("injured", "injury"):
+        return 0.70
+    return 0.0
+
+
+def _profile_for_injured_player(
+    injury: Dict[str, Any],
+    profiles: Dict[str, Dict[str, Any]],
+    id_lookup: Dict[str, Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    athlete_id = str(injury.get("athlete_id") or "").strip()
+    if athlete_id and athlete_id in id_lookup:
+        return id_lookup[athlete_id]
+    target = _player_key(injury.get("athlete_name") or injury.get("name"))
+    if not target:
+        return None
+    return profiles.get(target)
+
+
+def _injury_role_weights(position: Any) -> Tuple[float, float]:
+    pos = re.sub(r"[^A-Z]", "", str(position or "").upper())
+    if pos in ("GK", "G", "GOALKEEPER"):
+        return 0.0, 1.0
+    if pos in ("ST", "CF", "FW", "F", "LW", "RW", "SS", "RF", "LF"):
+        return 1.0, 0.15
+    if pos in ("CB", "DF", "LB", "RB", "LWB", "RWB", "D", "WB"):
+        return 0.30, 1.0
+    if pos in ("DM", "CDM", "LDM", "RDM"):
+        return 0.55, 0.85
+    if pos in ("AM", "CAM", "LAM", "RAM"):
+        return 0.90, 0.40
+    return 0.70, 0.60
+
+
+def calculate_pre_match_injury_adjustment(
+    injury_context: Optional[Dict[str, Any]],
+    player_profiles: Optional[Dict[str, Dict[str, Any]]] = None,
+    lineup_confirmed: bool = False,
+) -> Dict[str, Any]:
+    """Apply conservative, profile-backed injury losses to pre-match lambdas only.
+
+    Only explicit ESPN injury statuses are eligible. A player must match a
+    leakage-safe/season player profile with minutes and reliability data;
+    unknown names, unknown statuses and news-only claims are diagnostic-only.
+    """
+    context = injury_context if isinstance(injury_context, dict) else {}
+    available = bool(context.get("available"))
+    result: Dict[str, Any] = {
+        "available": available,
+        "source": context.get("source") or "unavailable",
+        "home": {"reported": 0, "matched": 0, "applied": 0},
+        "away": {"reported": 0, "matched": 0, "applied": 0},
+        "home_attack_factor": 1.0,
+        "away_attack_factor": 1.0,
+        "home_defence_factor": 1.0,
+        "away_defence_factor": 1.0,
+        "home_lambda_factor": 1.0,
+        "away_lambda_factor": 1.0,
+        "applied": False,
+        "reason": "injury_feed_unavailable" if not available else "no_reported_injuries",
+        "players": [],
+        "unmatched_players": [],
+    }
+    if not available:
+        return result
+
+    home_records = (context.get("home") or {}).get("players") or []
+    away_records = (context.get("away") or {}).get("players") or []
+    result["home"]["reported"] = len(home_records)
+    result["away"]["reported"] = len(away_records)
+    if lineup_confirmed:
+        result["reason"] = "confirmed_lineup_already_reflects_availability"
+        return result
+    if not home_records and not away_records:
+        return result
+
+    profiles = {
+        _player_key(name): profile
+        for name, profile in (player_profiles or {}).items()
+        if _player_key(name) and isinstance(profile, dict)
+    }
+    id_lookup = {
+        str(profile.get("athlete_id")).strip(): profile
+        for profile in profiles.values()
+        if str(profile.get("athlete_id") or "").strip()
+    }
+
+    totals = {
+        "home": {"attack": 0.0, "defence": 0.0},
+        "away": {"attack": 0.0, "defence": 0.0},
+    }
+    for side, records in (("home", home_records), ("away", away_records)):
+        seen = set()
+        for injury in records:
+            if not isinstance(injury, dict):
+                continue
+            athlete_id = str(injury.get("athlete_id") or "").strip()
+            athlete_name = str(injury.get("athlete_name") or injury.get("name") or "").strip()
+            identity = athlete_id or _player_key(athlete_name)
+            if not identity or identity in seen:
+                continue
+            seen.add(identity)
+
+            absence = _injury_absence_probability(injury.get("status"))
+            if absence <= 0.0:
+                result["unmatched_players"].append({
+                    "team": side, "player": athlete_name,
+                    "reason": "status_not_confirmed_as_unavailable",
+                })
+                continue
+
+            profile = _profile_for_injured_player(injury, profiles, id_lookup)
+            if not profile:
+                result["unmatched_players"].append({
+                    "team": side, "player": athlete_name,
+                    "reason": "player_profile_missing",
+                })
+                continue
+
+            try:
+                minutes = float(profile.get("minutes") or profile.get("raw_minutes") or 0.0)
+                appearances = float(profile.get("appearances") or profile.get("matches") or 0.0)
+                reliability = float(profile.get("reliability") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if minutes <= 0.0 or appearances <= 0.0 or reliability <= 0.0:
+                result["unmatched_players"].append({
+                    "team": side, "player": athlete_name,
+                    "reason": "insufficient_player_minutes_or_reliability",
+                })
+                continue
+
+            avg_minutes = min(90.0, minutes / appearances)
+            minutes_share = max(0.0, min(1.0, avg_minutes / 75.0))
+            reliability = max(0.0, min(0.82, reliability))
+            position = injury.get("position") or profile.get("position")
+            attack_role, defence_role = _injury_role_weights(position)
+
+            def score_gap(dimension: str) -> float:
+                value = _number(profile.get(dimension))
+                if value is None:
+                    return 0.0
+                # 0.72 is the profile builder's neutral/replacement fallback.
+                return max(0.0, min(1.0, (value - 0.72) / 0.38))
+
+            attack_parts = [
+                (score_gap("attack"), 0.45),
+                (score_gap("creation"), 0.25),
+                (score_gap("finishing"), 0.20),
+                (score_gap("progression"), 0.10),
+            ]
+            usable_attack = [(v, w) for v, w in attack_parts if _number(profile.get(
+                {"attack": "attack", "creation": "creation", "finishing": "finishing", "progression": "progression"}[
+                    next(k for k, v0 in (("attack", 0.45), ("creation", 0.25), ("finishing", 0.20), ("progression", 0.10)) if v0 == w)
+                ]
+            )) is not None]
+            attack_quality = (
+                sum(v * w for v, w in usable_attack) / sum(w for _, w in usable_attack)
+                if usable_attack else 0.0
+            )
+            defence_dimension = "goalkeeping" if str(position or "").upper() in ("GK", "G", "GOALKEEPER") else "defense"
+            defence_quality = score_gap(defence_dimension)
+            exposure = absence * minutes_share * reliability
+            attack_loss = exposure * attack_quality * attack_role
+            defence_loss = exposure * defence_quality * defence_role
+            totals[side]["attack"] += attack_loss
+            totals[side]["defence"] += defence_loss
+            result[side]["matched"] += 1
+            if attack_loss > 0.0 or defence_loss > 0.0:
+                result[side]["applied"] += 1
+            result["players"].append({
+                "team": side,
+                "player": athlete_name,
+                "status": str(injury.get("status") or ""),
+                "absence_probability": round(absence, 3),
+                "average_minutes": round(avg_minutes, 1),
+                "profile_reliability": round(reliability, 3),
+                "attack_contribution": round(attack_loss, 4),
+                "defence_contribution": round(defence_loss, 4),
+                "source": injury.get("source") or context.get("source"),
+            })
+
+    # One fully profiled regular's absence should have a visible but bounded
+    # effect; multiple injuries accumulate sub-linearly through the square root.
+    def bounded_penalty(value: float, cap: float = 0.10) -> float:
+        return min(cap, 0.05 * math.sqrt(max(0.0, value)))
+
+    home_attack_penalty = bounded_penalty(totals["home"]["attack"])
+    away_attack_penalty = bounded_penalty(totals["away"]["attack"])
+    home_defence_penalty = bounded_penalty(totals["home"]["defence"])
+    away_defence_penalty = bounded_penalty(totals["away"]["defence"])
+
+    result["home_attack_factor"] = round(1.0 - home_attack_penalty, 4)
+    result["away_attack_factor"] = round(1.0 - away_attack_penalty, 4)
+    result["home_defence_factor"] = round(1.0 + home_defence_penalty, 4)
+    result["away_defence_factor"] = round(1.0 + away_defence_penalty, 4)
+    result["home_lambda_factor"] = round(
+        result["home_attack_factor"] * result["away_defence_factor"], 4
+    )
+    result["away_lambda_factor"] = round(
+        result["away_attack_factor"] * result["home_defence_factor"], 4
+    )
+    result["applied"] = bool(
+        result["home"]["applied"] or result["away"]["applied"]
+    )
+    result["reason"] = "profile_backed_injury_adjustment_applied" if result["applied"] else "no_profile_backed_impact"
+    return result
+
+
 def apply_pre_match_context(lambda_home: float, lambda_away: float,
                             home_profile: Optional[Dict[str, Any]] = None,
                             away_profile: Optional[Dict[str, Any]] = None,
@@ -90,7 +320,10 @@ def apply_pre_match_context(lambda_home: float, lambda_away: float,
                             home_schedule: Optional[Dict[str, Any]] = None,
                             away_schedule: Optional[Dict[str, Any]] = None,
                             home_lineup: Optional[Dict[str, Any]] = None,
-                            away_lineup: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                            away_lineup: Optional[Dict[str, Any]] = None,
+                            injury_context: Optional[Dict[str, Any]] = None,
+                            player_profiles: Optional[Dict[str, Dict[str, Any]]] = None,
+                            lineup_confirmed: bool = False) -> Dict[str, Any]:
     profiles = all_profiles or {}
     hs = _profile_style_index(home_profile or {}, profiles)
     aws = _profile_style_index(away_profile or {}, profiles)
@@ -123,10 +356,19 @@ def apply_pre_match_context(lambda_home: float, lambda_away: float,
 
     home_lineup_ctx = lineup_factor(home_lineup, away_lineup)
     away_lineup_ctx = lineup_factor(away_lineup, home_lineup)
-    h_factor, a_factor = hs["index"] * hf * home_lineup_ctx["factor"], aws["index"] * af * away_lineup_ctx["factor"]
+    injury_result = calculate_pre_match_injury_adjustment(
+        injury_context, player_profiles, lineup_confirmed=bool(lineup_confirmed)
+    )
+    injury_h = float(injury_result.get("home_lambda_factor") or 1.0)
+    injury_a = float(injury_result.get("away_lambda_factor") or 1.0)
+    h_factor, a_factor = (
+        hs["index"] * hf * home_lineup_ctx["factor"] * injury_h,
+        aws["index"] * af * away_lineup_ctx["factor"] * injury_a,
+    )
     return {
         "lambda_home": max(0.20, float(lambda_home) * h_factor),
         "lambda_away": max(0.20, float(lambda_away) * a_factor),
+        "injury_context": injury_result,
         "home_attack_style": hs, "away_attack_style": aws,
         "home_lineup_context": home_lineup_ctx, "away_lineup_context": away_lineup_ctx,
         "home_schedule": home_schedule or {"available": False},
@@ -134,6 +376,7 @@ def apply_pre_match_context(lambda_home: float, lambda_away: float,
         "home_fatigue_factor": round(hf, 4), "away_fatigue_factor": round(af, 4),
         "home_context_factor": round(h_factor, 4), "away_context_factor": round(a_factor, 4),
         "home_lineup_factor": home_lineup_ctx["factor"], "away_lineup_factor": away_lineup_ctx["factor"],
+        "home_injury_factor": round(injury_h, 4), "away_injury_factor": round(injury_a, 4),
         "match_importance": {"available": False, "reason": "缺少可靠积分榜/晋级形势接口，保持中性"},
         "lineup": {"handled_by": "existing_scheduled_lineup_strength_adjustment"},
     }
