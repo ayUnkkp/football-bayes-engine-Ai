@@ -131,6 +131,12 @@ _TEAM_ID_CACHE: Dict[str, Tuple[datetime, str]] = {}
 _TEAM_ID_CACHE_POSITIVE_TTL = timedelta(hours=12)
 _TEAM_ID_CACHE_NEGATIVE_TTL = timedelta(minutes=10)
 
+# Football crest assets are metadata-only and isolated from prediction/learning.
+_FOOTBALL_LOGO_CACHE: Dict[str, Tuple[datetime, str]] = {}
+_FOOTBALL_LOGO_CACHE_TTL = timedelta(days=30)
+_FOOTBALL_LOGO_BUCKET = "dfis-football-assets"
+
+
 # Provider identity and domestic-tier metadata are deliberately separate from
 # the prediction/learning caches. A short TTL avoids per-tick Supabase reads.
 _TEAM_PROVIDER_IDENTITY_CACHE: Dict[str, Tuple[datetime, Dict[str, Any]]] = {}
@@ -808,6 +814,120 @@ async def _get_team_season_membership(
     return dict(record) if record else None
 
 
+def _extract_espn_logo_url(payload: Any) -> str:
+    """Return a verified HTTPS ESPN image URL from a provider payload."""
+    if not isinstance(payload, dict):
+        return ""
+    candidates = []
+    for key in ("logo", "logos", "images"):
+        value = payload.get(key)
+        if isinstance(value, str):
+            candidates.append(value)
+        elif isinstance(value, list):
+            for item in value:
+                if isinstance(item, str):
+                    candidates.append(item)
+                elif isinstance(item, dict):
+                    candidates.extend([item.get("href"), item.get("url")])
+        elif isinstance(value, dict):
+            candidates.extend([value.get("href"), value.get("url")])
+    for candidate in candidates:
+        url = str(candidate or "").strip()
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme == "https" and (
+            host == "espncdn.com" or host.endswith(".espncdn.com")
+        ):
+            return url
+    return ""
+
+
+async def _persist_football_logo_asset(
+    client: httpx.AsyncClient,
+    asset_key: str,
+    source_payload: Any,
+) -> str:
+    """Download a provider crest once and persist it in public Supabase Storage."""
+    source_url = _extract_espn_logo_url(source_payload)
+    if not source_url or not SUPABASE_URL or not SUPABASE_KEY or not asset_key:
+        return ""
+    now = datetime.now(timezone.utc)
+    cached = _FOOTBALL_LOGO_CACHE.get(asset_key)
+    if cached and cached[0] > now:
+        return cached[1]
+
+    try:
+        lookup = await client.get(
+            f"{SUPABASE_URL}/rest/v1/football_assets",
+            params={"select": "public_url", "asset_key": f"eq.{asset_key}", "limit": "1"},
+            headers=supa_headers(),
+        )
+        if lookup.status_code == 200:
+            rows = lookup.json() if lookup.content else []
+            if isinstance(rows, list) and rows and rows[0].get("public_url"):
+                public_url = str(rows[0]["public_url"])
+                _FOOTBALL_LOGO_CACHE[asset_key] = (now + _FOOTBALL_LOGO_CACHE_TTL, public_url)
+                return public_url
+
+        image_response = await client.get(source_url, timeout=12.0, follow_redirects=True)
+        image_response.raise_for_status()
+        content_type = str(image_response.headers.get("content-type") or "").split(";")[0].lower()
+        extensions = {
+            "image/png": "png",
+            "image/jpeg": "jpg",
+            "image/webp": "webp",
+        }
+        extension = extensions.get(content_type)
+        image_bytes = image_response.content
+        if not extension or not image_bytes or len(image_bytes) > 2 * 1024 * 1024:
+            return ""
+
+        safe_key = re.sub(r"[^a-zA-Z0-9_-]+", "_", asset_key).strip("_")
+        storage_path = f"{safe_key}.{extension}"
+        upload = await client.post(
+            f"{SUPABASE_URL}/storage/v1/object/{_FOOTBALL_LOGO_BUCKET}/{storage_path}",
+            content=image_bytes,
+            headers={
+                "apikey": SUPABASE_KEY,
+                "Authorization": f"Bearer {SUPABASE_KEY}",
+                "Content-Type": content_type,
+                "x-upsert": "true",
+            },
+            timeout=20.0,
+        )
+        if upload.status_code not in (200, 201):
+            upload.raise_for_status()
+
+        public_url = f"{SUPABASE_URL}/storage/v1/object/public/{_FOOTBALL_LOGO_BUCKET}/{storage_path}"
+        asset_type = "team" if asset_key.startswith("team:") else "competition"
+        saved = await client.post(
+            f"{SUPABASE_URL}/rest/v1/football_assets?on_conflict=asset_key",
+            headers={
+                **supa_headers(),
+                "Prefer": "resolution=merge-duplicates,return=minimal",
+            },
+            json={
+                "asset_key": asset_key,
+                "asset_type": asset_type,
+                "source_provider": "espn",
+                "source_url": source_url,
+                "storage_path": storage_path,
+                "public_url": public_url,
+                "updated_at": now.isoformat(),
+            },
+        )
+        saved.raise_for_status()
+        _FOOTBALL_LOGO_CACHE[asset_key] = (now + _FOOTBALL_LOGO_CACHE_TTL, public_url)
+        return public_url
+    except Exception as exc:
+        # Asset failures must never block fixture sync, prediction or learning.
+        print("DFIS_LOGO_ASSET_BEST_EFFORT_ERROR", {
+            "asset_key": asset_key,
+            "error": f"{type(exc).__name__}: {str(exc)[:160]}",
+        }, flush=True)
+        return ""
+
+
 async def _ensure_espn_team_lifecycle(
     client: httpx.AsyncClient,
     namespace: str,
@@ -832,12 +952,17 @@ async def _ensure_espn_team_lifecycle(
             away = await _resolve_espn_team_identity(
                 client, namespace, away_team_payload, ratings_map
             )
-            for record in (home, away):
+            for record, team_payload in ((home, home_team_payload), (away, away_team_payload)):
                 if not record or record.get("identity_conflict"):
                     continue
                 team_id = str(record.get("team_id") or "")
                 if not team_id:
                     continue
+                logo_url = await _persist_football_logo_asset(
+                    client, f"team:{team_id}", team_payload
+                )
+                if logo_url:
+                    record["logo_url"] = logo_url
                 if is_domestic_tier_slug(namespace):
                     membership = await _upsert_team_season_membership(
                         client, team_id, namespace, kickoff_at,
@@ -9977,6 +10102,12 @@ def _minimal_scoreboard_state(ev: Dict[str, Any], league_cn: str, now_utc: datet
         "match_date": match_date,
         "home_team": home_team,
         "away_team": away_team,
+        "home_logo_url": "",
+        "away_logo_url": "",
+        "league_logo_url": "",
+        "league_logo_source": _extract_espn_logo_url(
+            ev.get("league") or comp.get("league") or {}
+        ),
         "status": norm_status,
         "home_score": home_score,
         "away_score": away_score,
@@ -10103,8 +10234,22 @@ async def _run_tick_impl():
                     fixture["kickoff_at"],
                     ratings_map=identity_context,
                 )
+                event_match_id = str(fixture.get("match_id") or "")
+                event_item = event_records.get(event_match_id) if event_match_id else None
+                event_state = (event_item or {}).get("state") or {}
+                if event_item and event_state.get("league_logo_source"):
+                    league_logo = await _persist_football_logo_asset(
+                        client,
+                        f"competition:{fixture.get('namespace') or ''}",
+                        (event_item.get("event") or {}).get("league") or
+                        ((event_item.get("event") or {}).get("competitions") or [{}])[0].get("league") or {},
+                    )
+                    if league_logo:
+                        event_state["league_logo_url"] = league_logo
                 for side in ("home", "away"):
                     identity = (result or {}).get(side)
+                    if identity and identity.get("logo_url"):
+                        event_state[f"{side}_logo_url"] = identity["logo_url"]
                     if not identity:
                         continue
                     if identity.get("identity_conflict"):
@@ -10261,16 +10406,19 @@ async def _run_tick_impl():
             prev = state_map.get(match_id)
             changed = not prev or any(
                 str(prev.get(key) if prev else None) != str(state.get(key))
-                for key in ("match_date", "status", "home_score", "away_score")
+                for key in ("match_date", "status", "home_score", "away_score",
+                            "home_logo_url", "away_logo_url", "league_logo_url")
             )
             if changed:
-                lightweight_rows.append({
-                    key: state[key]
-                    for key in (
-                        "match_id", "league", "match_date", "home_team", "away_team",
-                        "status", "home_score", "away_score",
-                    )
-                })
+                    "status", "home_score", "away_score",
+                )
+                if state.get("home_logo_url"):
+                    row["home_logo_url"] = state["home_logo_url"]
+                if state.get("away_logo_url"):
+                    row["away_logo_url"] = state["away_logo_url"]
+                if state.get("league_logo_url"):
+                    row["league_logo_url"] = state["league_logo_url"]
+                lightweight_rows.append(row)
 
         if lightweight_rows:
             light_headers = dict(supa_headers())
@@ -10369,6 +10517,18 @@ async def _run_tick_impl():
                 )
                 if triggered:
                     triggered_events.append(triggered)
+                logo_patch = {
+                    key: item["state"][key]
+                    for key in ("home_logo_url", "away_logo_url", "league_logo_url")
+                    if item.get("state", {}).get(key)
+                }
+                if logo_patch:
+                    logo_resp = await client.patch(
+                        f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_id}",
+                        headers=supa_headers(),
+                        json=logo_patch,
+                    )
+                    logo_resp.raise_for_status()
                 elif match_id in lineup_poll_ids:
                     # No official XI yet: poll again in 15 minutes, not every scheduler minute.
                     await client.patch(
