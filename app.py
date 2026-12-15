@@ -2419,7 +2419,17 @@ def calculate_live_lineup_strength(
     profile_map = player_profiles or {}
 
     def _player_data(raw_name: str) -> Optional[Dict[str, Any]]:
-        return profile_map.get(_clean_player_key(raw_name)) or profile_map.get(str(raw_name or "").strip().lower())
+        clean_name = _clean_player_key(raw_name)
+        raw_lower = str(raw_name or "").strip().lower()
+        # ESPN season profiles use lowercase display names, while archived
+        # match profiles use a compact alphanumeric key. Support both forms
+        # so previously learned player evidence actually reaches the XI model.
+        compact_name = re.sub(r"[^a-z0-9]+", "", clean_name.casefold())
+        return (
+            profile_map.get(clean_name)
+            or profile_map.get(raw_lower)
+            or profile_map.get(compact_name)
+        )
     if not starters and not bench:
         conf = DataConfidence.MISSING.value
         base_str = clamp(1.0 - (0.018 * float(rotated_count or 0)), 0.78, 1.03)
@@ -7318,7 +7328,8 @@ async def execute_single_match_update(
         matched = []
         for raw_name in names or []:
             clean_name = _clean_player_key(str(raw_name or ""))
-            if clean_name in archived_player_profiles:
+            compact_name = re.sub(r"[^a-z0-9]+", "", clean_name.casefold())
+            if clean_name in archived_player_profiles or compact_name in archived_player_profiles:
                 matched.append(str(raw_name))
         return matched
 
