@@ -1225,26 +1225,33 @@ def apply_global_elo_lambda_adjustment(
     # Direct cup links remain preferred. When the current same-country tiers
     # are verified but no direct pair exists, use a conservative hierarchy
     # confidence; the goal-difference prior itself is trained on historical cups.
-    if required_link_counts:
+    if same_country_tier_pair:
+        # A historical bridge between a club's OLD division and the opponent's
+        # division does not calibrate the CURRENT division pair. For example,
+        # Segunda División <-> La Liga matches cannot replace the structural
+        # prior for today's Primera Federación <-> La Liga matchup.
+        current_pair_evidence = max(matchup_bridge_support, league_offset_support)
+        if current_pair_evidence > 0:
+            weakest_link_count = current_pair_evidence
+            cross_confidence = min(
+                0.75,
+                current_pair_evidence / (current_pair_evidence + 6.0),
+            )
+            cross_confidence_source = "direct_cup_bridge"
+        else:
+            weakest_link_count = 0
+            cross_confidence = 0.55
+            cross_confidence_source = "same_country_tier_hierarchy"
+    elif required_link_counts:
         weakest_link_count = min(required_link_counts)
         cross_confidence = min(
             0.75,
             weakest_link_count / (weakest_link_count + 6.0),
         )
         if cross_confidence < 0.15:
-            if same_country_tier_pair or same_country_tier_proxy_pair:
-                # One isolated cup result is not a reliable bridge. Fall back
-                # to the documented hierarchy, while dated historical tier
-                # proxies retain their own age-based confidence.
-                cross_confidence = (
-                    0.55 if same_country_tier_pair
-                    else 0.55 * tier_proxy_confidence
-                )
-                cross_confidence_source = (
-                    "same_country_tier_hierarchy_fallback"
-                    if same_country_tier_pair
-                    else "dated_domestic_tier_proxy_fallback"
-                )
+            if same_country_tier_proxy_pair:
+                cross_confidence = 0.55 * tier_proxy_confidence
+                cross_confidence_source = "dated_domestic_tier_proxy_fallback"
             else:
                 return unchanged(
                     "cross_league_evidence_insufficient",
@@ -1482,15 +1489,24 @@ def apply_global_elo_lambda_adjustment(
         league_offset_support = min(
             home_league_offset_support, away_league_offset_support
         )
-        bridge_evidence_count = max(
-            [
+        if use_current_tier_prior:
+            # Only evidence connecting the two CURRENT divisions can replace
+            # their structural tier prior. Historical club-division bridges
+            # and promotion-transition links are not evidence for this pair.
+            bridge_evidence_count = max(
                 matchup_bridge_support,
-                historical_bridge_support,
-                *transition_bridge_supports.values(),
                 league_offset_support,
-            ],
-            default=0,
-        )
+            )
+        else:
+            bridge_evidence_count = max(
+                [
+                    matchup_bridge_support,
+                    historical_bridge_support,
+                    *transition_bridge_supports.values(),
+                    league_offset_support,
+                ],
+                default=0,
+            )
         tier_gap_bridge_confidence = min(1.0, bridge_evidence_count / 8.0)
         tier_gap_rating_adjustment = 0.0
         tier_gap_structural_rating_prior = 0.0
