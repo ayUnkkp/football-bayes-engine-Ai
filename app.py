@@ -24,7 +24,7 @@ from match_context import apply_pre_match_context, team_schedule_context
 from bayesian_evidence import reconcile_cumulative_counter, reconcile_delayed_goal_sot, reconcile_shot_sot_counters
 from learning_queue import finished_matches_pending_learning
 from comeback_momentum import comeback_features
-from competition_rounds import extract_cup_round_label
+from competition_rounds import CUP_COMPETITION_SLUGS, extract_cup_round_label
 from lead_fragility import lead_fragility_features
 from snapshot_persistence import ensure_successful_writes
 from team_identity import (
