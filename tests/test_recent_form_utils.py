@@ -77,6 +77,23 @@ class RecentFormUtilityTests(unittest.TestCase):
                     "segunda federacion",
                 )
 
+    def test_current_season_roster_resolves_all_copa_fourth_tier_clubs(self):
+        target = datetime(2026, 12, 15, tzinfo=timezone.utc)
+        cases = (
+            ("Arosa", "segunda federacion"),
+            ("Arosa SC", "segunda federacion"),
+            ("Arosa Sociedad Cultural", "segunda federacion"),
+            ("Reus FC Reddis", "segunda federacion"),
+            ("Reus Reddis", "segunda federacion"),
+            ("Real Ávila", "segunda federacion"),
+        )
+        for name, expected in cases:
+            with self.subTest(name=name):
+                self.assertEqual(
+                    current_domestic_elo_league_for_team(name, target),
+                    expected,
+                )
+
     def test_current_season_roster_is_not_used_for_historical_or_future_seasons(self):
         self.assertIsNone(current_domestic_elo_league_for_team(
             "CE Europa", datetime(2025, 12, 15, tzinfo=timezone.utc)
