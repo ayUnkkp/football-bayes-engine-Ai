@@ -71,6 +71,8 @@ class GlobalEloCachePolicyTests(unittest.TestCase):
 
 class GlobalEloTests(unittest.TestCase):
     def test_sample_shrinkage_is_not_applied_twice_to_same_league_prior(self):
+        import math
+
         data = {
             "teams": {
                 "small sample": {
