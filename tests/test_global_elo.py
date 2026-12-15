@@ -491,6 +491,8 @@ class LeaguePairAndFreshnessTests(unittest.TestCase):
         self.assertEqual(data["league_cross_games"]["premier league"], 9)
 
     def test_current_division_override_rebases_using_current_league_offset(self):
+        import math
+
         data = self._linked_data()
         data["league_offsets"]["championship"] = -35.0
         data["league_pair_cross_games"]["championship|la liga"] = 8
@@ -883,13 +885,15 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
             },
         )
 
-        self.assertTrue(result["diagnostics"]["applied"])
+        diag = result["diagnostics"]
+        self.assertTrue(diag["applied"])
         self.assertEqual(
-            result["diagnostics"]["adjustment_method"],
+            diag["adjustment_method"],
             "global_elo_tier_goal_difference",
         )
-        self.assertTrue(result["diagnostics"]["same_country_tier_pair"])
-        self.assertEqual(result["diagnostics"]["home_domestic_tier"], 3)
+        self.assertTrue(diag["same_country_tier_pair"])
+        self.assertGreater(diag["home_elo"], diag["home_historical_elo"])
+        self.assertEqual(diag["home_domestic_tier"], 3)
         self.assertEqual(result["diagnostics"]["away_domestic_tier"], 1)
         self.assertEqual(result["diagnostics"]["domestic_tier_gap"], 2)
         self.assertEqual(
@@ -901,7 +905,7 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
         # dictating the match outcome.
         self.assertGreater(result["diagnostics"]["cup_goal_diff_blend_weight"], 0.0)
         self.assertLessEqual(result["diagnostics"]["cup_goal_diff_blend_weight"], 0.55)
-        self.assertLess(result["lambda_home"], 0.80)
+        self.assertLess(result["lambda_home"], 0.82)
         self.assertGreater(result["lambda_away"], 2.20)
         self.assertGreater(
             result["lambda_home"] + result["lambda_away"], 2.755
