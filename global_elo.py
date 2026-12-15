@@ -82,6 +82,31 @@ def normalize_team_key(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", " ", raw).strip()
 
 
+def normalize_team_identity_key(value: Any) -> str:
+    """Return a conservative club identity key with legal club suffixes removed.
+
+    This is deliberately narrower than fuzzy matching: it removes only common
+    legal-form tokens (FC/CF/SC/AFC/Club). Callers must reject ambiguous core
+    matches, so two genuinely different clubs can never be merged by collision.
+    """
+    tokens = normalize_team_key(value).split()
+    while len(tokens) > 1 and tokens[0] in {"cf", "fc", "sc", "afc"}:
+        tokens.pop(0)
+    suffixes = (
+        ("football", "club"), ("club", "de", "futbol"),
+        ("futbol", "club"), ("afc",), ("fc",), ("cf",), ("sc",), ("club",),
+    )
+    changed = True
+    while changed and len(tokens) > 1:
+        changed = False
+        for suffix in suffixes:
+            if len(tokens) > len(suffix) and tuple(tokens[-len(suffix):]) == suffix:
+                del tokens[-len(suffix):]
+                changed = True
+                break
+    return " ".join(tokens)
+
+
 def _parse_datetime(value: Any) -> Optional[datetime]:
     if isinstance(value, datetime):
         current = value
@@ -892,21 +917,62 @@ def apply_global_elo_lambda_adjustment(
         if alias_key and canonical_key and canonical_key in current_overrides:
             current_overrides.setdefault(alias_key, current_overrides[canonical_key])
 
+    def unique_core_value(mapping: Dict[str, Any], name: str) -> Any:
+        core = normalize_team_identity_key(name)
+        if not core:
+            return None
+        matches = [
+            value for key, value in mapping.items()
+            if normalize_team_identity_key(key) == core
+        ]
+        return matches[0] if len(matches) == 1 else None
+
+    # Build suffix-insensitive views only for unambiguous club identities.
+    # Exact canonical/alias matches always take precedence.
+    core_team_lookup: Dict[str, Any] = {}
+    core_groups: Dict[str, list[Any]] = {}
+    for key, value in teams.items():
+        core = normalize_team_identity_key(key)
+        if core:
+            core_groups.setdefault(core, []).append(value)
+    core_team_lookup = {
+        key: values[0] for key, values in core_groups.items() if len(values) == 1
+    }
+    core_override_groups: Dict[str, list[str]] = {}
+    for key, value in current_overrides.items():
+        core = normalize_team_identity_key(key)
+        if core:
+            core_override_groups.setdefault(core, []).append(value)
+    core_current_overrides = {
+        key: values[0] for key, values in core_override_groups.items()
+        if len(set(values)) == 1
+    }
+
     local_lookup = build_team_record_lookup(local_ratings, aliases=aliases)
+    core_local_groups: Dict[str, list[Any]] = {}
+    for key, value in local_lookup.items():
+        core = normalize_team_identity_key(key)
+        if core:
+            core_local_groups.setdefault(core, []).append(value)
+    core_local_lookup = {
+        key: values[0] for key, values in core_local_groups.items()
+        if len(values) == 1
+    }
     team_network = data.get("team_network") or {}
     home_network = team_network.get(home_key) or team_network.get(
         normalize_team_key(aliases.get(home_key) or "")
-    ) or {}
+    ) or team_network.get(normalize_team_identity_key(home_team)) or {}
     away_network = team_network.get(away_key) or team_network.get(
         normalize_team_key(aliases.get(away_key) or "")
-    ) or {}
+    ) or team_network.get(normalize_team_identity_key(away_team)) or {}
     network_connected = bool(
         home_network.get("component_id")
         and home_network.get("component_id") == away_network.get("component_id")
     )
 
     def local_proxy_record(team_key: str, display_name: str) -> Optional[Dict[str, Any]]:
-        local = local_lookup.get(team_key) or {}
+        display_core = normalize_team_identity_key(display_name)
+        local = local_lookup.get(team_key) or core_local_lookup.get(display_core) or {}
         if not isinstance(local, dict):
             return None
         try:
@@ -937,13 +1003,18 @@ def apply_global_elo_lambda_adjustment(
 
     def resolve_record(team_key: str, display_name: str) -> tuple[Optional[Dict[str, Any]], str]:
         canonical_key = normalize_team_key(aliases.get(team_key) or "")
-        record = teams.get(team_key) or (teams.get(canonical_key) if canonical_key else None)
+        display_core = normalize_team_identity_key(display_name)
+        record = (
+            teams.get(team_key)
+            or (teams.get(canonical_key) if canonical_key else None)
+            or core_team_lookup.get(display_core)
+        )
         if isinstance(record, dict):
             return record, "global_elo"
         proxy = local_proxy_record(team_key, display_name)
         if proxy is not None:
             return proxy, "local_attack_defence_proxy"
-        override = current_overrides.get(team_key)
+        override = current_overrides.get(team_key) or core_current_overrides.get(display_core)
         known_leagues = set((data.get("league_offsets") or {}).keys())
         known_leagues.update(
             part for key in (data.get("league_pair_cross_games") or {})
