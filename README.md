@@ -258,7 +258,7 @@ ESPN 公开接口的实现位置主要在 `app.py`。球员统计还会访问 ES
 |---|---|---|
 | [callumfm/dixon-coles](https://github.com/callumfm/dixon-coles) | 足球比分 Poisson / Dixon–Coles、球队攻防参数和历史比赛时间衰减 | 用于对照传统赛前比分模型的结构；DFIS 自己实现 λ、比分分布和跨级别先验，当前正式预测不启用固定 rho 修正 |
 | [Hicruben/theopenmodel](https://github.com/Hicruben/theopenmodel) | Elo 评级、Dixon–Coles 比分分布、Monte Carlo 模拟及可复现预测流程 | 用于比较透明、可解释的预测流水线；DFIS 不等同于该项目，也不直接采用其数据接口或整套模型 |
-| [footBayes](https://github.com/leoegidi/footBayes) | Bayesian 足球比分模型、动态球队能力、不同比分分布的估计方法 | 用于拓展 Bayesian 足球建模的理论参照；DFIS 的 Gamma–Poisson / Beta–Binomial 滚球证据更新为项目自有实现 |
+| [footBayes](https://github.com/LeoEgidi/footBayes/) | Bayesian 足球比分模型、动态球队能力、不同比分分布的估计方法 | 用于拓展 Bayesian 足球建模的理论参照；DFIS 的 Gamma–Poisson / Beta–Binomial 滚球证据更新为项目自有实现 |
 | [AbdoDameen/football-analytics](https://github.com/AbdoDameen/football-analytics) | 开放数据导入、特征工程、模型比较、数据质量检查和分析流水线 | 用于参考足球分析项目的工程组织方式；该项目使用的 StatsBomb open data 不是 DFIS 当前比赛数据源 |
 | [yukunai/football-predictor](https://github.com/yukunai/football-predictor) | 球队级预测、Elo prior、Dixon–Coles 与概率校准的模块边界 | 作为同类系统架构的比较对象；不属于 DFIS 的运行依赖或已确认的直接代码来源 |
 
