@@ -272,7 +272,7 @@ def select_automatic_live_update(
     if periodic_live_tick:
         return f"{due_periodic_node}分钟固定节点战况更新 ({clock_label})", "LIVE_TICK"
     if late_game_tick:
-        return f"尾声阶段战况 ({clock_label})", "LIVE_TICK"
+        return f"75分钟后逐分钟战况更新 ({clock_label})", "LIVE_TICK"
     return None
 
 
