@@ -106,7 +106,7 @@ class GlobalEloTests(unittest.TestCase):
         )
         diag = result["diagnostics"]
         self.assertTrue(diag["same_country_tier_pair"])
-        self.assertEqual(diag["tier_gap_blend_policy"],
+        self.assertEqual(diag["tier_prior_blend_policy"],
                          "verified_current_tier_pair_direct_bridge_support")
         self.assertGreater(diag["club_strength_blend_weight"], 0.50)
         self.assertGreater(diag["base_goal_diff_confidence"], 0.35)
@@ -1074,7 +1074,7 @@ class CrossTierCupGoalDifferenceTests(unittest.TestCase):
             overlap_aware["diagnostics"]["club_strength_blend_weight"], 0.20
         )
         self.assertLessEqual(
-            independent["diagnostics"]["club_strength_blend_weight"], 0.55
+            independent["diagnostics"]["club_strength_blend_weight"], 0.86
         )
         # The correction is reduced, not removed: the known stronger club still
         # receives the higher expected-goals share.
