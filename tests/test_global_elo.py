@@ -508,6 +508,39 @@ class LeaguePairAndFreshnessTests(unittest.TestCase):
         self.assertNotIn("_feature_profiles", lookup)
 
 
+
+class EuropeanTierCoverageTests(unittest.TestCase):
+    def test_untracked_clubs_receive_same_country_tier_prior_across_supported_pyramids(self):
+        cases = (
+            ("Segunda Federación Club", "La Liga Club", "segunda federacion", "la liga", 3),
+            ("National League North Club", "Premier League Club", "national league north", "premier league", 5),
+            ("Serie D Club", "Serie A Club", "serie d", "serie a", 3),
+            ("Oberliga Club", "Bundesliga Club", "oberliga", "bundesliga", 4),
+            ("National 3 Club", "Ligue 1 Club", "national 3", "ligue 1", 4),
+            ("Tweede Divisie Club", "Eredivisie Club", "tweede divisie", "eredivisie", 2),
+            ("Liga 3 Club", "Primeira Liga Club", "liga 3", "primeira liga", 2),
+            ("Scottish League Two Club", "Scottish Premiership Club", "scottish league two", "scottish premiership", 3),
+            ("Challenger Pro League Club", "Pro League Club", "challenger pro league", "pro league", 1),
+            ("TFF 3 Lig Club", "Super Lig Club", "tff 3 lig", "super lig", 3),
+        )
+        for lower_name, top_name, lower_league, top_league, expected_gap in cases:
+            with self.subTest(lower_league=lower_league):
+                result = apply_global_elo_lambda_adjustment(
+                    1.50, 1.20, lower_name, top_name,
+                    {"teams": {}, "league_offsets": {}, "league_pair_cross_games": {}},
+                    target_date="2026-12-15T20:00:00+00:00",
+                    current_league_overrides={
+                        lower_name: lower_league,
+                        top_name: top_league,
+                    },
+                )
+                diag = result["diagnostics"]
+                self.assertTrue(diag["applied"], diag)
+                self.assertTrue(diag["same_country_tier_pair"], diag)
+                self.assertEqual(diag["domestic_tier_gap"], expected_gap)
+                self.assertLess(result["lambda_home"], 1.50)
+                self.assertGreater(result["lambda_away"], 1.20)
+
 if __name__ == "__main__":
     unittest.main()
 
