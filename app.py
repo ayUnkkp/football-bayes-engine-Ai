@@ -8248,6 +8248,26 @@ async def execute_single_match_update(
         state_raw, detail_raw, status_obj = fallback_candidate
         norm_status = "SCHEDULED"
 
+    # Only expose a knockout advancement mark when ESPN explicitly identifies
+    # a completed penalty shootout and the fixture is a single-leg cup round.
+    # A two-legged tie's match winner is not necessarily the aggregate qualifier.
+    advancement_round = str(round_label or "").strip()
+    is_single_leg_knockout = bool(
+        league_slug in CUP_COMPETITION_SLUGS
+        and advancement_round
+        and not any(token in advancement_round for token in ("小组赛", "联赛阶段", "首回合", "次回合"))
+    )
+    shootout_was_played = any(
+        espn_match_phase(candidate) == "PENALTIES"
+        for candidate in status_candidates
+    )
+    advancing_side = None
+    if norm_status == "FINISHED" and is_single_leg_knockout and shootout_was_played:
+        home_won = home_comp.get("winner") is True
+        away_won = away_comp.get("winner") is True
+        if home_won != away_won:
+            advancing_side = "HOME" if home_won else "AWAY"
+
     match_date = ev.get("date") or comp.get("date") or now_utc.isoformat()
     team_lifecycle = await _ensure_espn_team_lifecycle(
         client,
@@ -8282,6 +8302,7 @@ async def execute_single_match_update(
             "status": norm_status,
             "home_score": home_score,
             "away_score": away_score,
+            "advancing_side": advancing_side,
             "ai_home_mod": 1.0,
             "ai_away_mod": 1.0,
             "total_goals_mod": 1.0,
@@ -9648,12 +9669,15 @@ async def execute_single_match_update(
     )
     ensure_successful_writes((("matches_history patch", match_response),), match_id)
 
+    if advancing_side:
+        patch_body["advancing_side"] = advancing_side
     prev_match.update(patch_body)
     prev_match.update({
         "match_date": match_date,
         "status": norm_status,
         "home_score": home_score,
         "away_score": away_score,
+        "advancing_side": advancing_side or prev_match.get("advancing_side"),
         "home_team": home_team,
         "away_team": away_team,
         "league": league_cn,
