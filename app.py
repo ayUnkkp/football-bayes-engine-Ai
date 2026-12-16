@@ -11282,10 +11282,23 @@ async def _run_tick_impl():
                     if response.status_code != 200:
                         return match_id, None, False
                     payload = response.json()
-                    home_team_id = str(
-                        (((item.get("event") or {}).get("competitions") or [{}])[0]
-                         .get("competitors") or [{}])[0].get("team") or {}).get("id") or ""
+                    event_payload = item.get("event") or {}
+                    competitions = event_payload.get("competitions") or []
+                    competitors = (
+                        (competitions[0].get("competitors") or [])
+                        if competitions and isinstance(competitions[0], dict) else []
                     )
+                    home_team_payload = next(
+                        (
+                            competitor.get("team") or {}
+                            for competitor in competitors
+                            if isinstance(competitor, dict)
+                            and competitor.get("homeAway") == "home"
+                        ),
+                        (competitors[0].get("team") or {})
+                        if competitors and isinstance(competitors[0], dict) else {},
+                    )
+                    home_team_id = str(home_team_payload.get("id") or "")
                     stats = extract_all_boxscore_stats(payload, home_team_id)
                     return match_id, payload, bool(stats.get("lineup_confirmed"))
                 except Exception as exc:
