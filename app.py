@@ -8257,6 +8257,7 @@ async def execute_single_match_update(
     prefetched_summary: Optional[Dict[str, Any]] = None,
     target_db_match_id: Optional[str] = None,
     ratings_map: Optional[Dict[str, dict]] = None,
+    force_lineup_poll: bool = False,
 ) -> Optional[Dict[str, Any]]:
     raw_id = str(ev.get("id") or "")
     match_id = target_db_match_id or (raw_id if raw_id.startswith("espn_") else f"espn_{raw_id}")
@@ -8474,7 +8475,13 @@ async def execute_single_match_update(
     if is_manual_force:
         need_summary = True
     else:
-        if norm_status == "SCHEDULED":
+        if norm_status == "SCHEDULED" and force_lineup_poll:
+            # Explicit scheduler-selected XI probe must not be hidden by an older
+            # PREMATCH_6H/CYCLE dedupe key or stale summary metadata.
+            need_summary = True
+            trigger_reason = "官方首发与替补深度拆解"
+            narrative_mode = "LINEUP"
+        elif norm_status == "SCHEDULED":
             if not has_initial_prematch:
                 need_summary = True
                 trigger_reason = "赛前初盘完整前瞻"
@@ -9103,18 +9110,25 @@ async def execute_single_match_update(
             and minute_val != last_min
             and not periodic_live_tick
         )
+        latest_snapshot_mode = str(get_snap_meta(last_snap).get("narrative_mode") or "").upper()
+        live_phase = norm_status in ("IN_PLAY", "EXTRA_TIME", "PENALTIES")
         kickoff_tick = (
-            status_changed
-            and prev_match.get("status") == "SCHEDULED"
-            and norm_status in ("IN_PLAY", "EXTRA_TIME", "PENALTIES")
+            live_phase
+            and minute_val <= 2
+            and (
+                (status_changed and prev_match.get("status") == "SCHEDULED")
+                or latest_snapshot_mode in ("PREMATCH_INITIAL", "PREMATCH_6H", "PREMATCH_CYCLE", "PREMATCH_INTEL", "LINEUP")
+            )
         )
+        # Lightweight schedule sync writes provider status before this function;
+        # a PAUSED -> IN_PLAY edge can therefore be invisible in prev_match.
+        # The last HALFTIME snapshot is a durable one-shot restart checkpoint.
         second_half_restart_tick = (
-            status_changed
-            and norm_status in ("IN_PLAY", "EXTRA_TIME", "PENALTIES")
+            live_phase
             and minute_val >= 45
             and (
-                prev_match.get("status") == "PAUSED"
-                or "HALFTIME" in completed_auto_modes
+                (status_changed and prev_match.get("status") == "PAUSED")
+                or ("HALFTIME" in completed_auto_modes and latest_snapshot_mode == "HALFTIME")
             )
         )
         new_event_reason = None
@@ -9249,6 +9263,14 @@ async def execute_single_match_update(
         if norm_status == "SCHEDULED":
             if narrative_mode == "LINEUP":
                 if not box_stats["lineup_confirmed"]:
+                    print("[LINEUP_POLL] official XI not confirmed", {
+                        "match_id": match_id,
+                        "home_starters": len(box_stats.get("home_starters") or []),
+                        "away_starters": len(box_stats.get("away_starters") or []),
+                        "home_bench": len(box_stats.get("home_bench") or []),
+                        "away_bench": len(box_stats.get("away_bench") or []),
+                        "summary_available": bool(summary_data),
+                    }, flush=True)
                     return None
                 trigger_reason = "官方首发与替补深度拆解"
 
@@ -11200,7 +11222,7 @@ async def _run_tick_impl():
                     # Lineup polling is independent from the 15-minute probability cadence.
                     # Near kickoff the official XI can appear at any moment, so check more
                     # frequently without creating a prediction snapshot unless XI is confirmed.
-                    lineup_retry_minutes = 5 if mins_to_ko <= 60 else 10
+                    lineup_retry_minutes = 3 if mins_to_ko <= 60 else 5
                     if age >= timedelta(minutes=lineup_retry_minutes):
                         full_due_ids.add(match_id)
                         lineup_poll_ids.add(match_id)
@@ -11373,6 +11395,7 @@ async def _run_tick_impl():
                     is_manual_force=False,
                     override_mode=None,
                     ratings_map=ratings_map,
+                    force_lineup_poll=(match_id in lineup_poll_ids),
                 )
                 if triggered:
                     triggered_events.append(triggered)
