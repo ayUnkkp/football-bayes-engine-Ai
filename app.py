@@ -8790,6 +8790,16 @@ async def execute_single_match_update(
 
     # Extract official starters and substitutes before calculating prematch lambdas.
     box_stats = extract_all_boxscore_stats(summary_data, home_team_id)
+    if force_lineup_poll and norm_status == "SCHEDULED" and not box_stats["lineup_confirmed"]:
+        print("[LINEUP_POLL] official XI not confirmed", {
+            "match_id": match_id,
+            "home_starters": len(box_stats.get("home_starters") or []),
+            "away_starters": len(box_stats.get("away_starters") or []),
+            "home_bench": len(box_stats.get("home_bench") or []),
+            "away_bench": len(box_stats.get("away_bench") or []),
+            "summary_available": bool(summary_data),
+        }, flush=True)
+        return None
     box_stats["player_match_performances"] = extract_player_match_performances(summary_data, home_team_id)
     box_stats["league_slug"] = league_slug
     box_stats["team_ids"] = [home_team_id, away_team_id]
@@ -9263,14 +9273,6 @@ async def execute_single_match_update(
         if norm_status == "SCHEDULED":
             if narrative_mode == "LINEUP":
                 if not box_stats["lineup_confirmed"]:
-                    print("[LINEUP_POLL] official XI not confirmed", {
-                        "match_id": match_id,
-                        "home_starters": len(box_stats.get("home_starters") or []),
-                        "away_starters": len(box_stats.get("away_starters") or []),
-                        "home_bench": len(box_stats.get("home_bench") or []),
-                        "away_bench": len(box_stats.get("away_bench") or []),
-                        "summary_available": bool(summary_data),
-                    }, flush=True)
                     return None
                 trigger_reason = "官方首发与替补深度拆解"
 
