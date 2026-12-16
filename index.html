@@ -2842,8 +2842,7 @@
       if (Number.isNaN(kickoff.getTime())) return "";
       if (status === "FINISHED") return "全场结束";
       if (status === "PENALTIES") return "点球大战";
-      if (status === "PAUSED") return "中场休息";
-      if (status === "PENALTIES") return "点球大战";
+      if (status === "PAUSED") return String(match.clock_label || "").includes("加时赛") ? String(match.clock_label) : "中场休息";
 
       if (status === "IN_PLAY" || status === "EXTRA_TIME") {
         const totalSeconds = getLiveClockSeconds(match, now);
