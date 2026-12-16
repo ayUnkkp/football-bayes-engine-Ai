@@ -1305,7 +1305,7 @@
 
     function statusBadge(status, latestSnap = {}, match = null) {
       const meta = getMeta(latestSnap);
-      if (status === "IN_PLAY" || status === "EXTRA_TIME" || status === "PENALTIES") {
+      if (status === "IN_PLAY" || status === "EXTRA_TIME") {
         const clockLabel = String(meta.clock_label || "").trim();
         const minute = Number(latestSnap?.minute || 0);
         const matchTime = match
@@ -2845,7 +2845,7 @@
       if (status === "PAUSED") return "中场休息";
       if (status === "PENALTIES") return "点球大战";
 
-      if (status === "IN_PLAY") {
+      if (status === "IN_PLAY" || status === "EXTRA_TIME") {
         const totalSeconds = getLiveClockSeconds(match, now);
         const minute = Math.floor(totalSeconds / 60);
         const second = totalSeconds % 60;
