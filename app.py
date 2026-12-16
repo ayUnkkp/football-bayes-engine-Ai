@@ -9645,6 +9645,8 @@ async def execute_single_match_update(
     if not is_manual_force:
         patch_body["last_pred_at"] = now_utc.isoformat()
     patch_body["lineup_confirmed"] = bool(box_stats.get("lineup_confirmed"))
+    if advancing_side:
+        patch_body["advancing_side"] = advancing_side
 
     snapshot_response = await client.post(
         f"{SUPABASE_URL}/rest/v1/prediction_snapshots",
@@ -9668,8 +9670,6 @@ async def execute_single_match_update(
     )
     ensure_successful_writes((("matches_history patch", match_response),), match_id)
 
-    if advancing_side:
-        patch_body["advancing_side"] = advancing_side
     prev_match.update(patch_body)
     prev_match.update({
         "match_date": match_date,
