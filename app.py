@@ -11194,6 +11194,7 @@ async def _run_tick_impl():
 
         full_due_ids = set()
         lineup_poll_ids = set()
+        lineup_summary_cache: Dict[str, Dict[str, Any]] = {}
         retry_pending_ids = set()
         for match_id, item in event_records.items():
             state = item["state"]
@@ -11220,17 +11221,11 @@ async def _run_tick_impl():
                 match_at = _parse_iso_utc(state["match_date"], now_utc + timedelta(days=1))
                 mins_to_ko = (match_at - now_utc).total_seconds() / 60.0
                 if age is None or age >= timedelta(hours=6):
+                    # Keep the normal six-hour prematch initialization/cycle.
                     full_due_ids.add(match_id)
-                    if mins_to_ko <= 95 and not bool(prev.get("lineup_confirmed")):
-                        lineup_poll_ids.add(match_id)
-                elif mins_to_ko <= 95 and not bool(prev.get("lineup_confirmed")):
-                    # Lineup polling is independent from the 15-minute probability cadence.
-                    # Near kickoff the official XI can appear at any moment, so check more
-                    # frequently without creating a prediction snapshot unless XI is confirmed.
-                    lineup_retry_minutes = 3 if mins_to_ko <= 60 else 5
-                    if age >= timedelta(minutes=lineup_retry_minutes):
-                        full_due_ids.add(match_id)
-                        lineup_poll_ids.add(match_id)
+                # XI checks are handled by a lightweight, bounded probe below.
+                # They do not load the historical model dataset or create snapshots
+                # unless an official lineup is actually present.
 
         # Also retry finished/unlearned records that ESPN no longer lists on today's scoreboard,
         # but cap retries at one attempt per 10 minutes using the existing last_pred_at field.
@@ -11243,6 +11238,119 @@ async def _run_tick_impl():
             last_at = _parse_iso_utc(str(last_raw)) if last_raw else None
             if last_at is None or now_utc - last_at >= timedelta(minutes=10):
                 retry_pending_ids.add(match_id)
+
+        # Dedicated lightweight XI polling: one summary request per eligible
+        # fixture, at most four fixtures per scheduler pass and two concurrent
+        # requests. A failed/empty response is throttled for one minute; successful
+        # XI detection joins the normal prediction path exactly once.
+        lineup_candidates = []
+        for match_id, item in event_records.items():
+            state = item.get("state") or {}
+            if state.get("status") != "SCHEDULED":
+                continue
+            kickoff = _parse_iso_utc(str(state.get("match_date") or ""), now_utc + timedelta(days=1))
+            mins_to_ko = (kickoff - now_utc).total_seconds() / 60.0
+            prev = state_map.get(match_id) or {}
+            if not (0 < mins_to_ko <= 60) or bool(prev.get("lineup_confirmed")):
+                continue
+            last_raw = prev.get("last_pred_at")
+            last_at = _parse_iso_utc(str(last_raw)) if last_raw else None
+            if last_at is None or now_utc - last_at >= timedelta(minutes=1):
+                lineup_candidates.append((
+                    last_at or datetime.min.replace(tzinfo=timezone.utc),
+                    kickoff, match_id, item
+                ))
+
+        # Oldest probe first prevents later fixtures from starving when the
+        # per-pass request budget is reached. The cap bounds ESPN traffic.
+        lineup_candidates.sort(key=lambda row: (row[0], row[1]))
+        selected_lineup_candidates = lineup_candidates[:4]
+        lineup_sem = asyncio.Semaphore(2)
+
+        async def _probe_lineup(candidate):
+            _last_at, _kickoff, match_id, item = candidate
+            raw_id = str((item.get("event") or {}).get("id") or "")
+            slug = str(item.get("league_slug") or "")
+            if not raw_id.isdigit() or not slug:
+                return match_id, None, False
+            async with lineup_sem:
+                try:
+                    response = await client.get(
+                        f"{ESPN_BASE}/{slug}/summary?event={raw_id}",
+                        timeout=7.0, headers=ESPN_HEADERS,
+                    )
+                    if response.status_code != 200:
+                        return match_id, None, False
+                    payload = response.json()
+                    event_payload = item.get("event") or {}
+                    competitions = event_payload.get("competitions") or []
+                    competitors = (
+                        (competitions[0].get("competitors") or [])
+                        if competitions and isinstance(competitions[0], dict) else []
+                    )
+                    home_team_payload = next(
+                        (
+                            competitor.get("team") or {}
+                            for competitor in competitors
+                            if isinstance(competitor, dict)
+                            and competitor.get("homeAway") == "home"
+                        ),
+                        (competitors[0].get("team") or {})
+                        if competitors and isinstance(competitors[0], dict) else {},
+                    )
+                    home_team_id = str(home_team_payload.get("id") or "")
+                    stats = extract_all_boxscore_stats(payload, home_team_id)
+                    return match_id, payload, bool(stats.get("lineup_confirmed"))
+                except Exception as exc:
+                    print("[LINEUP_PROBE_ERROR]", {
+                        "match_id": match_id,
+                        "error": f"{type(exc).__name__}: {str(exc)[:140]}",
+                    }, flush=True)
+                    return match_id, None, False
+
+        if selected_lineup_candidates:
+            probe_results = await asyncio.gather(*[
+                _probe_lineup(candidate) for candidate in selected_lineup_candidates
+            ])
+            probed_match_ids = [result[0] for result in probe_results]
+            # One batched, narrow PATCH replaces up to four individual writes.
+            # This keeps Supabase request volume bounded as well as ESPN traffic.
+            if probed_match_ids:
+                match_filter = ",".join(
+                    urllib.parse.quote(match_id, safe="")
+                    for match_id in probed_match_ids
+                )
+                try:
+                    throttle_resp = await client.patch(
+                        f"{SUPABASE_URL}/rest/v1/matches_history?match_id=in.({match_filter})",
+                        headers=supa_headers(),
+                        json={"last_pred_at": now_utc.isoformat()},
+                    )
+                    throttle_resp.raise_for_status()
+                    for match_id in probed_match_ids:
+                        cached = state_map.get(match_id)
+                        if cached is not None:
+                            cached["last_pred_at"] = now_utc.isoformat()
+                except Exception as exc:
+                    print("[LINEUP_PROBE_THROTTLE_ERROR]", {
+                        "matches": len(probed_match_ids),
+                        "error": f"{type(exc).__name__}: {str(exc)[:140]}",
+                    }, flush=True)
+
+            for match_id, summary_payload, confirmed in probe_results:
+                if confirmed and summary_payload is not None:
+                    lineup_poll_ids.add(match_id)
+                    lineup_summary_cache[match_id] = summary_payload
+                    full_due_ids.add(match_id)
+                    print("[LINEUP_PROBE_CONFIRMED]", {
+                        "match_id": match_id,
+                        "kickoff_minutes": round(
+                            ((_parse_iso_utc(
+                                str(event_records[match_id]["state"].get("match_date") or ""),
+                                now_utc,
+                            ) - now_utc).total_seconds() / 60.0), 1
+                        ),
+                    }, flush=True)
 
         full_due_ids.update(retry_pending_ids)
 
@@ -11395,6 +11503,7 @@ async def _run_tick_impl():
                     league_slug=item["league_slug"],
                     league_cn=item["league_cn"],
                     ev=item["event"],
+                    prefetched_summary=lineup_summary_cache.get(match_id),
                     existing_matches=existing_matches,
                     existing_snaps=existing_snaps,
                     is_manual_force=False,
