@@ -11312,24 +11312,32 @@ async def _run_tick_impl():
             probe_results = await asyncio.gather(*[
                 _probe_lineup(candidate) for candidate in selected_lineup_candidates
             ])
-            for match_id, summary_payload, confirmed in probe_results:
-                # Persist the one-minute throttle even when the provider has not
-                # published XI yet. This uses the existing timestamp column.
+            probed_match_ids = [result[0] for result in probe_results]
+            # One batched, narrow PATCH replaces up to four individual writes.
+            # This keeps Supabase request volume bounded as well as ESPN traffic.
+            if probed_match_ids:
+                match_filter = ",".join(
+                    urllib.parse.quote(match_id, safe="")
+                    for match_id in probed_match_ids
+                )
                 try:
                     throttle_resp = await client.patch(
-                        f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_id}",
+                        f"{SUPABASE_URL}/rest/v1/matches_history?match_id=in.({match_filter})",
                         headers=supa_headers(),
                         json={"last_pred_at": now_utc.isoformat()},
                     )
                     throttle_resp.raise_for_status()
-                    cached = state_map.get(match_id)
-                    if cached is not None:
-                        cached["last_pred_at"] = now_utc.isoformat()
+                    for match_id in probed_match_ids:
+                        cached = state_map.get(match_id)
+                        if cached is not None:
+                            cached["last_pred_at"] = now_utc.isoformat()
                 except Exception as exc:
                     print("[LINEUP_PROBE_THROTTLE_ERROR]", {
-                        "match_id": match_id,
-                        "error": f"{type(exc).__name__}: {str(exc)[:120]}",
+                        "matches": len(probed_match_ids),
+                        "error": f"{type(exc).__name__}: {str(exc)[:140]}",
                     }, flush=True)
+
+            for match_id, summary_payload, confirmed in probe_results:
                 if confirmed and summary_payload is not None:
                     lineup_poll_ids.add(match_id)
                     lineup_summary_cache[match_id] = summary_payload
@@ -11337,8 +11345,10 @@ async def _run_tick_impl():
                     print("[LINEUP_PROBE_CONFIRMED]", {
                         "match_id": match_id,
                         "kickoff_minutes": round(
-                            (( _parse_iso_utc(str((event_records[match_id]["state"].get("match_date") or "")), now_utc)
-                               - now_utc).total_seconds() / 60.0), 1
+                            ((_parse_iso_utc(
+                                str(event_records[match_id]["state"].get("match_date") or ""),
+                                now_utc,
+                            ) - now_utc).total_seconds() / 60.0), 1
                         ),
                     }, flush=True)
 
