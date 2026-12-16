@@ -2048,8 +2048,8 @@
       const awayAdvances = advancingSide === "AWAY";
       const homeNameClass = homeEliminated ? "min-w-0 truncate line-through opacity-45" : "min-w-0 truncate";
       const awayNameClass = awayEliminated ? "min-w-0 truncate line-through opacity-45" : "min-w-0 truncate";
-      const homeAdvanceHTML = homeAdvances ? '<span class="shrink-0 rounded px-1 py-0.5 text-[9px] font-bold bg-emerald-500/15 text-emerald-300">晋级</span>' : "";
-      const awayAdvanceHTML = awayAdvances ? '<span class="shrink-0 rounded px-1 py-0.5 text-[9px] font-bold bg-emerald-500/15 text-emerald-300">晋级</span>' : "";
+      const homeAdvanceHTML = "";
+      const awayAdvanceHTML = "";
 
       const scoreText = (isActiveMatch || isFin)
         ? `<span class="${isActiveMatch ? "text-rose-400 font-bold" : "text-white font-bold"}">${m.home_score ?? 0} - ${m.away_score ?? 0}</span>`
