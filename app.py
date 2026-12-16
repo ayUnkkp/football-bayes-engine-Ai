@@ -9122,9 +9122,12 @@ async def execute_single_match_update(
         )
         latest_snapshot_mode = str(get_snap_meta(last_snap).get("narrative_mode") or "").upper()
         live_phase = norm_status in ("IN_PLAY", "EXTRA_TIME", "PENALTIES")
+        # If the service was restarting or a poll was missed at kickoff, the
+        # first live tick must still be emitted at minute 3+ (not only 0-2).
+        # A persisted prematch snapshot is the one-shot checkpoint: after a live
+        # snapshot is written, this condition naturally becomes false.
         kickoff_tick = (
             live_phase
-            and minute_val <= 2
             and (
                 (status_changed and prev_match.get("status") == "SCHEDULED")
                 or latest_snapshot_mode in ("PREMATCH_INITIAL", "PREMATCH_6H", "PREMATCH_CYCLE", "PREMATCH_INTEL", "LINEUP")
