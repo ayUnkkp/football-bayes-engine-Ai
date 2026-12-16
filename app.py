@@ -2212,32 +2212,77 @@ def build_xg_and_ou_payload(
     }
 
 
+def espn_match_phase(status_obj: Dict[str, Any]) -> str:
+    """Normalize ESPN soccer period/status into regular, extra-time or shootout phases."""
+    status_type = status_obj.get("type") or {}
+    text = " ".join(str(status_obj.get(k) or "") for k in (
+        "name", "description", "detail", "shortDetail", "displayName"
+    ))
+    text += " " + " ".join(str(status_type.get(k) or "") for k in (
+        "name", "description", "detail", "shortDetail", "state"
+    ))
+    text = text.lower().replace("-", " ").replace("_", " ")
+    try:
+        period = int(status_obj.get("period") or 1)
+    except (TypeError, ValueError):
+        period = 1
+    if period >= 5 or any(x in text for x in (
+        "penalty shootout", "penalty shoot out", "penalties", "penalty kicks"
+    )):
+        return "PENALTIES"
+    if period == 3 or "extra time 1" in text or "first extra time" in text:
+        return "EXTRA_TIME_1"
+    if period == 4 or "extra time 2" in text or "second extra time" in text or "extra time" in text:
+        return "EXTRA_TIME_2"
+    return "REGULAR"
+
+
 def parse_clock_info(status_obj: Dict[str, Any], norm_status: str) -> Tuple[int, str]:
     if norm_status == "SCHEDULED":
         return 0, "赛前"
-    if norm_status == "PAUSED":
-        return 45, "中场休息"
-    if norm_status == "FINISHED":
-        return 90, "完赛终场"
-
     period = int(status_obj.get("period") or 1)
+    phase = espn_match_phase(status_obj)
+    if phase == "PENALTIES":
+        return (120, "点球大战结束") if norm_status == "FINISHED" else (120, "点球大战")
+    if norm_status == "FINISHED":
+        if phase in ("EXTRA_TIME_1", "EXTRA_TIME_2"):
+            return 120, "加时赛结束"
+        return 90, "完赛终场"
+    if norm_status == "PAUSED":
+        if phase == "EXTRA_TIME_1":
+            return 105, "加时赛中场休息"
+        if phase == "EXTRA_TIME_2":
+            return 120, "加时赛结束"
+        return 45, "中场休息"
     disp = str(status_obj.get("displayClock") or "").strip()
     mmss = re.match(r"^(\d{1,3}):(\d{2})$", disp)
     if mmss:
         minute = int(mmss.group(1))
         if period == 2 and minute < 45:
             minute += 45
+        elif period == 3 and minute <= 15:
+            minute += 90
+        elif period == 4 and minute <= 15:
+            minute += 105
         return minute, f"{minute}'"
     m = re.match(r"^(\d+)(?:\+(\d+))?$", disp)
     if m:
         base_min = int(m.group(1))
         extra_min = int(m.group(2)) if m.group(2) else 0
+        if period == 3 and base_min <= 15:
+            base_min += 90
+        elif period == 4 and base_min <= 15:
+            base_min += 105
         label = f"{base_min}+{extra_min}'" if extra_min > 0 else f"{base_min}'"
         return base_min + extra_min, label
     clock_sec = float(status_obj.get("clock") or 0)
     approx_min = max(1, int(clock_sec // 60))
     if period == 2 and approx_min < 45:
         approx_min += 45
+    elif period == 3 and approx_min <= 15:
+        approx_min += 90
+    elif period == 4 and approx_min <= 15:
+        approx_min += 105
     return approx_min, f"{approx_min}'"
 
 
@@ -2258,6 +2303,20 @@ def extract_concrete_events(
         ).lower()
         raw_text = str(ev.get("text") or ev.get("shortText") or "").strip()
         clock = str((ev.get("clock") or {}).get("displayValue") or "").strip()
+        try:
+            event_period = int(ev.get("period") or ((ev.get("periods") or {}).get("current")) or 0)
+        except (TypeError, ValueError):
+            event_period = 0
+        low_raw = raw_text.lower()
+        shootout_event = (
+            event_period >= 5
+            or "penalty shootout" in type_text
+            or "penalty shoot-out" in type_text
+            or "penalty shootout" in low_raw
+            or "penalty shoot-out" in low_raw
+            or "shootout" in type_text
+            or "shoot out" in type_text
+        )
 
         team_obj = ev.get("team") or {}
         t_id = str(team_obj.get("id") or "")
@@ -2278,9 +2337,20 @@ def extract_concrete_events(
                 names.append(str(n).strip())
 
         ev_id = str(ev.get("id") or f"{clock}_{type_text}_{side_key}_{'_'.join(names)}")
-        low_raw = raw_text.lower()
+        if shootout_event:
+            outcome_text = f"{type_text} {low_raw}"
+            missed = any(term in outcome_text for term in ("miss", "saved", "save", "off target", "wide"))
+            scored = any(term in outcome_text for term in ("score", "scored", "goal", "converted", "made"))
+            outcome = "MISS" if missed else ("SCORED" if scored else "UNKNOWN")
+            player = names[0] if names else "球员待确认"
+            result_cn = "罚进" if outcome == "SCORED" else ("罚失" if outcome == "MISS" else "结果待确认")
+            parsed.append({
+                "uid": ev_id, "type": "shootout_attempt", "side_key": side_key,
+                "clock": clock or "点球大战", "side": side, "player": player,
+                "shootout_outcome": outcome, "text_cn": f"⚽ 点球大战：{side} {player}{result_cn}",
+            })
 
-        if ev.get("scoringPlay") or "goal" in type_text or "penalty - scored" in type_text:
+        elif ev.get("scoringPlay") or "goal" in type_text or "penalty - scored" in type_text:
             scorer = names[0] if len(names) >= 1 else "未知球员"
             assister = names[1] if len(names) >= 2 else ""
             is_penalty = ("penalty" in type_text or "penalty" in low_raw) and ("own goal" not in type_text and "own goal" not in low_raw)
@@ -8166,10 +8236,13 @@ async def execute_single_match_update(
         norm_status = "FINISHED"
     elif live_candidate:
         state_raw, detail_raw, status_obj = live_candidate
-        # ESPN often keeps type.name=STATUS_IN_PROGRESS while exposing
-        # halftime only through description/detail/shortDetail. Inspect every
-        # status text field instead of relying on the enum name alone.
-        norm_status = "PAUSED" if is_halftime_status(status_obj) else "IN_PLAY"
+        phase = espn_match_phase(status_obj)
+        if phase == "PENALTIES":
+            norm_status = "PENALTIES"
+        elif phase in ("EXTRA_TIME_1", "EXTRA_TIME_2"):
+            norm_status = "EXTRA_TIME"
+        else:
+            norm_status = "PAUSED" if is_halftime_status(status_obj) else "IN_PLAY"
     else:
         fallback_candidate = state_candidates[0] if state_candidates else ("pre", "", {})
         state_raw, detail_raw, status_obj = fallback_candidate
@@ -8313,7 +8386,7 @@ async def execute_single_match_update(
                 trigger_reason = "赛前6小时最新情报校准"
                 narrative_mode = "PREMATCH_6H"
 
-        elif norm_status in ("IN_PLAY", "PAUSED"):
+        elif norm_status in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES"):
             need_summary = True
 
         elif norm_status == "FINISHED":
@@ -8332,8 +8405,14 @@ async def execute_single_match_update(
         clock_seconds = int(mmss.group(1)) * 60 + int(mmss.group(2))
         if period == 2 and clock_seconds < 45 * 60:
             clock_seconds += 45 * 60
-    elif norm_status == "IN_PLAY":
+        elif period == 3 and clock_seconds <= 15 * 60:
+            clock_seconds += 90 * 60
+        elif period == 4 and clock_seconds <= 15 * 60:
+            clock_seconds += 105 * 60
+    elif norm_status in ("IN_PLAY", "EXTRA_TIME"):
         clock_seconds = minute_val * 60
+    elif norm_status == "PENALTIES":
+        clock_seconds = 120 * 60
     clock_patch = {
         "status": norm_status,
         "home_score": home_score,
@@ -8415,7 +8494,7 @@ async def execute_single_match_update(
         # Refresh only the visible live box score on every /tick pass.
         # This patches the latest snapshot's metadata in place: no new prediction
         # snapshot, no Bayesian evidence update, and no score-matrix recalculation.
-        if norm_status in ("IN_PLAY", "PAUSED") and last_snap:
+        if norm_status in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES") and last_snap:
             try:
                 if clean_espn_id.isdigit() and league_slug != "db_fallback":
                     live_sum_url = f"{ESPN_BASE}/{league_slug}/summary?event={clean_espn_id}"
@@ -8891,7 +8970,7 @@ async def execute_single_match_update(
     # Newly observed key events are persisted before the one-time halftime report;
     # the halftime report is emitted on the next poll if still pending.
     automatic_live_update = None
-    if not is_manual_force and norm_status in ("IN_PLAY", "PAUSED"):
+    if not is_manual_force and norm_status in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES"):
         prev_score_pair = (
             int(prev_match.get("home_score") or 0),
             int(prev_match.get("away_score") or 0),
@@ -8906,7 +8985,7 @@ async def execute_single_match_update(
         periodic_live_tick = bool(pending_periodic_nodes)
         due_periodic_node = pending_periodic_nodes[0] if pending_periodic_nodes else None
         late_game_tick = (
-            norm_status == "IN_PLAY"
+            norm_status in ("IN_PLAY", "EXTRA_TIME", "PENALTIES")
             and minute_val > 75
             and minute_val != last_min
             and not periodic_live_tick
@@ -8914,11 +8993,11 @@ async def execute_single_match_update(
         kickoff_tick = (
             status_changed
             and prev_match.get("status") == "SCHEDULED"
-            and norm_status == "IN_PLAY"
+            and norm_status in ("IN_PLAY", "EXTRA_TIME", "PENALTIES")
         )
         second_half_restart_tick = (
             status_changed
-            and norm_status == "IN_PLAY"
+            and norm_status in ("IN_PLAY", "EXTRA_TIME", "PENALTIES")
             and minute_val >= 45
             and (
                 prev_match.get("status") == "PAUSED"
@@ -9030,7 +9109,7 @@ async def execute_single_match_update(
                 narrative_mode = "FULLTIME"
             elif norm_status == "PAUSED":
                 narrative_mode = "HALFTIME"
-            elif norm_status == "IN_PLAY":
+            elif norm_status in ("IN_PLAY", "EXTRA_TIME", "PENALTIES"):
                 narrative_mode = "LIVE_TICK"
             else:
                 if box_stats["lineup_confirmed"]:
@@ -9060,7 +9139,7 @@ async def execute_single_match_update(
                     return None
                 trigger_reason = "官方首发与替补深度拆解"
 
-        elif norm_status in ("IN_PLAY", "PAUSED"):
+        elif norm_status in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES"):
             if automatic_live_update is None:
                 return None
             trigger_reason, narrative_mode = automatic_live_update
@@ -10342,7 +10421,13 @@ def _minimal_scoreboard_state(ev: Dict[str, Any], league_cn: str, now_utc: datet
         norm_status = "FINISHED"
     elif live_state:
         status_obj = live_state[2]
-        norm_status = "PAUSED" if is_halftime_status(live_state[2]) else "IN_PLAY"
+        phase = espn_match_phase(status_obj)
+        if phase == "PENALTIES":
+            norm_status = "PENALTIES"
+        elif phase in ("EXTRA_TIME_1", "EXTRA_TIME_2"):
+            norm_status = "EXTRA_TIME"
+        else:
+            norm_status = "PAUSED" if is_halftime_status(status_obj) else "IN_PLAY"
     else:
         status_obj = candidates[0][2] if candidates else {}
         norm_status = "SCHEDULED"
@@ -10354,14 +10439,19 @@ def _minimal_scoreboard_state(ev: Dict[str, Any], league_cn: str, now_utc: datet
     mmss = re.match(r"^(\d{1,3}):(\d{2})$", display_clock)
     if mmss:
         clock_seconds = int(mmss.group(1)) * 60 + int(mmss.group(2))
-        if int(status_obj.get("period") or 1) == 2 and clock_seconds < 45 * 60:
+        period = int(status_obj.get("period") or 1)
+        if period == 2 and clock_seconds < 45 * 60:
             clock_seconds += 45 * 60
-    elif norm_status == "IN_PLAY":
+        elif period == 3 and clock_seconds <= 15 * 60:
+            clock_seconds += 90 * 60
+        elif period == 4 and clock_seconds <= 15 * 60:
+            clock_seconds += 105 * 60
+    elif norm_status in ("IN_PLAY", "EXTRA_TIME"):
         clock_seconds = minute_val * 60
+    elif norm_status == "PENALTIES":
+        clock_seconds = 120 * 60
     elif norm_status == "PAUSED":
-        clock_seconds = 45 * 60
-    elif norm_status == "PAUSED":
-        clock_seconds = 45 * 60
+        clock_seconds = minute_val * 60
 
     round_label = extract_cup_round_label(ev, LEAGUE_CN_TO_SLUG.get(league_cn))
     return {
