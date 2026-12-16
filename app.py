@@ -141,6 +141,12 @@ ESPN_HEADERS = {
 # Process-local cache prevents repeated athlete requests on every live tick.
 _PLAYER_PROFILE_CACHE: Dict[str, Tuple[datetime, Dict[str, Any]]] = {}
 _PLAYER_PROFILE_CACHE_TTL = timedelta(hours=18)
+# Negative caching prevents repeated Supabase/ESPN lookups for players whose
+# season statistics are unavailable. A per-player lock collapses concurrent
+# requests from overlapping match jobs into one lookup.
+_PLAYER_PROFILE_NEGATIVE_CACHE: Dict[str, datetime] = {}
+_PLAYER_PROFILE_NEGATIVE_CACHE_TTL = timedelta(hours=6)
+_PLAYER_PROFILE_FETCH_LOCKS: Dict[str, asyncio.Lock] = {}
 # Cup round labels are display metadata; cache positive/negative ESPN summary lookups.
 _CUP_ROUND_LABEL_CACHE: Dict[str, Tuple[datetime, Optional[str]]] = {}
 _CUP_ROUND_LABEL_CACHE_TTL = timedelta(hours=12)
@@ -3069,16 +3075,9 @@ async def fetch_espn_player_profiles(
             if _clean_player_key(name) in target_names
         }
 
-    async def fetch_one(name: str, athlete_id: str) -> None:
-        # Bump the cache namespace so old profiles created by the early-return
-        # collector cannot hide newly collected defensive fields.
-        cache_key = f"{league_slug}:{athlete_id}:defense-merge-v2"
-        cached = _PLAYER_PROFILE_CACHE.get(cache_key)
-        if cached and now - cached[0] < _PLAYER_PROFILE_CACHE_TTL:
-            cached_profile = dict(cached[1])
-            cached_profile.setdefault("athlete_id", athlete_id)
-            result[name] = cached_profile
-            return
+    async def _fetch_one_uncached(
+        name: str, athlete_id: str, cache_key: str
+    ) -> None:
 
         # Durable season-profile cache survives Render restarts. These rows are
         # explicitly season-level and are never mixed into match-level archives.
@@ -3087,7 +3086,7 @@ async def fetch_espn_player_profiles(
         try:
             db_url = (
                 f"{SUPABASE_URL}/rest/v1/player_profile_archive"
-                f"?league_slug=eq.{urllib.parse.quote(league_slug, safe='')}"
+                f"?select=profile_data,collected_at&league_slug=eq.{urllib.parse.quote(league_slug, safe='')}"
                 f"&athlete_id=eq.{urllib.parse.quote(athlete_id, safe='')}"
                 f"&season=eq.{season}&granularity=eq.season"
                 f"&profile_version=eq.{profile_version}&limit=1"
@@ -3185,6 +3184,42 @@ async def fetch_espn_player_profiles(
                 )
             except Exception:
                 pass
+
+
+    async def fetch_one(name: str, athlete_id: str) -> None:
+        # A player may appear in several fixtures processed concurrently. Lock
+        # by league + ESPN athlete ID, then re-check both caches after acquiring
+        # the lock so only one worker performs the durable lookup.
+        cache_key = f"{league_slug}:{athlete_id}:defense-merge-v2"
+        lock = _PLAYER_PROFILE_FETCH_LOCKS.setdefault(cache_key, asyncio.Lock())
+        async with lock:
+            check_now = datetime.now(timezone.utc)
+            cached = _PLAYER_PROFILE_CACHE.get(cache_key)
+            if cached and check_now - cached[0] < _PLAYER_PROFILE_CACHE_TTL:
+                cached_profile = dict(cached[1])
+                cached_profile.setdefault("athlete_id", athlete_id)
+                result[name] = cached_profile
+                return
+
+            negative_until = _PLAYER_PROFILE_NEGATIVE_CACHE.get(cache_key)
+            if negative_until and negative_until > check_now:
+                return
+            _PLAYER_PROFILE_NEGATIVE_CACHE.pop(cache_key, None)
+
+            try:
+                await _fetch_one_uncached(name, athlete_id, cache_key)
+            finally:
+                # Missing or temporarily unavailable profiles are rechecked
+                # after six hours, not on every later fixture that uses the
+                # same player. Successful profiles remain in the 18h cache.
+                cached_after = _PLAYER_PROFILE_CACHE.get(cache_key)
+                completed_at = datetime.now(timezone.utc)
+                if cached_after and completed_at - cached_after[0] < _PLAYER_PROFILE_CACHE_TTL:
+                    _PLAYER_PROFILE_NEGATIVE_CACHE.pop(cache_key, None)
+                else:
+                    _PLAYER_PROFILE_NEGATIVE_CACHE[cache_key] = (
+                        completed_at + _PLAYER_PROFILE_NEGATIVE_CACHE_TTL
+                    )
 
     await asyncio.gather(*(fetch_one(name, athlete_id) for name, athlete_id in athletes.items()))
     return result
