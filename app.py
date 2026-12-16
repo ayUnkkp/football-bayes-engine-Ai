@@ -2237,6 +2237,60 @@ def espn_match_phase(status_obj: Dict[str, Any]) -> str:
     return "REGULAR"
 
 
+
+
+def extract_match_score_breakdown(home_comp: Dict[str, Any], away_comp: Dict[str, Any], status_obj: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Separate regulation goals, extra-time goals and shootout score when ESPN exposes period linescores."""
+    def periods(comp: Dict[str, Any]) -> Dict[int, int]:
+        out: Dict[int, int] = {}
+        raw = comp.get("linescores") or comp.get("linescores") or []
+        if isinstance(raw, list):
+            for idx, item in enumerate(raw, 1):
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    period = int(item.get("period") or item.get("periodNumber") or idx)
+                    value = int(float(item.get("value") if item.get("value") is not None else item.get("displayValue")))
+                except (TypeError, ValueError):
+                    continue
+                if period > 0:
+                    out[period] = value
+        return out
+
+    hp, ap = periods(home_comp), periods(away_comp)
+    phase = espn_match_phase(status_obj or {})
+    has_extra = any(p > 2 for p in set(hp) | set(ap)) or phase in ("EXTRA_TIME_1", "EXTRA_TIME_2")
+    home_final = int(home_comp.get("score") or 0)
+    away_final = int(away_comp.get("score") or 0)
+    if hp and ap and 1 in hp and 2 in hp and 1 in ap and 2 in ap:
+        reg_h, reg_a = hp[1] + hp[2], ap[1] + ap[2]
+        et_h = sum(v for p, v in hp.items() if p > 2 and p < 5)
+        et_a = sum(v for p, v in ap.items() if p > 2 and p < 5)
+        reg_known = True
+    elif not has_extra:
+        reg_h, reg_a, et_h, et_a, reg_known = home_final, away_final, 0, 0, True
+    else:
+        reg_h = reg_a = et_h = et_a = None
+        reg_known = False
+    shoot_h = shoot_a = None
+    for comp, side in ((home_comp, "h"), (away_comp, "a")):
+        shootout = comp.get("shootout") or comp.get("penalties") or {}
+        if isinstance(shootout, dict):
+            value = shootout.get("score")
+            try:
+                if value is not None:
+                    if side == "h": shoot_h = int(value)
+                    else: shoot_a = int(value)
+            except (TypeError, ValueError):
+                pass
+    return {
+        "regulation_home_score": reg_h, "regulation_away_score": reg_a,
+        "extra_time_home_score": et_h, "extra_time_away_score": et_a,
+        "penalties_home_score": shoot_h, "penalties_away_score": shoot_a,
+        "regulation_score_known": reg_known,
+    }
+
+
 def parse_clock_info(status_obj: Dict[str, Any], norm_status: str) -> Tuple[int, str]:
     if norm_status == "SCHEDULED":
         return 0, "赛前"
@@ -6603,6 +6657,11 @@ async def persist_match_feature_archive(
             return None
     shots_h, shots_a = number("shots_h"), number("shots_a")
     sot_h, sot_a = number("sot_h"), number("sot_a")
+    reg_h = match_row.get("regulation_home_score")
+    reg_a = match_row.get("regulation_away_score")
+    score_target_known = reg_h is not None and reg_a is not None
+    target_h = int(reg_h) if score_target_known else None
+    target_a = int(reg_a) if score_target_known else None
     # Keep prematch lambdas and 1X2 probabilities paired to one identical snapshot.
     prematch_snap = _get_prematch_snapshot(snaps)
     prematch_expected = _get_prematch_expected_goals(match_row, snaps)
@@ -6618,8 +6677,8 @@ async def persist_match_feature_archive(
     player_performances = final_meta.get("player_match_performances") or {}
     tactical_learning_record = build_tactical_matchup_learning_record(
         matchup_context=matchup_context,
-        goals_home=match_row.get("home_score"),
-        goals_away=match_row.get("away_score"),
+        goals_home=target_h,
+        goals_away=target_a,
         lambda_home=prematch_expected[0] if prematch_expected else None,
         lambda_away=prematch_expected[1] if prematch_expected else None,
         red_card_events=_red_card_events_from_snaps(snaps),
@@ -6690,9 +6749,15 @@ async def persist_match_feature_archive(
         "prematch_tail_joint_away_win": prematch_meta.get("tail_joint_away_win"),
         "prematch_lineup_confirmed": bool(prematch_meta.get("lineup_confirmed")),
         "prematch_injury_context": (matchup_context.get("pre_match_context") or {}).get("injury_context"),
+        "final_score": {"home": match_row.get("home_score"), "away": match_row.get("away_score")},
+        "regulation_score": {"home": target_h, "away": target_a},
+        "extra_time_score": {"home": match_row.get("extra_time_home_score"), "away": match_row.get("extra_time_away_score")},
+        "penalties_score": {"home": match_row.get("penalties_home_score"), "away": match_row.get("penalties_away_score")},
+        "score_target_type": "regulation_90" if score_target_known else "unknown",
         "actual_outcome": (
-            "H" if int(match_row.get("home_score") or 0) > int(match_row.get("away_score") or 0)
-            else ("A" if int(match_row.get("home_score") or 0) < int(match_row.get("away_score") or 0) else "D")
+            "H" if target_h is not None and target_a is not None and target_h > target_a
+            else ("A" if target_h is not None and target_a is not None and target_h < target_a
+            else ("D" if target_h is not None and target_a is not None else None))
         ),
         "shots_h": shots_h, "shots_a": shots_a,
         "sot_h": sot_h, "sot_a": sot_a,
@@ -6705,12 +6770,12 @@ async def persist_match_feature_archive(
         "offsides_h": number("offsides_h"), "offsides_a": number("offsides_a"),
         "pass_pct_h": number("pass_pct_h"), "pass_pct_a": number("pass_pct_a"),
         "yellow_h": number("yellow_h"), "yellow_a": number("yellow_a"),
-        "goals_h": int(match_row.get("home_score") or 0),
-        "goals_a": int(match_row.get("away_score") or 0),
-        "home_scoreless_actual": int(match_row.get("home_score") or 0) == 0,
-        "away_scoreless_actual": int(match_row.get("away_score") or 0) == 0,
-        "goal_residual_h": round(int(match_row.get("home_score") or 0) - prematch_expected[0], 4) if prematch_expected else None,
-        "goal_residual_a": round(int(match_row.get("away_score") or 0) - prematch_expected[1], 4) if prematch_expected else None,
+        "goals_h": target_h,
+        "goals_a": target_a,
+        "home_scoreless_actual": target_h == 0 if score_target_known else None,
+        "away_scoreless_actual": target_a == 0 if score_target_known else None,
+        "goal_residual_h": round(target_h - prematch_expected[0], 4) if score_target_known and prematch_expected else None,
+        "goal_residual_a": round(target_a - prematch_expected[1], 4) if score_target_known and prematch_expected else None,
         "proxy_xg_h": number("proxy_xg_h"), "proxy_xg_a": number("proxy_xg_a"),
         "comeback_momentum_snapshots": [
             get_snap_meta(s).get("comeback_momentum")
@@ -6720,10 +6785,10 @@ async def persist_match_feature_archive(
         "red_card_events": _red_card_events_from_snaps(snaps),
         "feature_source": "final_provider_snapshot",
         "learning_pipeline_version": "DFIS-postmatch-v3-multidimensional",
-        "learning_eligible": bool(prematch_expected is not None),
+        "learning_eligible": bool(prematch_expected is not None and score_target_known),
         "learning_block_reason": (
-            None if prematch_expected is not None
-            else "missing_valid_prematch_expected_goals_snapshot"
+            "missing_regulation_score" if not score_target_known
+            else (None if prematch_expected is not None else "missing_valid_prematch_expected_goals_snapshot")
         ),
         "model_version": "DFIS-feature-archive-v3-conservative-matchup",
     }
@@ -6992,8 +7057,16 @@ async def persist_learned_match(
             "retry_on_next_sync": True,
         }
     exp_h, exp_a = prematch_expected
-    act_h = int(match_row.get("home_score") or 0)
-    act_a = int(match_row.get("away_score") or 0)
+    reg_h = match_row.get("regulation_home_score")
+    reg_a = match_row.get("regulation_away_score")
+    if reg_h is None or reg_a is None:
+        return {
+            "status": "pending", "match_id": match_row.get("match_id"),
+            "archive": archive_result, "canonical_sync": canonical_sync,
+            "learning_block_reason": "missing_regulation_score",
+            "retry_on_next_sync": True,
+        }
+    act_h, act_a = int(reg_h), int(reg_a)
     prematch_snapshot = _get_prematch_snapshot(snaps)
     prematch_meta = get_snap_meta(prematch_snapshot) if prematch_snapshot else {}
     opponent_matchup_context = prematch_meta.get("opponent_matchup")
@@ -8196,6 +8269,7 @@ async def execute_single_match_update(
         away_score = int(away_comp.get("score") or 0)
     except ValueError:
         home_score, away_score = 0, 0
+    score_breakdown = extract_match_score_breakdown(home_comp, away_comp, ev.get("status") or comp.get("status") or {})
 
     # Merge both ESPN status levels. Either level may update before the other:
     # FINISHED wins over stale IN, and IN wins over stale PRE.
@@ -8301,6 +8375,7 @@ async def execute_single_match_update(
             "status": norm_status,
             "home_score": home_score,
             "away_score": away_score,
+            **score_breakdown,
             "advancing_side": advancing_side,
             "ai_home_mod": 1.0,
             "ai_away_mod": 1.0,
@@ -8442,6 +8517,7 @@ async def execute_single_match_update(
         "clock_seconds": clock_seconds,
         "clock_observed_at": now_utc.isoformat(),
     }
+    clock_patch.update(score_breakdown)
     # Cup stage is optional provider metadata; preserve the last known value when ESPN omits it.
     if round_label:
         clock_patch["round_label"] = round_label
