@@ -3339,6 +3339,7 @@
                 <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
                   <span class="text-slate-400">走势图 · 可缩放 / 拖动</span>
                   <span class="text-slate-400">普通自动更新不单独标记</span>
+                  <span class="inline-flex items-center gap-1 text-sky-600"><span class="font-bold">🕕</span> 赛前每6小时周期更新</span>
                   <span class="inline-flex items-center gap-1 text-purple-300"><span class="font-bold">⚡</span> 手动强制更新</span>
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0">
@@ -3559,6 +3560,15 @@
             const stageText = String(snap?.stage_label || "");
             const isQuarterHourTick = /15\s*分钟|15分钟固定|固定节奏/.test(stageText) ||
               meta.update_kind === "scheduled_15m" || meta.update_interval_minutes === 15;
+
+            // 赛前每6小时周期情报更新：仅标记自动周期节点，不与手动强制更新混淆。
+            const isSixHourCycle = !meta.is_manual_force && (
+              meta.narrative_mode === "PREMATCH_CYCLE" ||
+              /赛前每6小时周期情报更新/.test(stageText)
+            );
+            if (isSixHourCycle) {
+              addMarker(sourceIdx, { icon: "🕕", color: "#0284c7" });
+            }
 
             // 15分钟固定节点使用独立时钟标记；普通后台采样仍不逐条标记。
             if (isQuarterHourTick) {
