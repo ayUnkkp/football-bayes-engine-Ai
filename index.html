@@ -1204,7 +1204,7 @@
             if (!selectedMatchId && allMatches.length > 0) {
               const visibleMatches = allMatches.filter(m => !isOlderThanOneDay(m));
               const pool = visibleMatches.length ? visibleMatches : allMatches;
-              const liveFirst = pool.find(m => m.status === "IN_PLAY" || m.status === "PAUSED") || pool[0];
+              const liveFirst = pool.find(m => ["IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES"].includes(m.status)) || pool[0];
               selectedMatchId = liveFirst.match_id;
             }
             if (["ALL", "IN_PLAY", "SCHEDULED", "FINISHED"].includes(saved.currentFilter)) currentFilter = saved.currentFilter;
@@ -1305,7 +1305,7 @@
 
     function statusBadge(status, latestSnap = {}, match = null) {
       const meta = getMeta(latestSnap);
-      if (status === "IN_PLAY") {
+      if (status === "IN_PLAY" || status === "EXTRA_TIME" || status === "PENALTIES") {
         const clockLabel = String(meta.clock_label || "").trim();
         const minute = Number(latestSnap?.minute || 0);
         const matchTime = match
@@ -1315,6 +1315,7 @@
         return `<span data-match-clock="true" class="px-2 py-0.5 text-[11px] rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40">● ${matchTime}</span>`;
       }
       if (status === "PAUSED") return `<span class="px-2 py-0.5 text-[11px] rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">中场休息</span>`;
+      if (status === "PENALTIES") return `<span class="px-2 py-0.5 text-[11px] rounded-full bg-violet-500/20 text-violet-300 border border-violet-500/30">点球大战</span>`;
       if (status === "FINISHED") return `<span class="px-2 py-0.5 text-[11px] rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">已完赛 · 复盘</span>`;
       return `<span class="px-2 py-0.5 text-[11px] rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30">未开赛</span>`;
     }
@@ -2038,7 +2039,7 @@
       const snaps = snapshotsByMatch[m.match_id] || [];
       const latest = snaps[snaps.length - 1] || {};
       const isFin = m.status === "FINISHED";
-      const isActiveMatch = m.status === "IN_PLAY" || m.status === "PAUSED";
+      const isActiveMatch = ["IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES"].includes(m.status);
       const kickoffLabel = fmtMatchDateTime(m.match_date);
 
       const scoreText = (isActiveMatch || isFin)
@@ -2188,7 +2189,7 @@
         const matchDate = new Date(m?.match_date || "");
         if (Number.isNaN(matchDate.getTime()) || getLocalDayKey(matchDate) !== selectedMatchDate) return false;
         if (currentFilter === "ALL") return true;
-        if (currentFilter === "IN_PLAY") return m.status === "IN_PLAY" || m.status === "PAUSED";
+        if (currentFilter === "IN_PLAY") return ["IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES"].includes(m.status);
         return m.status === currentFilter;
       });
 
@@ -2840,7 +2841,9 @@
       const kickoff = new Date(match.match_date || 0);
       if (Number.isNaN(kickoff.getTime())) return "";
       if (status === "FINISHED") return "全场结束";
+      if (status === "PENALTIES") return "点球大战";
       if (status === "PAUSED") return "中场休息";
+      if (status === "PENALTIES") return "点球大战";
 
       if (status === "IN_PLAY") {
         const totalSeconds = getLiveClockSeconds(match, now);
@@ -3013,7 +3016,7 @@
           return;
         }
 
-        const isLive = m.status === "IN_PLAY";
+        const isLive = ["IN_PLAY", "EXTRA_TIME", "PENALTIES"].includes(m.status);
         const isPaused = m.status === "PAUSED";
         const isActiveMatch = isLive || isPaused;
         const isScheduled = !isFin && !isActiveMatch;
@@ -3464,7 +3467,7 @@
 
       const preFlags = probChartDataContext.snaps.map(s => isPrematchSnapshot(s));
       probChartDataContext.firstLiveIdx = preFlags.findIndex(isPre => !isPre);
-      if (probChartDataContext.firstLiveIdx === -1 && snaps.length > 0 && (m.status === "IN_PLAY" || m.status === "PAUSED" || m.status === "FINISHED")) {
+      if (probChartDataContext.firstLiveIdx === -1 && snaps.length > 0 && (["IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES"].includes(m.status) || m.status === "FINISHED")) {
         probChartDataContext.firstLiveIdx = snaps.length > 1 ? 1 : 0;
       }
 
