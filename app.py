@@ -4981,11 +4981,22 @@ async def fetch_team_recent_form(
         # cross-competition history, but its events are individually checked
         # against competitor names below and never establish a domestic tier.
         if slg == "all":
-            # ESPN IDs are namespace-scoped. Resolve /all independently; never
-            # reuse the fixture's competition ID in this global namespace.
+            # Prefer a name-resolved /all ID. If ESPN's global roster omits a
+            # club (common for cross-competition participants), use the ID from
+            # the current fixture only as a candidate. Every returned event is
+            # still required to pass find_matching_team_competitor() below, so
+            # a reused numeric ID can never contribute another club's results.
             schedule_team_id = await _resolve_espn_team_id(
                 client, "all", team_name
             )
+            if not schedule_team_id and resolved_id:
+                schedule_team_id = resolved_id
+                print("[RECENT_FORM_ALL_ID_CANDIDATE]", {
+                    "team": team_name,
+                    "fixture_namespace": league_slug,
+                    "candidate_team_id": schedule_team_id,
+                    "name_verification_required": True,
+                }, flush=True)
             roster_verified = False
         elif slg == league_slug and resolved_id:
             # This is the exact namespace from which the current fixture was
