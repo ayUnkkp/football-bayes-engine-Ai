@@ -11006,13 +11006,40 @@ def _minimal_scoreboard_state(ev: Dict[str, Any], league_cn: str, now_utc: datet
     candidates = []
     for candidate in (ev.get("status") or {}, comp.get("status") or {}):
         if candidate:
-            candidates.append((
-                str(((candidate.get("type") or {}).get("state")) or "").lower(),
-                str(((candidate.get("type") or {}).get("name")) or "").upper(),
-                candidate,
-            ))
-    finished = next((x for x in candidates if x[0] == "post" or "FINAL" in x[1]), None)
-    live = [x for x in candidates if x[0] == "in"]
+            status_type = candidate.get("type") or {}
+            state = str(status_type.get("state") or candidate.get("state") or "").strip().lower()
+            name = str(status_type.get("name") or "").strip().upper()
+            detail = " ".join(str(status_type.get(k) or candidate.get(k) or "") for k in (
+                "description", "detail", "shortDetail", "displayName"
+            )).strip().upper()
+            # ESPN normally exposes type.state='in', but soccer feeds can expose
+            # the explicit phase in type.name/detail while the coarse state lags.
+            # Recognize only unambiguous active-play phases; do not infer LIVE
+            # merely from kickoff time or a non-zero score.
+            active_markers = (
+                "IN_PROGRESS", "FIRST_HALF", "SECOND_HALF", "HALFTIME",
+                "HALF_TIME", "EXTRA_TIME", "OVERTIME", "PENALTIES",
+                "PENALTY_SHOOTOUT", "SHOOTOUT",
+            )
+            active_detail_markers = (
+                "IN PROGRESS", "FIRST HALF", "1ST HALF", "SECOND HALF",
+                "2ND HALF", "HALF TIME", "HALFTIME", "EXTRA TIME",
+                "PENALT", "SHOOTOUT",
+            )
+            is_active = (
+                state == "in"
+                or any(marker in name for marker in active_markers)
+                or any(marker in detail for marker in active_detail_markers)
+            )
+            is_finished = (
+                state == "post"
+                or bool(status_type.get("completed"))
+                or "FINAL" in name
+                or name in {"STATUS_FULL_TIME", "STATUS_FULLTIME"}
+            )
+            candidates.append((state, name, candidate, is_active, is_finished))
+    finished = next((x for x in candidates if x[4]), None)
+    live = [x for x in candidates if x[3]]
     live_state = max(
         live,
         key=lambda x: (
