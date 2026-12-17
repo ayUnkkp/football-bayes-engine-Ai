@@ -5743,6 +5743,11 @@ async def generate_narrative_analysis_with_ai(
     state_h: Optional[MatchStateVector] = None,
     state_a: Optional[MatchStateVector] = None,
 ) -> Tuple[str, str, str, Dict[str, float], str]:
+    # PREMATCH_CYCLE is a scheduler-level label; narrative generation reuses the
+    # dedicated pre-match intelligence workflow, never the generic live fallback.
+    if mode == "PREMATCH_CYCLE":
+        mode = "PREMATCH_INTEL"
+
     p_h, p_d, p_a = curr_probs
     new_subs = [e for e in new_events if e["type"] == "sub"]
     cur_h_mod, cur_a_mod, cur_tot_mod = cur_mods
@@ -5761,13 +5766,15 @@ async def generate_narrative_analysis_with_ai(
         dh = dd = da = 0.0
         prob_context = f"当前胜算底盘参考：{home_team}赢面 {p_h*100:.1f}%，打平 {p_d*100:.1f}%，{away_team}赢面 {p_a*100:.1f}%"
 
-    h_tags = "、".join((state_h.tags if state_h else []) or ["均势对抗"])
-    a_tags = "、".join((state_a.tags if state_a else []) or ["均势对抗"])
+    h_tags = "、".join((state_h.tags if state_h else []) or ["暂无足够场面数据判断"])
+    a_tags = "、".join((state_a.tags if state_a else []) or ["暂无足够场面数据判断"])
 
     def build_fallback(reason_tag: str) -> Tuple[str, str, str, Dict[str, float], str]:
         sub_note = "；".join(s.get("text_cn", "") for s in new_subs) if new_subs else ""
-        sot_h, sot_a = box_stats.get("sot_h") or 0, box_stats.get("sot_a") or 0
-        poss_h, poss_a = box_stats.get("poss_h") or 50, box_stats.get("poss_a") or 50
+        sot_h, sot_a = box_stats.get("sot_h"), box_stats.get("sot_a")
+        poss_h, poss_a = box_stats.get("poss_h"), box_stats.get("poss_a")
+        poss_text = f"{poss_h}%-{poss_a}%" if poss_h is not None and poss_a is not None else "暂无可靠控球数据"
+        sot_text = f"{sot_h}-{sot_a}" if sot_h is not None and sot_a is not None else "暂无可靠射正数据"
         inj_list = box_stats.get("espn_injuries") or []
         inj_note = f"官方伤停名单显示：{'；'.join(inj_list[:6])}。" if inj_list else "目前官方接口暂未列出新增伤停名单。"
         h_last = (home_form or {}).get("last_match_str") or "暂无"
@@ -5800,7 +5807,7 @@ async def generate_narrative_analysis_with_ai(
 
         if mode == "HALFTIME":
             txt = (
-                f"【上半场复盘】半场比分 {home_team} {home_score}-{away_score} {away_team}，控球 {poss_h}%-{poss_a}%，射正 {sot_h}-{sot_a}。场上特征：{home_team}呈现[{h_tags}]，{away_team}呈现[{a_tags}]。\n\n"
+                f"【上半场复盘】半场比分 {home_team} {home_score}-{away_score} {away_team}，控球 {poss_text}，射正 {sot_text}。场上特征：{home_team}呈现[{h_tags}]，{away_team}呈现[{a_tags}]。\n\n"
                 f"【下半场走势预测】易边再战后，目前{home_team}赢面 {p_h*100:.1f}%，打平可能 {p_d*100:.1f}%，{away_team}赢面 {p_a*100:.1f}%。"
             )
             return txt, f"半场 {home_score}-{away_score}：主 {p_h*100:.1f}% / 平 {p_d*100:.1f}%", sub_note, {}, f"FALLBACK:{reason_tag}"
@@ -5808,7 +5815,7 @@ async def generate_narrative_analysis_with_ai(
         if mode == "FULLTIME":
             ev_list = "；".join(e["text_cn"] for e in all_events) if all_events else "双方鏖战 90 分钟"
             txt = (
-                f"【战术成功点】终场比分 {home_team} {home_score}-{away_score} {away_team}，全场控球 {poss_h}%-{poss_a}%，射正 {sot_h}-{sot_a}。\n\n"
+                f"【战术成功点】终场比分 {home_team} {home_score}-{away_score} {away_team}，全场控球 {poss_text}，射正 {sot_text}。\n\n"
                 f"【战术失败点】关键事件：{ev_list}。\n\n"
                 f"【后续赛程展望】结合本场表现与双方状态，关注后续赛程体能与阵容轮换调整。"
             )
@@ -5823,7 +5830,7 @@ async def generate_narrative_analysis_with_ai(
 
         ev_desc = "；".join(e["text_cn"] for e in new_events) if new_events else f"比赛来到 {clock_label}"
         txt = (
-            f"{ev_desc}。场上控球 {poss_h}%-{poss_a}%，射正 {sot_h}-{sot_a}（{home_team}：{h_tags}；{away_team}：{a_tags}），"
+            f"{ev_desc}。场上控球 {poss_text}，射正 {sot_text}（{home_team}：{h_tags}；{away_team}：{a_tags}），"
             f"{home_team}赢面 {p_h*100:.1f}%（{dh:+.1f}%），平局 {p_d*100:.1f}%（{dd:+.1f}%），{away_team}赢面 {p_a*100:.1f}%（{da:+.1f}%）。"
         )
         return txt, f"{clock_label}：主 {dh:+.1f}% · 平 {dd:+.1f}% · 客 {da:+.1f}%", sub_note, {}, f"FALLBACK:{reason_tag}"
