@@ -5191,6 +5191,72 @@ async def fetch_team_recent_form(
             # Current-division assignment was already derived above from
             # the event's explicit competition label, not its request namespace.
 
+    # Canonical team-match facts are the durable DFIS source of truth.
+    # ESPN IDs are namespace-scoped and must never be used as canonical team IDs.
+    # Resolve by canonical name, then read the team's own fact rows directly.
+    facts_rows_used = 0
+    try:
+        team_resp = await client.get(
+            f"{SUPABASE_URL}/rest/v1/teams",
+            params={"select": "team_id,canonical_name",
+                    "canonical_name": f"eq.{team_name}", "limit": "2"},
+            headers=supa_headers(), timeout=6.0,
+        )
+        team_resp.raise_for_status()
+        canonical_rows = team_resp.json() if team_resp.content else []
+        canonical_team_id = (
+            str(canonical_rows[0].get("team_id"))
+            if isinstance(canonical_rows, list) and len(canonical_rows) == 1
+            else ""
+        )
+        if canonical_team_id:
+            facts_resp = await client.get(
+                f"{SUPABASE_URL}/rest/v1/dfis_team_match_facts",
+                params={
+                    "select": "match_id,kickoff_at,side,goals_for,goals_against,xg_for,xg_against,statistics",
+                    "team_id": f"eq.{canonical_team_id}",
+                    "kickoff_at": f"lt.{before_iso}",
+                    "order": "kickoff_at.desc",
+                    "limit": "30",
+                },
+                headers=supa_headers(), timeout=8.0,
+            )
+            facts_resp.raise_for_status()
+            fact_rows = facts_resp.json() if facts_resp.content else []
+            for fact in fact_rows if isinstance(fact_rows, list) else []:
+                fact_dt = _parse_iso_utc(str(fact.get("kickoff_at") or ""))
+                gf = _parse_score(fact.get("goals_for"))
+                ga = _parse_score(fact.get("goals_against"))
+                fact_match_id = str(fact.get("match_id") or "")
+                if not fact_dt or gf is None or ga is None or not fact_match_id:
+                    continue
+                if fact_match_id in {str(x.get("match_id")) for x in completed}:
+                    continue
+                side = str(fact.get("side") or "").lower()
+                is_home_fact = side in ("home", "h", "主", "主队")
+                stats = fact.get("statistics") if isinstance(fact.get("statistics"), dict) else {}
+                completed.append({
+                    "dt": fact_dt,
+                    "line": f"[DFIS事实库] {team_name}{'主场' if is_home_fact else '客场'} {gf}:{ga}",
+                    "gf": gf, "ga": ga,
+                    "slug": "dfis_team_match_facts",
+                    "is_home": is_home_fact,
+                    "opp_name": "历史对手",
+                    "team_name": team_name,
+                    "match_id": fact_match_id,
+                    "source": "dfis_team_match_facts",
+                    "rotated_count": None,
+                    "has_red": False,
+                    "xg_for": fact.get("xg_for"),
+                    "xg_against": fact.get("xg_against"),
+                    "statistics": stats,
+                })
+                facts_rows_used += 1
+    except Exception as facts_exc:
+        print("[DFIS_TEAM_FACTS_RECENT_FORM_ERROR]", {
+            "team": team_name, "error": str(facts_exc)[:240]
+        })
+
     # Always merge the stored DFIS result window, even when ESPN already
     # returned five matches. Otherwise a newer domestic result may be omitted
     # merely because five older continental fixtures were available.
@@ -5321,6 +5387,7 @@ async def fetch_team_recent_form(
         else ("dfis_history" if db_rows_used else "espn")
     )
     result["db_history_matches_used"] = db_rows_used
+    result["dfis_team_match_facts_used"] = facts_rows_used
     result["source_competitions"] = sorted({
         str(row.get("slug") or "") for row in completed if row.get("slug")
     })
