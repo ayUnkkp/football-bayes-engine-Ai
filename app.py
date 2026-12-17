@@ -7608,7 +7608,7 @@ async def load_global_elo_ratings(
     The midnight refresh picks up the previous day's results without making a
     full historical replay a side effect of ordinary live polling.
     """
-    global _GLOBAL_ELO_CACHE, _GLOBAL_ELO_CACHE_AT, _GLOBAL_ELO_CACHE_RETRY_AT
+    global _GLOBAL_ELO_CACHE, _GLOBAL_ELO_CACHE_AT, _GLOBAL_ELO_CACHE_RETRY_AT, _GLOBAL_ELO_DIRTY_AT
 
     def refresh_due(now: datetime) -> bool:
         if _GLOBAL_ELO_CACHE_RETRY_AT is not None and now < _GLOBAL_ELO_CACHE_RETRY_AT:
@@ -11449,6 +11449,28 @@ async def _run_tick_impl():
             )
             light_resp.raise_for_status()
             update_cached_match_rows(lightweight_rows)
+
+        # Elo is refreshed independently of match prediction work. This check
+        # must run before the scheduler-only early return, otherwise a newly
+        # finished match could mark Elo dirty but no later tick would consume it.
+        if global_elo_cache_needs_refresh(
+            now_utc=now_utc,
+            cache_at=_GLOBAL_ELO_CACHE_AT,
+            dirty_at=_GLOBAL_ELO_DIRTY_AT,
+            retry_at=_GLOBAL_ELO_CACHE_RETRY_AT,
+            ttl=_GLOBAL_ELO_CACHE_TTL,
+            debounce=_GLOBAL_ELO_REFRESH_DEBOUNCE,
+        ):
+            refreshed_elo = await load_global_elo_ratings(client)
+            if refreshed_elo:
+                if _DFIS_LIVE_DATA_CACHE is not None:
+                    _DFIS_LIVE_DATA_CACHE[2]["_global_elo"] = refreshed_elo
+                print("DFIS_GLOBAL_ELO_MATCH_REFRESH", {
+                    "matches": int(refreshed_elo.get("matches_used") or 0),
+                    "teams": int(refreshed_elo.get("rated_teams") or 0),
+                    "dirty_at": _GLOBAL_ELO_DIRTY_AT.isoformat() if _GLOBAL_ELO_DIRTY_AT else None,
+                    "cache_at": _GLOBAL_ELO_CACHE_AT.isoformat() if _GLOBAL_ELO_CACHE_AT else None,
+                }, flush=True)
 
         if not full_due_ids:
             tick_summary = {
