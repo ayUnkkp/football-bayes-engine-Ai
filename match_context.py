@@ -355,7 +355,10 @@ def apply_pre_match_context(lambda_home: float, lambda_away: float,
         bench_components = [(v, w) for v, w in ((own_bench_attack, 0.6), (own_bench_defense, 0.4)) if v is not None]
         bench_signal = math.exp(sum(math.log(max(0.75, min(1.15, v))) * w for v, w in bench_components) / sum(w for _, w in bench_components)) if bench_components else 1.0
         bench_factor = max(0.985, min(1.015, 1.0 + 0.10 * (bench_signal - 1.0)))
-        factor = max(0.90, min(1.10, own_attack_signal * defense_signal * bench_factor))
+        # Player-level ability is estimated and often sparsely covered.
+        # Keep official-XI influence bounded: a confirmed team sheet must not
+        # overturn long-run club strength or recent-form evidence on its own.
+        factor = max(0.96, min(1.04, own_attack_signal * defense_signal * bench_factor))
         return {"available": bool(own_ok or opp_ok), "factor": round(factor, 4),
                 "own_attack_signal": round(own_attack_signal, 4),
                 "opponent_defense_signal": round(defense_signal, 4),
