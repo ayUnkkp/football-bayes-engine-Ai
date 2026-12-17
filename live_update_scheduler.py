@@ -288,3 +288,72 @@ def select_automatic_live_update(
     if late_game_tick:
         return f"75分钟后逐分钟战况更新 ({clock_label})", "LIVE_TICK"
     return None
+
+def synthesize_missing_goal_events(
+    *,
+    previous_home_score,
+    previous_away_score,
+    current_home_score,
+    current_away_score,
+    observed_events,
+    match_id,
+    minute,
+    clock_label,
+    home_name,
+    away_name,
+):
+    """Create transparent goal placeholders when the scoreboard advances first.
+
+    Only synthesize the number of goals not already represented by newly
+    observed concrete goal events. The scorer/assist are never guessed.
+    """
+    def _safe_int(value):
+        try:
+            return max(0, int(value or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    previous = {
+        "HOME": _safe_int(previous_home_score),
+        "AWAY": _safe_int(previous_away_score),
+    }
+    current = {
+        "HOME": _safe_int(current_home_score),
+        "AWAY": _safe_int(current_away_score),
+    }
+    observed = {"HOME": 0, "AWAY": 0}
+    for event in observed_events or []:
+        if not isinstance(event, dict) or event.get("type") != "goal":
+            continue
+        side = str(event.get("side_key") or "").upper()
+        if side in observed:
+            observed[side] += 1
+
+    generated = []
+    clock = str(clock_label or (f"{int(minute or 0)}'" if minute else "时间待核实"))
+    for side_key in ("HOME", "AWAY"):
+        score_delta = max(0, current[side_key] - previous[side_key])
+        missing = max(0, score_delta - observed[side_key])
+        side_name = str(home_name if side_key == "HOME" else away_name)
+        side_cn = f"主队({side_name})" if side_key == "HOME" else f"客队({side_name})"
+        for offset in range(missing):
+            score_index = previous[side_key] + observed[side_key] + offset + 1
+            uid = f"score-reconciled-goal:{match_id}:{side_key}:{score_index}"
+            generated.append({
+                "uid": uid,
+                "type": "goal",
+                "side_key": side_key,
+                "clock": clock,
+                "side": side_cn,
+                "player": "进球球员待数据源确认",
+                "is_penalty": False,
+                "is_own_goal": False,
+                "synthetic_score_reconciliation": True,
+                "source": "confirmed_score_without_key_event",
+                "text_cn": (
+                    f"⚽ {clock} [{side_cn}] 进球（比分已确认，"
+                    "进球球员及助攻信息待数据源补齐）"
+                ),
+            })
+    return generated
+
