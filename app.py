@@ -12784,7 +12784,47 @@ async def _run_tick_impl():
             if str(((event_records.get(match_id) or {}).get("state") or {}).get("status") or "").upper()
             in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES")
         ]
-        non_live_due_ids = [match_id for match_id in ordered_due_ids if match_id not in set(live_due_ids)]
+        # Goal/score changes are urgent and must never sit behind routine 15-minute
+        # refreshes. The lightweight facts lane can update matches_history first,
+        # so compare provider score against the last persisted probability snapshot.
+        def _has_unpriced_score_change(match_id: str) -> bool:
+            state = (event_records.get(match_id) or {}).get("state") or {}
+            match_snaps = existing_snaps.get(match_id) or []
+            last_snap = match_snaps[-1] if match_snaps else None
+            if not last_snap:
+                return True
+            meta = get_snap_meta(last_snap)
+            try:
+                return (
+                    int(state.get("home_score") or 0) != int(meta.get("home_score"))
+                    or int(state.get("away_score") or 0) != int(meta.get("away_score"))
+                )
+            except (TypeError, ValueError):
+                return True
+
+        urgent_live_due_ids = [
+            match_id for match_id in live_due_ids
+            if _has_unpriced_score_change(match_id)
+        ]
+        routine_live_due_ids = [
+            match_id for match_id in live_due_ids
+            if match_id not in set(urgent_live_due_ids)
+        ]
+        # Drain all urgent score changes first; routine live refreshes are capped
+        # per tick so a crowded slate cannot make a new goal wait behind 20 games.
+        routine_live_budget = 2
+        deferred_live_due_ids = routine_live_due_ids[routine_live_budget:]
+        live_due_ids = urgent_live_due_ids + routine_live_due_ids[:routine_live_budget]
+        non_live_due_ids = [
+            match_id for match_id in ordered_due_ids
+            if match_id not in set(live_due_ids) and match_id not in set(deferred_live_due_ids)
+        ]
+        if deferred_live_due_ids:
+            print("DFIS_LIVE_ROUTINE_DEFERRED", {
+                "deferred": len(deferred_live_due_ids),
+                "urgent_score_changes": len(urgent_live_due_ids),
+                "routine_processed": min(len(routine_live_due_ids), routine_live_budget),
+            }, flush=True)
 
         async def _run_one_live_match(match_id: str):
             item = event_records.get(match_id)
