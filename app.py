@@ -12602,26 +12602,25 @@ async def _run_tick_impl():
 async def run_tick():
     global _DFIS_SCHEDULED_TICK_TASK, _DFIS_FAST_LIVE_FACT_TASK
 
-    # Launch an independent, bounded live-facts refresh. Do not wait for ESPN or
-    # Supabase here: Render Cron must receive the same prompt acknowledgement.
-    fast_fact_sync = {"status": "already_running"}
-    current_fast = _DFIS_FAST_LIVE_FACT_TASK
-    if current_fast is None or current_fast.done():
-        async def _run_fast_fact_sync():
-            result = await _sync_active_match_facts()
-            print("[DFIS_FAST_LIVE_FACT_SYNC_RESULT]", result, flush=True)
-            return result
-
-        _DFIS_FAST_LIVE_FACT_TASK = asyncio.create_task(
-            _run_fast_fact_sync(), name="dfis-fast-live-fact-sync"
-        )
-        fast_fact_sync = {"status": "started"}
-
     # Render Cron has a short HTTP response/size budget. Acknowledge the trigger
     # immediately, while the exact same scheduler pipeline continues in-process.
     # This does not move work to a slower cadence or alter match/model logic.
     current = _DFIS_SCHEDULED_TICK_TASK
     if current is not None and not current.done():
+        # A long AI/metadata pass must not suppress live score polling. Run only
+        # the small active-fixture summary lane while the main tick is occupied.
+        fast_fact_sync = {"status": "already_running"}
+        current_fast = _DFIS_FAST_LIVE_FACT_TASK
+        if current_fast is None or current_fast.done():
+            async def _run_fast_fact_sync():
+                result = await _sync_active_match_facts()
+                print("[DFIS_FAST_LIVE_FACT_SYNC_RESULT]", result, flush=True)
+                return result
+
+            _DFIS_FAST_LIVE_FACT_TASK = asyncio.create_task(
+                _run_fast_fact_sync(), name="dfis-fast-live-fact-sync"
+            )
+            fast_fact_sync = {"status": "started"}
         return {
             "status": "already_running",
             "message": "Scheduled tick is still processing",
