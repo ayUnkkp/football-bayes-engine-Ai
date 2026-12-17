@@ -108,6 +108,7 @@ _LINEUP_PROBE_INTERVAL = timedelta(minutes=1)
 # A scoreboard-facts lane that remains available while the heavier AI tick runs.
 # This lane only patches match status/score/clock; it never touches prediction cadence.
 _DFIS_FAST_LIVE_FACT_LOCK = asyncio.Lock()
+_DFIS_FAST_LIVE_FACT_TASK: Optional[asyncio.Task] = None
 _DFIS_FAST_LIVE_FACT_LAST_AT: Dict[str, datetime] = {}
 _DFIS_FAST_LIVE_FACT_INTERVAL = timedelta(seconds=20)
 
@@ -12366,11 +12367,22 @@ async def _run_tick_impl():
 @app.get("/tick")
 @app.post("/tick")
 async def run_tick():
-    global _DFIS_SCHEDULED_TICK_TASK
+    global _DFIS_SCHEDULED_TICK_TASK, _DFIS_FAST_LIVE_FACT_TASK
 
-    # Refresh the live scoreboard facts before checking the long AI task. This
-    # path remains active even while the prediction/learning pipeline is busy.
-    fast_fact_sync = await _sync_active_match_facts()
+    # Launch an independent, bounded live-facts refresh. Do not wait for ESPN or
+    # Supabase here: Render Cron must receive the same prompt acknowledgement.
+    fast_fact_sync = {"status": "already_running"}
+    current_fast = _DFIS_FAST_LIVE_FACT_TASK
+    if current_fast is None or current_fast.done():
+        async def _run_fast_fact_sync():
+            result = await _sync_active_match_facts()
+            print("[DFIS_FAST_LIVE_FACT_SYNC_RESULT]", result, flush=True)
+            return result
+
+        _DFIS_FAST_LIVE_FACT_TASK = asyncio.create_task(
+            _run_fast_fact_sync(), name="dfis-fast-live-fact-sync"
+        )
+        fast_fact_sync = {"status": "started"}
 
     # Render Cron has a short HTTP response/size budget. Acknowledge the trigger
     # immediately, while the exact same scheduler pipeline continues in-process.
