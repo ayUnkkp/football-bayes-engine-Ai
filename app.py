@@ -8934,7 +8934,7 @@ async def execute_single_match_update(
                 need_summary = True
                 trigger_reason = "赛前每6小时周期情报更新"
                 narrative_mode = "PREMATCH_CYCLE"
-            elif mins_to_ko <= 95 and not last_auto_meta.get("lineup_confirmed"):
+            elif mins_to_ko <= 60 and not last_auto_meta.get("lineup_confirmed"):
                 need_summary = True
                 trigger_reason = "官方首发与替补深度拆解"
                 narrative_mode = "LINEUP"
@@ -11717,7 +11717,10 @@ async def _run_tick_impl():
             # The report decision is based on whether an automatic LINEUP snapshot
             # exists, not matches_history.lineup_confirmed: that flag can already be
             # true after a six-hour report that merely consumed XI data.
-            if not (0 < mins_to_ko <= 95):
+            # Poll official XI only during the final hour. Once the dedicated
+            # LINEUP snapshot exists, the batch check below removes this fixture
+            # from minute polling and the normal prematch cadence remains in force.
+            if not (0 < mins_to_ko <= 60):
                 continue
             last_probe_at = _LINEUP_PROBE_LAST_AT.get(match_id)
             if last_probe_at is None or now_utc - last_probe_at >= _LINEUP_PROBE_INTERVAL:
