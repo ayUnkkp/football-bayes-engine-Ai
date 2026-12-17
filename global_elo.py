@@ -40,7 +40,7 @@ def global_elo_cache_needs_refresh(
     return now_utc - dirty_at >= debounce
 
 
-ELO_VERSION = "DFIS-global-elo-v13-external-reference-seeds"
+ELO_VERSION = "DFIS-global-elo-v14-learned-profile-first"
 
 # Euroranking club-Elo snapshot dated 2026-12-10. These are not DFIS-trained
 # ratings: they are explicitly tagged, low-confidence priors until match
@@ -1090,6 +1090,12 @@ def apply_global_elo_lambda_adjustment(
             or (teams.get(canonical_key) if canonical_key else None)
             or core_team_lookup.get(display_core)
         )
+        # Prefer DFIS-learned attack/defence evidence over a registry-only
+        # neutral 1500 seed. Newly scheduled teams may already have a learned
+        # profile even when the global Elo replay has no verified match row.
+        proxy = local_proxy_record(team_key, display_name)
+        if proxy is not None:
+            return proxy, "dfis_learned_strength_estimate"
         if isinstance(record, dict):
             try:
                 has_history = int(record.get("matches") or 0) > 0 and bool(record.get("last_match_at"))
@@ -1129,10 +1135,6 @@ def apply_global_elo_lambda_adjustment(
                 "rating_reliability_override": 0.20 if league else 0.10,
                 "rating_source": "new_schedule_team_competition_prior",
             }, "new_schedule_team_competition_prior"
-        proxy = local_proxy_record(team_key, display_name)
-        if proxy is not None:
-            return proxy, "local_attack_defence_proxy"
-
         # Dated third-party club-Elo snapshots are a temporary prior when the
         # internal historical archive has no record for a club. Keep the
         # source date and deliberately conservative confidence explicit;
