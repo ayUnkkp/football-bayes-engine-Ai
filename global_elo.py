@@ -402,6 +402,7 @@ def _build_team_match_network(
 def build_global_elo_ratings(
     match_rows: Iterable[Dict[str, Any]],
     aliases: Optional[Dict[str, str]] = None,
+    registered_teams: Optional[Iterable[Any]] = None,
 ) -> Dict[str, Any]:
     """Replay historical results chronologically into one conservative Elo scale.
 
@@ -441,6 +442,24 @@ def build_global_elo_ratings(
     ratings: Dict[str, float] = {}
     names: Dict[str, str] = {}
     matches_played: Dict[str, int] = {}
+    # Register every known club before replaying results. Clubs with no
+    # completed result yet receive a neutral prior and can accumulate Elo as
+    # soon as their first verified final score enters the history feed.
+    registered_seed_count = 0
+    for registered in registered_teams or []:
+        raw_name = (
+            registered.get("canonical_name") or registered.get("name")
+            if isinstance(registered, dict) else registered
+        )
+        team_name = canonical_team_name(raw_name, aliases)
+        team_key = normalize_team_key(team_name)
+        if not team_key:
+            continue
+        if team_key not in ratings:
+            ratings[team_key] = DEFAULT_ELO
+            names[team_key] = team_name
+            matches_played[team_key] = 0
+            registered_seed_count += 1
     cross_league_played: Dict[str, int] = {}
     team_league: Dict[str, str] = {}
     team_season: Dict[str, str] = {}
@@ -529,6 +548,8 @@ def build_global_elo_ratings(
                     "matches": matches_played.get(away_key, 0),
                     "last_match_at": last_match_at[away_key].isoformat() if away_key in last_match_at else None,
                 },
+                "home_score": home_score,
+                "away_score": away_score,
             }
         expected_home = 1.0 / (
             1.0 + math.pow(10.0, -((home_rating - away_rating + HOME_ADVANTAGE_ELO) / 400.0))
@@ -589,6 +610,8 @@ def build_global_elo_ratings(
         "version": ELO_VERSION,
         "matches_used": len(ordered),
         "rated_teams": len(teams),
+        "teams_with_match_history": sum(1 for count in matches_played.values() if count > 0),
+        "registered_teams_seeded": registered_seed_count,
         "cross_league_matches": cross_league_match_count,
         "teams": teams,
         "match_snapshots": match_snapshots,
