@@ -40,7 +40,26 @@ def global_elo_cache_needs_refresh(
     return now_utc - dirty_at >= debounce
 
 
-ELO_VERSION = "DFIS-global-elo-v12-expanded-canonical-aliases"
+ELO_VERSION = "DFIS-global-elo-v13-external-reference-seeds"
+
+# Euroranking club-Elo snapshot dated 2026-12-10. These are not DFIS-trained
+# ratings: they are explicitly tagged, low-confidence priors until match
+# history is ingested. Values are intentionally source-specific (not mixed
+# with other providers' incompatible Elo scales).
+EXTERNAL_ELO_REFERENCE_SEEDS = {
+    normalize_team_identity_key("FC Midtjylland"): {
+        "rating": 1598.0, "as_of": "2026-12-10T23:59:59+00:00",
+        "reliability": 0.45, "source": "euroranking_2026-12-10",
+    },
+    normalize_team_identity_key("Hajduk Split"): {
+        "rating": 1488.0, "as_of": "2026-12-10T23:59:59+00:00",
+        "reliability": 0.45, "source": "euroranking_2026-12-10",
+    },
+    normalize_team_identity_key("HNK Hajduk Split"): {
+        "rating": 1488.0, "as_of": "2026-12-10T23:59:59+00:00",
+        "reliability": 0.45, "source": "euroranking_2026-12-10",
+    },
+}
 DEFAULT_ELO = 1500.0
 ELO_K = 12.0
 HOME_ADVANTAGE_ELO = 45.0
@@ -853,6 +872,9 @@ def _local_rating_reliability(local_record: Any) -> float:
 
 
 def _team_age_reliability(record: Dict[str, Any], target_date: Any) -> float:
+    explicit = _number(record.get("rating_reliability_override"))
+    if explicit is not None:
+        return max(0.0, min(1.0, explicit))
     try:
         matches = max(0, int(record.get("matches") or 0))
     except (TypeError, ValueError):
@@ -1073,6 +1095,27 @@ def apply_global_elo_lambda_adjustment(
         proxy = local_proxy_record(team_key, display_name)
         if proxy is not None:
             return proxy, "local_attack_defence_proxy"
+
+        # Dated third-party club-Elo snapshots are a temporary prior when the
+        # internal historical archive has no record for a club. Keep the
+        # source date and deliberately conservative confidence explicit;
+        # subsequent completed matches replace this seed through normal replay.
+        external_seed = EXTERNAL_ELO_REFERENCE_SEEDS.get(display_core)
+        if external_seed is not None:
+            seed_date = external_seed["as_of"]
+            return {
+                "name": display_name,
+                "rating": float(external_seed["rating"]),
+                "team_rating": float(external_seed["rating"]),
+                "league": "",
+                "matches": 0,
+                "last_match_at": seed_date,
+                "league_last_match_at": None,
+                "rating_reliability_override": float(external_seed["reliability"]),
+                "rating_source": external_seed["source"],
+                "rating_as_of": seed_date,
+            }, "external_reference_seed"
+
         override = current_overrides.get(team_key) or core_current_overrides.get(display_core)
         known_leagues = set((data.get("league_offsets") or {}).keys())
         known_leagues.update(
