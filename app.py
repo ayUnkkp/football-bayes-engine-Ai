@@ -9826,11 +9826,29 @@ async def execute_single_match_update(
         elif narrative_mode == "LINEUP":
             meta_payload["auto_dedupe_key"] = "prematch_lineup"
         elif narrative_mode == "PREMATCH_CYCLE":
-            # Stable per-match six-hour window anchored to kickoff. Unlike
-            # latest-snapshot timestamps, this advances even if a worker reads a
-            # stale snapshot cache, while duplicate ticks in one window share a key.
-            cycle_index = int((ko_dt - now_utc).total_seconds() // (6 * 3600))
-            meta_payload["auto_dedupe_key"] = f"prematch_cycle:{cycle_index}"
+            # Anchor cycle numbers to the first automatic prematch snapshot,
+            # not to kickoff-time buckets. The scheduler triggers six hours after
+            # the previous snapshot; kickoff-anchored buckets can still be the
+            # same at that instant and falsely suppress a valid refresh.
+            initial_prematch_at = None
+            for _prematch_snap in prematch_auto_snaps:
+                _prematch_meta = get_snap_meta(_prematch_snap)
+                if (
+                    _prematch_meta.get("narrative_mode") == "PREMATCH_INITIAL"
+                    or "赛前初盘" in str(_prematch_snap.get("stage_label") or "")
+                ):
+                    initial_prematch_at = _parse_iso_utc(
+                        str(_prematch_snap.get("created_at") or "")
+                    )
+                    if initial_prematch_at is not None:
+                        break
+            if initial_prematch_at is None:
+                initial_prematch_at = latest_prematch_at or now_utc
+            cycle_index = max(
+                1, int(max(0.0, (now_utc - initial_prematch_at).total_seconds()) // (6 * 3600))
+            )
+            # v2 deliberately avoids collisions with legacy kickoff-bucket keys.
+            meta_payload["auto_dedupe_key"] = f"prematch_cycle_v2:{cycle_index}"
         elif narrative_mode == "HALFTIME":
             # One automatic halftime report per match, protected across workers/restarts.
             meta_payload["auto_dedupe_key"] = "halftime"
