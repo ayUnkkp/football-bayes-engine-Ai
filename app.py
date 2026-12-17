@@ -8772,6 +8772,13 @@ async def execute_single_match_update(
         ),
         default=None,
     )
+    # Do not let a stale FINAL on one ESPN status layer stop the live poll
+    # while the other layer is already reporting second-half stoppage time.
+    if finished_candidate and live_candidate:
+        live_minute = parse_clock_info(live_candidate[2], "IN_PLAY")[0]
+        finished_phase = espn_match_phase(finished_candidate[2])
+        if finished_phase == "REGULAR" and live_minute > 90:
+            finished_candidate = None
     if finished_candidate:
         state_raw, detail_raw, status_obj = finished_candidate
         norm_status = "FINISHED"
@@ -11370,6 +11377,15 @@ def _minimal_scoreboard_state(ev: Dict[str, Any], league_cn: str, now_utc: datet
         ),
         default=None,
     )
+    # ESPN's event-level and competition-level status can briefly disagree.
+    # A stale POST/FINAL at 90' must not suppress a still-live second-half
+    # status carrying stoppage-time progress (90+). Keep polling until the
+    # provider's live clock has actually passed 90 or the final state catches up.
+    if finished and live_state:
+        live_minute = parse_clock_info(live_state[2], "IN_PLAY")[0]
+        finished_phase = espn_match_phase(finished[2])
+        if finished_phase == "REGULAR" and live_minute > 90:
+            finished = None
     if finished:
         status_obj = finished[2]
         norm_status = "FINISHED"
