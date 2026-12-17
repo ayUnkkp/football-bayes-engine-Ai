@@ -5902,7 +5902,10 @@ async def _refresh_ai_team_strength_estimates(
         try:
             raw, tag = await _call_gemini_once(client, prompt, False, 12.0)
             if raw:
-                cleaned = re.sub(r"^\s*```(?:json)?|\```\s*$", "", raw.strip(), flags=re.I)
+                cleaned = raw.strip()
+                if cleaned.startswith("```"):
+                    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
+                    cleaned = re.sub(r"\s*```$", "", cleaned).strip()
                 parsed = json.loads(cleaned)
                 if isinstance(parsed, dict):
                     parsed = parsed.get("teams") or parsed.get("estimates") or []
@@ -5954,8 +5957,8 @@ async def _refresh_ai_team_strength_estimates(
         if key:
             output[key] = row
             # Also register the legal-suffix-free key used by global_elo resolver.
-            core = re.sub(r"^(?:fc|cf|sc|afc)\\s+", "", key)
-            core = re.sub(r"\\s+(?:fc|cf|sc|afc|club)$", "", core)
+            core = re.sub(r"^(?:fc|cf|sc|afc)\s+", "", key)
+            core = re.sub(r"\s+(?:fc|cf|sc|afc|club)$", "", core)
             output[core] = row
     return output
 
