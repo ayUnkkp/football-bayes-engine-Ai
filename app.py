@@ -8822,6 +8822,18 @@ async def execute_single_match_update(
     home_membership = (home_identity or {}).get("membership") or {}
     away_membership = (away_identity or {}).get("membership") or {}
     prev_match = existing_matches.get(match_id)
+    if prev_match:
+        persisted_status = str(prev_match.get("status") or "").upper()
+        if (
+            norm_status == "SCHEDULED"
+            and persisted_status in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES", "FINISHED")
+        ):
+            norm_status = persisted_status
+        try:
+            home_score = max(int(home_score or 0), int(prev_match.get("home_score") or 0))
+            away_score = max(int(away_score or 0), int(prev_match.get("away_score") or 0))
+        except (TypeError, ValueError):
+            pass
     match_snaps = existing_snaps.get(match_id) or []
 
     last_snap = match_snaps[-1] if match_snaps else None
@@ -8955,7 +8967,25 @@ async def execute_single_match_update(
                 narrative_mode = "PREMATCH_6H"
 
         elif norm_status in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES"):
-            need_summary = True
+            live_minute, _live_clock_label = parse_clock_info(status_obj, norm_status)
+            last_live_minute = int(last_auto_snap.get("minute") or 0) if last_auto_snap else 0
+            latest_live_mode = str(get_snap_meta(last_snap).get("narrative_mode") or "").upper() if last_snap else ""
+            pending_live_nodes = [
+                node for node in periodic_nodes
+                if live_minute >= node and node not in completed_periodic_nodes
+            ]
+            kickoff_checkpoint_pending = latest_live_mode in (
+                "PREMATCH_INITIAL", "PREMATCH_6H", "PREMATCH_CYCLE", "PREMATCH_INTEL", "LINEUP"
+            )
+            late_live_node_pending = live_minute > 75 and live_minute != last_live_minute
+            halftime_pending = norm_status == "PAUSED" and "HALFTIME" not in completed_auto_modes
+            need_summary = (
+                not bool(last_snap)
+                or kickoff_checkpoint_pending
+                or bool(pending_live_nodes)
+                or late_live_node_pending
+                or halftime_pending
+            )
 
         elif norm_status == "FINISHED":
             if prev_match.get("status") != "FINISHED" or "FULLTIME" not in completed_auto_modes:
@@ -9077,6 +9107,189 @@ async def execute_single_match_update(
                             live_summary, home_team_id, home_team, away_team
                         )
 
+                        # Prefer the match-specific summary header over a lagging
+                        # league scoreboard and reconcile any goal already present
+                        # in ESPN's event feed before deciding whether AI is due.
+                        summary_header = live_summary.get("header") or {}
+                        summary_competitions = summary_header.get("competitions") or []
+                        summary_comp = (
+                            summary_competitions[0]
+                            if summary_competitions and isinstance(summary_competitions[0], dict)
+                            else None
+                        )
+                        if summary_comp:
+                            summary_event = {
+                                "id": clean_espn_id,
+                                "date": summary_header.get("date") or summary_comp.get("date") or match_date,
+                                "status": summary_header.get("status") or summary_comp.get("status") or {},
+                                "competitions": [summary_comp],
+                            }
+                            summary_state = _minimal_scoreboard_state(
+                                summary_event, league_cn, now_utc
+                            )
+                            if summary_state:
+                                summary_status = str(summary_state.get("status") or "SCHEDULED").upper()
+                                if (
+                                    summary_status != "SCHEDULED"
+                                    or norm_status not in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES")
+                                ):
+                                    norm_status = summary_status
+                                home_score = max(
+                                    int(home_score or 0),
+                                    int(summary_state.get("home_score") or 0),
+                                    int(prev_match.get("home_score") or 0),
+                                )
+                                away_score = max(
+                                    int(away_score or 0),
+                                    int(summary_state.get("away_score") or 0),
+                                    int(prev_match.get("away_score") or 0),
+                                )
+                                if int(summary_state.get("clock_minute") or 0) > minute_val:
+                                    minute_val = int(summary_state.get("clock_minute") or 0)
+                                    clock_label = str(summary_state.get("clock_label") or f"{minute_val}'")
+                                clock_seconds = max(
+                                    int(clock_seconds or 0),
+                                    int(summary_state.get("clock_seconds") or 0),
+                                    minute_val * 60,
+                                )
+                                summary_competitors = summary_comp.get("competitors") or []
+                                summary_home = next(
+                                    (c for c in summary_competitors if c.get("homeAway") == "home"),
+                                    summary_competitors[0] if summary_competitors else {},
+                                )
+                                summary_away = next(
+                                    (c for c in summary_competitors if c.get("homeAway") == "away"),
+                                    summary_competitors[1] if len(summary_competitors) > 1 else {},
+                                )
+                                score_breakdown = extract_match_score_breakdown(
+                                    summary_home, summary_away,
+                                    summary_header.get("status") or summary_comp.get("status") or status_obj,
+                                )
+
+                        # The event ledger can lead both the score and clock fields.
+                        live_score_evidence = live_events + events_from_snapshots(match_snaps)
+                        home_score, away_score = reconcile_score_from_events(
+                            home_score, away_score, live_score_evidence
+                        )
+                        home_score = max(home_score, int(prev_match.get("home_score") or 0))
+                        away_score = max(away_score, int(prev_match.get("away_score") or 0))
+                        reconciled_minute, reconciled_clock_label = reconcile_clock_from_events(
+                            minute_val, clock_label, live_score_evidence
+                        )
+                        if reconciled_minute > minute_val:
+                            minute_val = reconciled_minute
+                            clock_label = reconciled_clock_label or f"{minute_val}'"
+                            clock_seconds = max(int(clock_seconds or 0), minute_val * 60)
+                        clock_patch.update({
+                            "status": norm_status,
+                            "home_score": home_score,
+                            "away_score": away_score,
+                            "clock_minute": minute_val,
+                            "clock_label": clock_label,
+                            "clock_seconds": clock_seconds,
+                        })
+                        clock_patch.update(score_breakdown)
+
+                        # Match facts are written before the expensive model path.
+                        # A goal may have been stored by the fast lane already, so
+                        # compare against the latest prediction snapshot as well.
+                        snapshot_home_score = prev_meta.get("home_score")
+                        snapshot_away_score = prev_meta.get("away_score")
+                        if snapshot_home_score is None:
+                            snapshot_home_score = prev_match.get("home_score") or 0
+                        if snapshot_away_score is None:
+                            snapshot_away_score = prev_match.get("away_score") or 0
+                        try:
+                            snapshot_score_changed = (
+                                int(snapshot_home_score) != int(home_score)
+                                or int(snapshot_away_score) != int(away_score)
+                            )
+                        except (TypeError, ValueError):
+                            snapshot_score_changed = (
+                                (home_score, away_score) != (
+                                    int(prev_match.get("home_score") or 0),
+                                    int(prev_match.get("away_score") or 0),
+                                )
+                            )
+
+                        prev_seen_uids_light = set(prev_meta.get("seen_event_uids") or [])
+                        reported_event_keys_light = reported_event_identity_keys(match_snaps)
+                        newly_observed_light = [
+                            event for event in live_events
+                            if str(event.get("uid") or "") not in prev_seen_uids_light
+                            and event_identity_key(event) not in reported_event_keys_light
+                        ]
+                        historical_unreported_light = unreported_events_from_snapshots(match_snaps)
+                        light_event_candidates = {}
+                        for event in newly_observed_light + historical_unreported_light:
+                            identity = event_identity_key(event)
+                            if identity:
+                                light_event_candidates[identity] = event
+                        light_new_events = select_unseen_event_batch(
+                            list(light_event_candidates.values())
+                        )
+                        light_new_events.extend(synthesize_yellow_card_events(
+                            stats=live_stats,
+                            prev_meta=prev_meta,
+                            minute=minute_val,
+                            clock_label=clock_label,
+                            existing_events=light_new_events,
+                        ))
+
+                        last_light_minute = int(last_auto_snap.get("minute") or 0) if last_auto_snap else 0
+                        pending_light_nodes = [
+                            node for node in periodic_nodes
+                            if minute_val >= node and node not in completed_periodic_nodes
+                        ]
+                        latest_light_mode = str(get_snap_meta(last_snap).get("narrative_mode") or "").upper()
+                        live_phase_light = norm_status in ("IN_PLAY", "EXTRA_TIME", "PENALTIES")
+                        kickoff_light = live_phase_light and latest_light_mode in (
+                            "PREMATCH_INITIAL", "PREMATCH_6H", "PREMATCH_CYCLE", "PREMATCH_INTEL", "LINEUP"
+                        )
+                        second_half_light = (
+                            live_phase_light
+                            and minute_val >= 45
+                            and (
+                                str(prev_match.get("status") or "").upper() == "PAUSED"
+                                or ("HALFTIME" in completed_auto_modes and latest_light_mode == "HALFTIME")
+                            )
+                        )
+                        late_light = (
+                            live_phase_light
+                            and minute_val > 75
+                            and minute_val != last_light_minute
+                            and not pending_light_nodes
+                        )
+                        halftime_light = norm_status == "PAUSED" and "HALFTIME" not in completed_auto_modes
+                        status_changed_light = str(prev_match.get("status") or "").upper() != norm_status
+                        should_run_live_model = bool(
+                            light_new_events
+                            or snapshot_score_changed
+                            or kickoff_light
+                            or second_half_light
+                            or pending_light_nodes
+                            or late_light
+                            or halftime_light
+                            or (status_changed_light and norm_status == "FINISHED")
+                        )
+                        if norm_status == "FINISHED" and "FULLTIME" not in completed_auto_modes:
+                            need_summary = True
+                            trigger_reason = "赛后战术复盘与展望"
+                            narrative_mode = "FULLTIME"
+                        elif should_run_live_model:
+                            need_summary = True
+                            prefetched_summary = live_summary
+
+                        live_state_write = await client.patch(
+                            f"{SUPABASE_URL}/rest/v1/matches_history",
+                            params={"match_id": f"eq.{match_id}"},
+                            headers=supa_headers(),
+                            json=clock_patch,
+                        )
+                        live_state_write.raise_for_status()
+                        prev_match.update(clock_patch)
+                        update_cached_match_rows([{"match_id": match_id, **clock_patch}])
+
                         # A confirmed non-own goal must be represented by at least
                         # one SOT, even if ESPN's cumulative box score lags the event.
                         for side, side_key in (("h", "HOME"), ("a", "AWAY")):
@@ -9116,6 +9329,14 @@ async def execute_single_match_update(
                         for key in live_stat_keys:
                             if live_stats.get(key) is not None:
                                 latest_meta[key] = live_stats[key]
+                        latest_meta.update({
+                            "home_score": home_score,
+                            "away_score": away_score,
+                            "clock_minute": minute_val,
+                            "clock_label": clock_label,
+                            "clock_seconds": clock_seconds,
+                            "live_score_synced_at": now_utc.isoformat(),
+                        })
                         latest_meta["live_stats_updated_at"] = now_utc.isoformat()
                         latest_meta["live_stats_source"] = "ESPN"
                         latest_top_scores["_dfis_meta"] = latest_meta
@@ -9139,7 +9360,8 @@ async def execute_single_match_update(
                 print(f"[LIVE_STATS] refresh failed for {match_id}: {type(exc).__name__}: {exc}")
 
         if (
-            not is_manual_force
+            not need_summary
+            and not is_manual_force
             and norm_status == "FINISHED"
             and ratings_map is not None
             and prev_match
@@ -9192,7 +9414,8 @@ async def execute_single_match_update(
                 except Exception as exc:
                     print(f"[PLAYER_PERFORMANCE] final summary fetch failed for {match_id}: {type(exc).__name__}: {exc}")
             await persist_learned_match(client, prev_match, match_snaps, ratings_map)
-        return None
+        if not need_summary:
+            return None
 
     async def get_summary_json() -> Dict[str, Any]:
         if prefetched_summary is not None:
@@ -9554,7 +9777,17 @@ async def execute_single_match_update(
             int(prev_match.get("home_score") or 0),
             int(prev_match.get("away_score") or 0),
         )
-        score_changed = (home_score, away_score) != prev_score_pair
+        try:
+            snapshot_score_pair = (
+                int(prev_meta.get("home_score") if prev_meta.get("home_score") is not None else prev_score_pair[0]),
+                int(prev_meta.get("away_score") if prev_meta.get("away_score") is not None else prev_score_pair[1]),
+            )
+        except (TypeError, ValueError):
+            snapshot_score_pair = prev_score_pair
+        score_changed = (
+            (home_score, away_score) != prev_score_pair
+            or (home_score, away_score) != snapshot_score_pair
+        )
         status_changed = prev_match.get("status") != norm_status
         last_min = int(last_auto_snap.get("minute") or 0) if last_auto_snap else 0
         pending_periodic_nodes = [
@@ -11378,7 +11611,7 @@ async def _sync_active_match_facts() -> Dict[str, Any]:
                     kickoff = _parse_iso_utc(str(row.get("match_date") or ""), now_utc)
                     mins_to_ko = (kickoff - now_utc).total_seconds() / 60.0
                     is_active = status in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES")
-                    is_near_kickoff = status == "SCHEDULED" and -5.0 <= mins_to_ko <= 30.0
+                    is_near_kickoff = status == "SCHEDULED" and -90.0 <= mins_to_ko <= 30.0
                     if not (is_active or is_near_kickoff):
                         continue
                     last_at = _DFIS_FAST_LIVE_FACT_LAST_AT.get(match_id)
