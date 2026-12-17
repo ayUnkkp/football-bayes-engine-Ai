@@ -2803,6 +2803,15 @@
       if (mode === "LINEUP") {
         return { title: "📋 官方首发与替补深度战术前瞻", boxCls: "bg-indigo-950/30 border-indigo-500/35", titleCls: "text-indigo-300" };
       }
+      if (mode === "PREMATCH_INITIAL") {
+        return { title: "🧭 赛前完整前瞻", boxCls: "bg-cyan-950/25 border-cyan-500/30", titleCls: "text-cyan-300" };
+      }
+      if (mode === "PREMATCH_CYCLE") {
+        return { title: "🕕 赛前周期情报追踪", boxCls: "bg-cyan-950/25 border-cyan-500/30", titleCls: "text-cyan-300" };
+      }
+      if (mode === "PREMATCH_6H") {
+        return { title: "⏳ 赛前6小时情报校准", boxCls: "bg-cyan-950/25 border-cyan-500/30", titleCls: "text-cyan-300" };
+      }
       if (mode === "PREMATCH_INTEL") {
         return { title: "📡 赛前伤停与发布会动态解读", boxCls: "bg-cyan-950/25 border-cyan-500/30", titleCls: "text-cyan-300" };
       }
