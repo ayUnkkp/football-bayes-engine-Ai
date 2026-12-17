@@ -12743,12 +12743,26 @@ async def _run_tick_impl():
             prev = state_map.get(match_id) or {}
             status = str(state.get("status") or "").upper()
             prev_status = str(prev.get("status") or "").upper()
+            # The fast facts lane may already have written the new score into
+            # matches_history before this model scheduler runs. Compare against
+            # the last probability snapshot as well, or urgent goal updates lose
+            # their priority precisely because the lightweight lane did its job.
             score_changed = (
                 str(state.get("home_score")) != str(prev.get("home_score"))
                 or str(state.get("away_score")) != str(prev.get("away_score"))
             )
+            match_snaps = existing_snaps.get(match_id) or []
+            last_snap = match_snaps[-1] if match_snaps else None
+            last_meta = get_snap_meta(last_snap) if last_snap else {}
+            try:
+                snapshot_score_changed = (
+                    int(state.get("home_score") or 0) != int(last_meta.get("home_score"))
+                    or int(state.get("away_score") or 0) != int(last_meta.get("away_score"))
+                )
+            except (TypeError, ValueError):
+                snapshot_score_changed = bool(last_snap)
             status_changed = status != prev_status
-            if score_changed or status_changed:
+            if score_changed or snapshot_score_changed or status_changed:
                 return (0, match_id)
             if match_id in lineup_poll_ids:
                 return (1, match_id)
@@ -12818,14 +12832,29 @@ async def _run_tick_impl():
             if _match_update_gate.manual_pending:
                 return _yield_tick_for_manual_update()
             batch = live_due_ids[batch_start:batch_start + live_batch_size]
+            print("DFIS_LIVE_BATCH_START", {
+                "batch": batch_start // live_batch_size + 1,
+                "batch_size": len(batch),
+                "live_due_total": len(live_due_ids),
+                "match_ids": batch,
+            }, flush=True)
             batch_results = await asyncio.gather(*[
                 _run_one_live_match(match_id) for match_id in batch
             ])
+            batch_triggered = 0
+            batch_errors = 0
             for triggered, error in batch_results:
                 if triggered:
                     triggered_events.append(triggered)
+                    batch_triggered += 1
                 if error:
                     errors.append(error)
+                    batch_errors += 1
+            print("DFIS_LIVE_BATCH_DONE", {
+                "batch": batch_start // live_batch_size + 1,
+                "triggered": batch_triggered,
+                "errors": batch_errors,
+            }, flush=True)
 
         # Scheduled/finished work remains serialized: finished-match learning can
         # update shared rating state and must retain its established ordering.
