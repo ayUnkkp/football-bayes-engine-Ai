@@ -6973,6 +6973,65 @@ def compute_updated_ratings_pair(
     return h_rec, a_rec
 
 
+async def _promote_ai_estimate_after_real_learning(
+    client: httpx.AsyncClient,
+    records: List[Dict[str, Any]],
+) -> None:
+    """Replace a team's weak AI prior with its post-match DFIS learned strength."""
+    if not SUPABASE_URL.startswith("http"):
+        return
+    now = datetime.now(timezone.utc)
+    rows = []
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        name = str(rec.get("team_name") or "").strip()
+        try:
+            attack = float(rec.get("attack_strength") or 1.0)
+            defence_weakness = float(rec.get("defense_weakness") or 1.0)
+            learned = max(0, int(rec.get("matches_learned") or 0))
+            if not name or learned < 1 or attack <= 0 or defence_weakness <= 0:
+                continue
+            elo = 1500.0 + 400.0 * math.log10(math.sqrt(attack / defence_weakness))
+            elo = max(1050.0, min(1950.0, elo))
+            rows.append({
+                "team_key": normalize_team_key(name),
+                "team_name": name,
+                "competition": str(rec.get("league") or ""),
+                "elo_rating": round(elo, 1),
+                "confidence": round(min(0.60, 0.30 + 0.03 * min(learned, 10)), 3),
+                "source": "dfis_learned_override",
+                "model": "DFIS-team-ratings-postmatch",
+                "evidence": {
+                    "matches_learned": learned,
+                    "attack_strength": round(attack, 4),
+                    "defense_weakness": round(defence_weakness, 4),
+                    "supersedes_ai_prior": True,
+                },
+                "as_of": now.isoformat(),
+                "updated_at": now.isoformat(),
+                "expires_at": (now + timedelta(days=3650)).isoformat(),
+            })
+        except (TypeError, ValueError, OverflowError):
+            continue
+    if not rows:
+        return
+    try:
+        resp = await client.post(
+            f"{SUPABASE_URL}/rest/v1/dfis_ai_team_strength_estimates",
+            params={"on_conflict":"team_key"},
+            headers={**supa_headers(), "Prefer":"resolution=merge-duplicates,return=minimal"},
+            json=rows,
+        )
+        resp.raise_for_status()
+        print("DFIS_AI_ELO_PROMOTED_TO_LEARNED", {
+            "count":len(rows), "teams":[r["team_name"] for r in rows],
+            "samples":[r["evidence"]["matches_learned"] for r in rows],
+        }, flush=True)
+    except Exception as exc:
+        print("DFIS_AI_ELO_PROMOTION_FAILED", type(exc).__name__, str(exc)[:180], flush=True)
+
+
 async def persist_match_feature_archive(
     client: httpx.AsyncClient,
     match_row: Dict[str, Any],
@@ -7551,6 +7610,9 @@ async def persist_learned_match(
         }
     ratings_map[home_team] = h_rec
     ratings_map[away_team] = a_rec
+    # The transactional team_ratings write is authoritative. Mirror the
+    # learned values over any cached AI-only seed as a durable promotion.
+    await _promote_ai_estimate_after_real_learning(client, [h_rec, a_rec])
     match_row["is_learned"] = True
 
     return {
