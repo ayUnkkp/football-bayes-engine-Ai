@@ -7947,11 +7947,20 @@ def estimate_base_lambdas(
     away_lineup_known = _confirmed_lineup_evidence(
         context_result.get("away_lineup_context") or {}
     )
-    # Two verified XIs give stronger matchup-specific evidence than one.
-    lineup_evidence = (
-        0.78 if home_lineup_known and away_lineup_known
-        else (0.48 if home_lineup_known or away_lineup_known else 0.0)
-    )
+    # Merely receiving two complete XIs is not evidence that the weaker
+    # club is stronger. Only the measured *directional quality difference*
+    # may modestly increase confidence in the pre-match goal-difference signal.
+    # This prevents lineup confirmation from weakening a verified tier/Elo
+    # prior when the actual player-quality evidence is neutral or unavailable.
+    lineup_evidence = 0.0
+    if home_lineup_known and away_lineup_known:
+        home_lineup_factor = float(context_result.get("home_lineup_factor") or 1.0)
+        away_lineup_factor = float(context_result.get("away_lineup_factor") or 1.0)
+        lineup_direction_strength = abs(math.log(
+            clamp(home_lineup_factor, 0.90, 1.10)
+            / clamp(away_lineup_factor, 0.90, 1.10)
+        ))
+        lineup_evidence = min(0.25, 1.25 * lineup_direction_strength)
     injury_result = context_result.get("injury_context") or {}
     injury_evidence = 0.45 if injury_result.get("applied") else 0.0
     base_goal_diff_confidence = max(
