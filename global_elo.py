@@ -47,15 +47,15 @@ ELO_VERSION = "DFIS-global-elo-v13-external-reference-seeds"
 # history is ingested. Values are intentionally source-specific (not mixed
 # with other providers' incompatible Elo scales).
 EXTERNAL_ELO_REFERENCE_SEEDS = {
-    normalize_team_identity_key("FC Midtjylland"): {
+    "midtjylland": {
         "rating": 1598.0, "as_of": "2026-12-10T23:59:59+00:00",
         "reliability": 0.45, "source": "euroranking_2026-12-10",
     },
-    normalize_team_identity_key("Hajduk Split"): {
+    "hajduk split": {
         "rating": 1488.0, "as_of": "2026-12-10T23:59:59+00:00",
         "reliability": 0.45, "source": "euroranking_2026-12-10",
     },
-    normalize_team_identity_key("HNK Hajduk Split"): {
+    "hnk hajduk split": {
         "rating": 1488.0, "as_of": "2026-12-10T23:59:59+00:00",
         "reliability": 0.45, "source": "euroranking_2026-12-10",
     },
