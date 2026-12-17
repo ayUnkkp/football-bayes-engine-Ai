@@ -9574,6 +9574,74 @@ async def execute_single_match_update(
 
     all_events = extract_concrete_events(summary_data, home_team_id, home_team, away_team)
 
+    # A match-specific summary can be fresher than the league scoreboard used
+    # to build this tick's event record. Reconcile its competition score/clock
+    # before model inputs are created, so the scoreline matrix never starts from
+    # a stale 0-0 when ESPN summary already reports a goal.
+    summary_header = summary_data.get("header") or {}
+    summary_competitions = summary_header.get("competitions") or []
+    summary_comp = (
+        summary_competitions[0]
+        if summary_competitions and isinstance(summary_competitions[0], dict)
+        else None
+    )
+    if summary_comp:
+        summary_event = {
+            "id": clean_espn_id,
+            "date": summary_header.get("date") or summary_comp.get("date") or match_date,
+            "status": summary_header.get("status") or summary_comp.get("status") or {},
+            "competitions": [summary_comp],
+        }
+        summary_state = _minimal_scoreboard_state(summary_event, league_cn, now_utc)
+        if summary_state:
+            summary_status = str(summary_state.get("status") or "SCHEDULED").upper()
+            if (
+                summary_status != "SCHEDULED"
+                or norm_status not in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES", "FINISHED")
+            ):
+                norm_status = summary_status
+            home_score = max(
+                int(home_score or 0),
+                int(summary_state.get("home_score") or 0),
+                int(prev_match.get("home_score") or 0),
+            )
+            away_score = max(
+                int(away_score or 0),
+                int(summary_state.get("away_score") or 0),
+                int(prev_match.get("away_score") or 0),
+            )
+            if int(summary_state.get("clock_minute") or 0) > minute_val:
+                minute_val = int(summary_state.get("clock_minute") or 0)
+                clock_label = str(summary_state.get("clock_label") or f"{minute_val}'")
+            clock_seconds = max(
+                int(clock_seconds or 0),
+                int(summary_state.get("clock_seconds") or 0),
+                minute_val * 60,
+            )
+            summary_competitors = summary_comp.get("competitors") or []
+            summary_home = next(
+                (c for c in summary_competitors if c.get("homeAway") == "home"),
+                summary_competitors[0] if summary_competitors else {},
+            )
+            summary_away = next(
+                (c for c in summary_competitors if c.get("homeAway") == "away"),
+                summary_competitors[1] if len(summary_competitors) > 1 else {},
+            )
+            if summary_home and summary_away:
+                score_breakdown = extract_match_score_breakdown(
+                    summary_home, summary_away,
+                    summary_header.get("status") or summary_comp.get("status") or status_obj,
+                )
+            clock_patch.update({
+                "status": norm_status,
+                "home_score": home_score,
+                "away_score": away_score,
+                "clock_minute": minute_val,
+                "clock_label": clock_label,
+                "clock_seconds": clock_seconds,
+            })
+            clock_patch.update(score_breakdown)
+
     # ESPN's summary keyEvents may advance before header.competitions score/clock.
     # A credited goal/event clock is a lower bound: never let the visible match row
     # remain behind an already-observed goal or card in the same provider payload.
@@ -12159,6 +12227,33 @@ async def _run_tick_impl():
         for match_id, item in event_records.items():
             state = item["state"]
             prev = state_map.get(match_id)
+            if prev:
+                previous_status = str(prev.get("status") or "").upper()
+                incoming_status = str(state.get("status") or "").upper()
+                if (
+                    incoming_status == "SCHEDULED"
+                    and previous_status in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES", "FINISHED")
+                ):
+                    state["status"] = previous_status
+                try:
+                    state["home_score"] = max(
+                        int(state.get("home_score") or 0),
+                        int(prev.get("home_score") or 0),
+                    )
+                    state["away_score"] = max(
+                        int(state.get("away_score") or 0),
+                        int(prev.get("away_score") or 0),
+                    )
+                    state["clock_minute"] = max(
+                        int(state.get("clock_minute") or 0),
+                        int(prev.get("clock_minute") or 0),
+                    )
+                    state["clock_seconds"] = max(
+                        int(state.get("clock_seconds") or 0),
+                        int(prev.get("clock_seconds") or 0),
+                    )
+                except (TypeError, ValueError):
+                    pass
             status = state["status"]
             if not prev:
                 full_due_ids.add(match_id)
