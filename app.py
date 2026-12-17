@@ -728,8 +728,6 @@ async def _resolve_espn_team_identity(
                     insert_response.raise_for_status()
                     return None
 
-        if team_created_now and not record.get("identity_conflict"):
-            record["team_created"] = True
         _TEAM_PROVIDER_IDENTITY_CACHE[cache_key] = (
             now + (_TEAM_PROVIDER_IDENTITY_CACHE_TTL if not record.get("identity_conflict")
                    else timedelta(minutes=10)),
@@ -751,7 +749,7 @@ async def _resolve_espn_team_identity(
                 "identity_method": str(record.get("identity_method") or ""),
                 "canonical_name": canonical,
             }
-    if record.get("team_created"):
+    if team_created_now and not record.get("identity_conflict"):
         # Newly discovered fixture clubs must enter the Elo universe without
         # waiting for a finished match or the next nightly full refresh.
         global _GLOBAL_ELO_DIRTY_AT
