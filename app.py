@@ -52,7 +52,7 @@ from update_priority import ManualPriorityGate
 from player_performance import extract_player_match_performances, build_archived_player_profiles
 from global_elo import (build_global_elo_ratings, apply_global_elo_lambda_adjustment,
                         build_team_record_lookup, merge_external_elo_results, normalize_history_elo_results,
-                        normalize_team_key,
+                        normalize_team_key, global_elo_cache_needs_refresh,
                         team_strength_factor_from_elo, historical_match_snapshot_key)
 from opponent_learning import build_opponent_strength_context, condition_process_evidence
 from tactical_matchup import build_tactical_matchup_context, build_tactical_matchup_learning_record
@@ -186,8 +186,11 @@ _INJURY_REPORT_CACHE_TTL = timedelta(minutes=15)
 _GLOBAL_ELO_CACHE: Optional[Dict[str, Any]] = None
 _GLOBAL_ELO_CACHE_AT: Optional[datetime] = None
 _GLOBAL_ELO_CACHE_RETRY_AT: Optional[datetime] = None
+_GLOBAL_ELO_DIRTY_AT: Optional[datetime] = None
 _GLOBAL_ELO_CACHE_LOCK = asyncio.Lock()
 _GLOBAL_ELO_TIMEZONE = ZoneInfo("Europe/Rome")
+_GLOBAL_ELO_CACHE_TTL = timedelta(days=1)
+_GLOBAL_ELO_REFRESH_DEBOUNCE = timedelta(minutes=5)
 # Avoid hammering Supabase on every prediction if a cache rebuild temporarily fails.
 _GLOBAL_ELO_CACHE_RETRY_DELAY = timedelta(minutes=5)
 
@@ -1108,6 +1111,30 @@ async def sync_finished_match_to_canonical_table(
             if value is not None:
                 patch_body[field] = int(value)
 
+        # Detect a genuinely new/changed final result before writing. The tick
+        # revisits finished fixtures, so an unconditional dirty mark would keep
+        # resetting the debounce and prevent Elo from ever rebuilding.
+        current_resp = await client.get(
+            f"{SUPABASE_URL}/rest/v1/matches",
+            params={
+                "select": "match_id,status,home_score,away_score",
+                "match_id": f"eq.{canonical_id}",
+                "limit": "1",
+            },
+            headers=supa_headers(),
+        )
+        current_resp.raise_for_status()
+        current_rows = current_resp.json()
+        current_row = current_rows[0] if current_rows else {}
+        changed_result = (
+            str(current_row.get("status") or "").casefold() != "finished"
+            or any(
+                patch_body.get(field) is not None
+                and current_row.get(field) != patch_body.get(field)
+                for field in ("home_score", "away_score")
+            )
+        )
+
         match_resp = await client.patch(
             f"{SUPABASE_URL}/rest/v1/matches",
             params={"match_id": f"eq.{canonical_id}"},
@@ -1122,16 +1149,16 @@ async def sync_finished_match_to_canonical_table(
                 "canonical_match_id": canonical_id,
                 "provider_match_id": provider_match_id,
             }
-        # The normalized finished result is an Elo training input. Mark the
-        # process cache dirty only after the database confirms this write.
-        # New canonical results are picked up by the next daily Elo refresh;
-        # do not replay the full historical dataset during active match polling.
+        if changed_result:
+            global _GLOBAL_ELO_DIRTY_AT
+            _GLOBAL_ELO_DIRTY_AT = datetime.now(timezone.utc)
         return {
             "status": "synced",
             "canonical_match_id": canonical_id,
             "provider_match_id": provider_match_id,
             "home_score": patch_body.get("home_score"),
             "away_score": patch_body.get("away_score"),
+            "elo_result_changed": changed_result,
         }
     except Exception as exc:
         # Keep canonical mirroring best-effort so team and player learning
@@ -7586,11 +7613,14 @@ async def load_global_elo_ratings(
     def refresh_due(now: datetime) -> bool:
         if _GLOBAL_ELO_CACHE_RETRY_AT is not None and now < _GLOBAL_ELO_CACHE_RETRY_AT:
             return False
-        if _GLOBAL_ELO_CACHE is None or _GLOBAL_ELO_CACHE_AT is None:
-            return True
-        # The nightly job itself is the once-per-day gate. A forced refresh
-        # must also rebuild when the process cache was warmed earlier that day.
-        return bool(force_refresh)
+        return bool(force_refresh) or global_elo_cache_needs_refresh(
+            now_utc=now,
+            cache_at=_GLOBAL_ELO_CACHE_AT,
+            dirty_at=_GLOBAL_ELO_DIRTY_AT,
+            retry_at=_GLOBAL_ELO_CACHE_RETRY_AT,
+            ttl=_GLOBAL_ELO_CACHE_TTL,
+            debounce=_GLOBAL_ELO_REFRESH_DEBOUNCE,
+        )
 
     now_utc = datetime.now(timezone.utc)
     if not refresh_due(now_utc):
@@ -7648,7 +7678,10 @@ async def load_global_elo_ratings(
                 "status": "eq.FINISHED",
                 "home_score": "not.is.null",
                 "away_score": "not.is.null",
-                "match_date": f"lt.{now_utc.date().isoformat()}T00:00:00+00:00",
+                # Only FINISHED rows with final scores are included, so today's
+                # completed fixtures are safe to absorb immediately. Excluding
+                # the whole current UTC date delayed every same-day Elo update.
+                "match_date": f"lt.{now_utc.isoformat()}",
                 "order": "match_date.asc,match_id.asc",
                 "limit": str(page_size),
                 "offset": str(offset),
@@ -7909,6 +7942,7 @@ async def load_global_elo_ratings(
                 _GLOBAL_ELO_CACHE = built
                 _GLOBAL_ELO_CACHE_AT = datetime.now(timezone.utc)
                 _GLOBAL_ELO_CACHE_RETRY_AT = None
+                _GLOBAL_ELO_DIRTY_AT = None
                 print("DFIS_GLOBAL_ELO_READY", {
                     "matches": built.get("matches_used"),
                     "teams": built.get("rated_teams"),
