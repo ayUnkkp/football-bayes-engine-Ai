@@ -1091,7 +1091,44 @@ def apply_global_elo_lambda_adjustment(
             or core_team_lookup.get(display_core)
         )
         if isinstance(record, dict):
-            return record, "global_elo"
+            try:
+                has_history = int(record.get("matches") or 0) > 0 and bool(record.get("last_match_at"))
+            except (TypeError, ValueError):
+                has_history = False
+            if has_history:
+                return record, "global_elo"
+            # A registry-only team is not a historical 1500-rated club. Prefer
+            # a dated external reference when available; otherwise attach a
+            # low-confidence competition prior so every newly discovered
+            # schedule participant can enter the model immediately.
+            external_seed = EXTERNAL_ELO_REFERENCE_SEEDS.get(display_core)
+            if external_seed is not None:
+                seed_date = external_seed["as_of"]
+                return {
+                    "name": display_name,
+                    "rating": float(external_seed["rating"]),
+                    "team_rating": float(external_seed["rating"]),
+                    "league": current_override_for(display_name) or "",
+                    "matches": 0,
+                    "last_match_at": seed_date,
+                    "league_last_match_at": None,
+                    "rating_reliability_override": float(external_seed["reliability"]),
+                    "rating_source": external_seed["source"],
+                    "rating_as_of": seed_date,
+                }, "external_reference_seed"
+            league = current_override_for(display_name) or ""
+            league_offset = _number((data.get("league_offsets") or {}).get(league)) or 0.0
+            return {
+                "name": display_name,
+                "rating": DEFAULT_ELO + league_offset,
+                "team_rating": DEFAULT_ELO,
+                "league": league,
+                "matches": 0,
+                "last_match_at": None,
+                "league_last_match_at": None,
+                "rating_reliability_override": 0.20 if league else 0.10,
+                "rating_source": "new_schedule_team_competition_prior",
+            }, "new_schedule_team_competition_prior"
         proxy = local_proxy_record(team_key, display_name)
         if proxy is not None:
             return proxy, "local_attack_defence_proxy"
@@ -1380,10 +1417,10 @@ def apply_global_elo_lambda_adjustment(
                 and not same_country_tier_proxy_pair
                 and not historical_cross_league_pair
                 and not network_connected
-                and not (
-                    home_record_source == "external_reference_seed"
-                    and away_record_source == "external_reference_seed"
-                )
+                and home_record_source != "new_schedule_team_competition_prior"
+                and away_record_source != "new_schedule_team_competition_prior"
+                and home_record_source != "external_reference_seed"
+                and away_record_source != "external_reference_seed"
             ):
                 return unchanged(
                     "cross_league_network_disconnected",
@@ -1467,11 +1504,13 @@ def apply_global_elo_lambda_adjustment(
         cross_confidence_source = "connected_team_match_network"
     elif (
         home_record_source == "external_reference_seed"
-        and away_record_source == "external_reference_seed"
+        or away_record_source == "external_reference_seed"
+        or home_record_source == "new_schedule_team_competition_prior"
+        or away_record_source == "new_schedule_team_competition_prior"
     ):
         weakest_link_count = 0
-        cross_confidence = 0.45
-        cross_confidence_source = "dated_external_reference_elo"
+        cross_confidence = 0.30
+        cross_confidence_source = "low_confidence_new_schedule_team_prior"
     else:
         weakest_link_count = 0
         cross_confidence = 1.0
