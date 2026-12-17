@@ -12758,8 +12758,78 @@ async def _run_tick_impl():
                 return (3, match_id)
             return (4, match_id)
 
-        # A queued manual request takes over after the current match completes.
-        for match_id in sorted(full_due_ids, key=_due_match_priority):
+        # Live fixtures must not be processed one-by-one: a busy slate of 15-25
+        # simultaneous matches otherwise makes the first match wait behind every
+        # earlier model/summary call and pushes the 15-minute checkpoints past due.
+        # Run only live fixtures in small bounded batches. Each match gets isolated
+        # control/snapshot dictionaries; the active model inputs are read-only here.
+        ordered_due_ids = sorted(full_due_ids, key=_due_match_priority)
+        live_due_ids = [
+            match_id for match_id in ordered_due_ids
+            if str(((event_records.get(match_id) or {}).get("state") or {}).get("status") or "").upper()
+            in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES")
+        ]
+        non_live_due_ids = [match_id for match_id in ordered_due_ids if match_id not in set(live_due_ids)]
+
+        async def _run_one_live_match(match_id: str):
+            item = event_records.get(match_id)
+            if not item:
+                return None, None
+            try:
+                local_matches = (
+                    {match_id: dict(existing_matches[match_id])}
+                    if match_id in existing_matches else {}
+                )
+                local_snaps = {
+                    match_id: [dict(snap) for snap in (existing_snaps.get(match_id) or [])]
+                }
+                triggered = await execute_single_match_update(
+                    client=client,
+                    now_utc=now_utc,
+                    league_slug=item["league_slug"],
+                    league_cn=item["league_cn"],
+                    ev=item["event"],
+                    prefetched_summary=lineup_summary_cache.get(match_id),
+                    existing_matches=local_matches,
+                    existing_snaps=local_snaps,
+                    is_manual_force=False,
+                    override_mode=None,
+                    ratings_map=ratings_map,
+                    force_lineup_poll=(match_id in lineup_poll_ids),
+                )
+                logo_patch = {
+                    key: item["state"][key]
+                    for key in ("home_logo_url", "away_logo_url", "league_logo_url")
+                    if item.get("state", {}).get(key)
+                }
+                if logo_patch:
+                    logo_resp = await client.patch(
+                        f"{SUPABASE_URL}/rest/v1/matches_history?match_id=eq.{match_id}",
+                        headers=supa_headers(),
+                        json=logo_patch,
+                    )
+                    logo_resp.raise_for_status()
+                return triggered, None
+            except Exception as exc:
+                return None, f"event {match_id} err: {type(exc).__name__}: {exc}"
+
+        live_batch_size = 4
+        for batch_start in range(0, len(live_due_ids), live_batch_size):
+            if _match_update_gate.manual_pending:
+                return _yield_tick_for_manual_update()
+            batch = live_due_ids[batch_start:batch_start + live_batch_size]
+            batch_results = await asyncio.gather(*[
+                _run_one_live_match(match_id) for match_id in batch
+            ])
+            for triggered, error in batch_results:
+                if triggered:
+                    triggered_events.append(triggered)
+                if error:
+                    errors.append(error)
+
+        # Scheduled/finished work remains serialized: finished-match learning can
+        # update shared rating state and must retain its established ordering.
+        for match_id in non_live_due_ids:
             if _match_update_gate.manual_pending:
                 return _yield_tick_for_manual_update()
             item = event_records.get(match_id)
