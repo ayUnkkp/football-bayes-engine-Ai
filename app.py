@@ -9330,13 +9330,21 @@ async def execute_single_match_update(
                         for key in live_stat_keys:
                             if live_stats.get(key) is not None:
                                 latest_meta[key] = live_stats[key]
+                        # Preserve the last model snapshot's score baseline when a
+                        # score change has already scheduled a full live-model update.
+                        # Writing the new score into this old snapshot here would make
+                        # the main pipeline believe the score had not changed, silently
+                        # swallowing the goal-triggered report.
+                        if not snapshot_score_changed:
+                            latest_meta.update({
+                                "home_score": home_score,
+                                "away_score": away_score,
+                                "live_score_synced_at": now_utc.isoformat(),
+                            })
                         latest_meta.update({
-                            "home_score": home_score,
-                            "away_score": away_score,
                             "clock_minute": minute_val,
                             "clock_label": clock_label,
                             "clock_seconds": clock_seconds,
-                            "live_score_synced_at": now_utc.isoformat(),
                         })
                         latest_meta["live_stats_updated_at"] = now_utc.isoformat()
                         latest_meta["live_stats_source"] = "ESPN"
