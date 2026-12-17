@@ -5018,7 +5018,20 @@ async def fetch_team_recent_form(
                     return slg, [], schedule_team_id, roster_verified
                 payload = resp.json()
                 events = payload.get("events") or []
-                _TEAM_SCHEDULE_CACHE[cache_key] = (now_utc, events)
+                # Never cache an empty schedule response. ESPN can briefly return
+                # HTTP 200 with an empty events array during feed propagation;
+                # caching that response suppresses all recent-form evidence for
+                # the full cache TTL and makes unrelated fixtures collapse to
+                # identical league-average lambdas. A later match refresh should
+                # retry the provider instead of treating "empty" as authoritative.
+                if events:
+                    _TEAM_SCHEDULE_CACHE[cache_key] = (now_utc, events)
+                else:
+                    print(
+                        "[RECENT_FORM_EMPTY_SCHEDULE]",
+                        {"league": slg, "team_id": schedule_team_id,
+                         "team": team_name, "cache_skipped": True},
+                    )
                 if len(_TEAM_SCHEDULE_CACHE) > 2000:
                     stale_keys = [
                         key for key, (cached_at, _) in _TEAM_SCHEDULE_CACHE.items()
