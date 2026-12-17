@@ -843,7 +843,7 @@
       let offset = 0;
       while (true) {
         const url = `${SUPABASE_URL}/rest/v1/${table}?select=${encodeURIComponent(select)}&order=${encodeURIComponent(order)}&limit=${pageSize}&offset=${offset}`;
-        const response = await fetch(url, { headers: headersSupa() });
+        const response = await fetch(url, { headers: { ...headersSupa(), "Cache-Control": "no-cache" }, cache: "no-store" });
         if (!response.ok) throw new Error(`${table} HTTP ${response.status}`);
         const page = await response.json();
         if (!Array.isArray(page) || page.length === 0) break;
