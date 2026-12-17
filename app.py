@@ -5821,6 +5821,145 @@ async def _call_gemini_once(
     return None, last_err
 
 
+async def _refresh_ai_team_strength_estimates(
+    client: httpx.AsyncClient,
+    built_elo: Dict[str, Any],
+    team_rows: List[Dict[str, Any]],
+    competition_rows: List[Dict[str, Any]],
+) -> Dict[str, Dict[str, Any]]:
+    """Load persistent AI priors and estimate only new teams in upcoming fixtures.
+
+    Runs only when the global Elo cache is rebuilt (cold start/nightly), never
+    in the synchronous per-match prediction path. Gemini is called at most once
+    per refresh, with a small bounded batch; cached estimates are reused.
+    """
+    if not SUPABASE_URL.startswith("http"):
+        return {}
+    table_url = f"{SUPABASE_URL}/rest/v1/dfis_ai_team_strength_estimates"
+    now = datetime.now(timezone.utc)
+    cached: Dict[str, Dict[str, Any]] = {}
+    try:
+        cached_resp = await client.get(
+            table_url,
+            params={"select":"team_key,team_name,elo_rating,confidence,source,model,evidence,as_of,expires_at",
+                    "expires_at":f"gt.{now.isoformat()}","limit":"1500"},
+            headers=supa_headers(),
+        )
+        if cached_resp.status_code == 200:
+            for row in cached_resp.json():
+                key = normalize_team_key(row.get("team_name") or row.get("team_key"))
+                if key:
+                    cached[key] = row
+    except Exception as exc:
+        print("DFIS_AI_ELO_CACHE_READ_FAILED", type(exc).__name__, flush=True)
+
+    team_by_id = {str(r.get("team_id")): str(r.get("canonical_name") or "").strip()
+                  for r in team_rows if r.get("team_id") and r.get("canonical_name")}
+    comp_by_id = {str(r.get("competition_id")): str(r.get("canonical_name") or "").strip()
+                  for r in competition_rows if r.get("competition_id")}
+    try:
+        fixture_resp = await client.get(
+            f"{SUPABASE_URL}/rest/v1/matches",
+            params={"select":"kickoff_at,home_team_id,away_team_id,competition_id,status",
+                    "kickoff_at":f"gte.{now.isoformat()}",
+                    "status":"in.(scheduled,not_started,NS)",
+                    "order":"kickoff_at.asc","limit":"160"},
+            headers=supa_headers(),
+        )
+        fixtures = fixture_resp.json() if fixture_resp.status_code == 200 else []
+    except Exception as exc:
+        fixtures = []
+        print("DFIS_AI_ELO_FIXTURE_READ_FAILED", type(exc).__name__, flush=True)
+
+    upcoming: Dict[str, str] = {}
+    elo_teams = built_elo.get("teams") or {}
+    for fixture in fixtures if isinstance(fixtures, list) else []:
+        comp = comp_by_id.get(str(fixture.get("competition_id")), "")
+        for side in ("home", "away"):
+            name = team_by_id.get(str(fixture.get(f"{side}_team_id")), "")
+            if not name:
+                continue
+            key = normalize_team_key(name)
+            existing = elo_teams.get(key) or {}
+            if int(existing.get("matches") or 0) > 0 or key in cached:
+                continue
+            upcoming.setdefault(name, comp)
+    # Only one bounded Gemini call per global-Elo refresh; no fan-out per match.
+    candidates = list(upcoming.items())[:10]
+    if candidates and GEMINI_API_KEY:
+        prompt = (
+            "Estimate independent current club football strength for the teams below. "
+            "Return ONLY valid JSON array: [{team_name,elo_rating,confidence,evidence}]. "
+            "Use one consistent global club-Elo-like scale centered at 1500; stronger "
+            "clubs higher, weaker lower. Consider current competitive level, known "
+            "club stature and league. Do not infer strength from home/away or opponent. "
+            "If evidence is weak, keep rating near 1500 and confidence <=0.20. "
+            "Confidence must be 0.05-0.55 because this is an initial AI prior, not verified "
+            "match history. Elo rating must be 1050-1950. Do not invent recent results. "
+            "Evidence must be a short uncertainty-aware explanation. Teams: "
+            + json.dumps([{"team_name":n,"competition":c} for n,c in candidates], ensure_ascii=False)
+        )
+        try:
+            raw, tag = await _call_gemini_once(client, prompt, False, 12.0)
+            if raw:
+                cleaned = re.sub(r"^\s*```(?:json)?|\```\s*$", "", raw.strip(), flags=re.I)
+                parsed = json.loads(cleaned)
+                if isinstance(parsed, dict):
+                    parsed = parsed.get("teams") or parsed.get("estimates") or []
+                allowed = {normalize_team_key(n): c for n,c in candidates}
+                upserts = []
+                for item in parsed if isinstance(parsed, list) else []:
+                    if not isinstance(item, dict):
+                        continue
+                    name = str(item.get("team_name") or "").strip()
+                    key = normalize_team_key(name)
+                    if key not in allowed:
+                        continue
+                    try:
+                        rating = max(1050.0, min(1950.0, float(item.get("elo_rating"))))
+                        confidence = max(0.05, min(0.55, float(item.get("confidence") or 0.15)))
+                    except (TypeError, ValueError):
+                        continue
+                    row = {
+                        "team_key": key, "team_name": name,
+                        "competition": allowed[key], "elo_rating": round(rating, 1),
+                        "confidence": round(confidence, 3), "source": "gemini_ai_estimate",
+                        "model": GEMINI_PRIMARY_MODEL,
+                        "evidence": {"summary": str(item.get("evidence") or "")[:500], "response_tag":tag},
+                        "as_of": now.isoformat(),
+                        "updated_at": now.isoformat(),
+                        "expires_at": (now + timedelta(days=30)).isoformat(),
+                    }
+                    upserts.append(row)
+                    cached[key] = row
+                if upserts:
+                    write_resp = await client.post(
+                        table_url, params={"on_conflict":"team_key"},
+                        headers={**supa_headers(), "Prefer":"resolution=merge-duplicates,return=minimal"},
+                        json=upserts,
+                    )
+                    write_resp.raise_for_status()
+                    print("DFIS_AI_ELO_ESTIMATES_SAVED", {
+                        "count":len(upserts), "teams":[r["team_name"] for r in upserts],
+                        "model":GEMINI_PRIMARY_MODEL, "response_tag":tag,
+                    }, flush=True)
+            else:
+                print("DFIS_AI_ELO_ESTIMATES_SKIPPED", tag, flush=True)
+        except Exception as exc:
+            print("DFIS_AI_ELO_ESTIMATES_FAILED", type(exc).__name__, str(exc)[:180], flush=True)
+
+    output: Dict[str, Dict[str, Any]] = {}
+    for row in cached.values():
+        key = normalize_team_key(row.get("team_name") or row.get("team_key"))
+        if key:
+            output[key] = row
+            # Also register the legal-suffix-free key used by global_elo resolver.
+            core = re.sub(r"^(?:fc|cf|sc|afc)\\s+", "", key)
+            core = re.sub(r"\\s+(?:fc|cf|sc|afc|club)$", "", core)
+            output[core] = row
+    return output
+
+
 def _extract_prior_stage_digest(match_snaps: List[dict]) -> str:
     if not match_snaps:
         return "暂无历史阶段判断记录"
@@ -8125,6 +8264,9 @@ async def load_global_elo_ratings(
             built["history_source_available"] = history_source_available
             built["history_source_error"] = history_source_error
             built["external_merge"] = external_merge_stats
+            built["ai_team_strength_estimates"] = await _refresh_ai_team_strength_estimates(
+                client, built, team_rows, competition_rows
+            )
             if int(built.get("matches_used") or 0) > 0:
                 _GLOBAL_ELO_CACHE = built
                 _GLOBAL_ELO_CACHE_AT = datetime.now(timezone.utc)
