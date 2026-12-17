@@ -1438,6 +1438,8 @@ def apply_global_elo_lambda_adjustment(
                 and away_record_source != "new_schedule_team_competition_prior"
                 and home_record_source != "external_reference_seed"
                 and away_record_source != "external_reference_seed"
+                and home_record_source != "gemini_ai_estimate"
+                and away_record_source != "gemini_ai_estimate"
             ):
                 return unchanged(
                     "cross_league_network_disconnected",
