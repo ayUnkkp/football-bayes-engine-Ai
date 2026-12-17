@@ -2531,6 +2531,25 @@ def extract_concrete_events(
         elif "penalty" in type_text or "penalty" in low_raw:
             reason_text = raw_text or str(ev.get("shortText") or "").strip()
             reason_source = f"{type_text} {reason_text}".lower()
+            # A saved/missed penalty is the outcome of the kick, not the award
+            # of a penalty. Keep it as its own event so commentary and models
+            # do not describe a completed attempt as a newly awarded spot kick.
+            if "saved" in reason_source:
+                player = names[0] if names else "球员待确认"
+                parsed.append({
+                    "uid": ev_id, "type": "penalty_saved", "side_key": side_key,
+                    "clock": clock, "side": side, "player": player,
+                    "text_cn": f"🧤 {clock} [{side}] {player} 点球被扑出",
+                })
+                continue
+            if any(term in reason_source for term in ("missed", "off target", "wide", "hit the post")):
+                player = names[0] if names else "球员待确认"
+                parsed.append({
+                    "uid": ev_id, "type": "penalty_missed", "side_key": side_key,
+                    "clock": clock, "side": side, "player": player,
+                    "text_cn": f"❌ {clock} [{side}] {player} 点球罚失",
+                })
+                continue
             if "handball" in reason_source or "hand ball" in reason_source:
                 reason_category, reason_cn = "handball", "手球"
             elif any(term in reason_source for term in ("foul", "tripping", "holding", "pushing", "pushed", "pulled")):
@@ -13054,7 +13073,7 @@ async def _run_tick_impl():
         if deferred_live_due_ids:
             print("DFIS_LIVE_ROUTINE_DEFERRED", {
                 "deferred": len(deferred_live_due_ids),
-                "urgent_score_changes": len(urgent_live_due_ids),
+                "urgent_event_updates": len(urgent_live_due_ids),
                 "routine_processed": min(len(routine_live_due_ids), routine_live_budget),
             }, flush=True)
 
@@ -13106,6 +13125,10 @@ async def _run_tick_impl():
                 "batch_size": len(batch),
                 "live_due_total": len(live_due_ids),
                 "match_ids": batch,
+                "urgent_event_reasons": {
+                    match_id: live_event_probe_reasons[match_id]
+                    for match_id in batch if match_id in live_event_probe_reasons
+                },
             }, flush=True)
             batch_results = await asyncio.gather(*[
                 _run_one_live_match(match_id) for match_id in batch
