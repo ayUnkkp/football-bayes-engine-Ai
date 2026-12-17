@@ -2862,6 +2862,19 @@
 
       if (status === "IN_PLAY" || status === "EXTRA_TIME") {
         const totalSeconds = getLiveClockSeconds(match, now);
+
+        // Fail closed when the provider's live clock contradicts the fixture
+        // kickoff timestamp. A stale/mismatched elapsed value must never be
+        // rendered as a valid match minute (e.g. 56:25 three minutes after KO).
+        const wallElapsedSeconds = (now - kickoff.getTime()) / 1000;
+        const clockAheadSeconds = totalSeconds - Math.max(0, wallElapsedSeconds);
+        if (
+          wallElapsedSeconds < -120 ||
+          (wallElapsedSeconds >= 0 && clockAheadSeconds > 15 * 60)
+        ) {
+          return "时间同步中";
+        }
+
         const minute = Math.floor(totalSeconds / 60);
         const second = totalSeconds % 60;
         const label = String(match.clock_label || "");
