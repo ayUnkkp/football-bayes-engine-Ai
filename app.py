@@ -111,7 +111,7 @@ _LINEUP_PROBE_INTERVAL = timedelta(minutes=1)
 _DFIS_FAST_LIVE_FACT_LOCK = asyncio.Lock()
 _DFIS_FAST_LIVE_FACT_TASK: Optional[asyncio.Task] = None
 _DFIS_FAST_LIVE_FACT_LAST_AT: Dict[str, datetime] = {}
-_DFIS_FAST_LIVE_FACT_INTERVAL = timedelta(seconds=20)
+_DFIS_FAST_LIVE_FACT_INTERVAL = timedelta(seconds=60)
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_KEY") or os.getenv("SUPABASE_KEY", "")
@@ -11848,11 +11848,11 @@ async def _sync_active_match_facts() -> Dict[str, Any]:
                 candidates.sort(key=lambda item: (
                     item[0], _fast_live_priority(item), item[1]
                 ))
-                selected = candidates[:12]
+                selected = candidates[:8]
                 for _, match_id, _, _, _ in selected:
                     _DFIS_FAST_LIVE_FACT_LAST_AT[match_id] = now_utc
 
-                sem = asyncio.Semaphore(8)
+                sem = asyncio.Semaphore(2)
 
                 async def refresh_one(candidate):
                     _last_at, match_id, raw_id, slug, row = candidate
@@ -12027,7 +12027,7 @@ async def _run_tick_impl():
         # competition's independent date windows concurrently. The old nested
         # loop serialized 3 requests per league and added an artificial sleep
         # after every request, unnecessarily extending every scheduler tick.
-        scoreboard_sem = asyncio.Semaphore(8)
+        scoreboard_sem = asyncio.Semaphore(4)
 
         async def fetch_league_events(league_slug: str, league_cn: str):
             async def fetch_day(day_str: str):
@@ -12821,7 +12821,7 @@ async def _run_tick_impl():
             except Exception as exc:
                 return None, f"event {match_id} err: {type(exc).__name__}: {exc}"
 
-        live_batch_size = 4
+        live_batch_size = 2
         for batch_start in range(0, len(live_due_ids), live_batch_size):
             if _match_update_gate.manual_pending:
                 return _yield_tick_for_manual_update()
