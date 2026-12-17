@@ -7068,6 +7068,33 @@ async def backfill_recent_player_performances(
         "details": results,
     }
 
+def _mark_global_elo_dirty_for_finished_match(match_row: Dict[str, Any]) -> bool:
+    global _GLOBAL_ELO_DIRTY_AT
+    match_key = historical_match_snapshot_key(
+        match_row.get("match_date"),
+        match_row.get("home_team"),
+        match_row.get("away_team"),
+    )
+    if not match_key:
+        return False
+    cached = ((_GLOBAL_ELO_CACHE or {}).get("match_snapshots") or {}).get(match_key)
+    if isinstance(cached, dict):
+        try:
+            same_score = (
+                int(cached.get("home_score")) == int(match_row.get("home_score"))
+                and int(cached.get("away_score")) == int(match_row.get("away_score"))
+            )
+        except (TypeError, ValueError):
+            same_score = False
+        if same_score:
+            return False
+    # Do not keep moving the debounce deadline when the same pending result is
+    # retried by the finished-match poller.
+    if _GLOBAL_ELO_DIRTY_AT is None:
+        _GLOBAL_ELO_DIRTY_AT = datetime.now(timezone.utc)
+    return True
+
+
 async def persist_learned_match(
     client: httpx.AsyncClient,
     match_row: Dict[str, Any],
@@ -7079,6 +7106,10 @@ async def persist_learned_match(
 
     archive_result = await persist_match_feature_archive(client, match_row, snaps, ratings_map)
     canonical_sync = await sync_finished_match_to_canonical_table(client, match_row)
+    # A verified final result is Elo evidence even when its provider fixture
+    # has no match_sources mapping into the normalized matches table.
+    # Rebuild only when this fixture/result is not already in the Elo cache.
+    _mark_global_elo_dirty_for_finished_match(match_row)
     if match_row.get("is_learned"):
         return {
             "match_id": match_row.get("match_id"),
@@ -7904,6 +7935,15 @@ async def load_global_elo_ratings(
                     "season": competition.get("season") or "",
                 })
 
+            # Keep the canonical registry names as zero-match Elo seeds.
+            # A newly registered club must exist in the rating universe before
+            # its first completed result is available.
+            registered_team_names = [
+                str(row.get("canonical_name") or "").strip()
+                for row in team_rows
+                if str(row.get("canonical_name") or "").strip()
+            ]
+
             # The normalized Elo rows contain everything needed from the
             # canonical matches source; discard its wider raw records now.
             del match_rows, team_rows, competition_rows, alias_rows, competitions
@@ -7931,8 +7971,12 @@ async def load_global_elo_ratings(
             # Once the Elo snapshot has been built, its per-match snapshots and
             # team aggregates are self-contained; release the replay input before
             # caching the much smaller result structure.
-            built = build_global_elo_ratings(elo_rows, aliases=identity_alias_map)
-            del elo_rows
+            built = build_global_elo_ratings(
+                elo_rows,
+                aliases=identity_alias_map,
+                registered_teams=registered_team_names,
+            )
+            del elo_rows, registered_team_names
             built["aliases"] = alias_map
             built["history_merge"] = history_merge_stats
             built["history_source_available"] = history_source_available
@@ -7946,6 +7990,8 @@ async def load_global_elo_ratings(
                 print("DFIS_GLOBAL_ELO_READY", {
                     "matches": built.get("matches_used"),
                     "teams": built.get("rated_teams"),
+                    "teams_with_match_history": built.get("teams_with_match_history"),
+                    "registered_teams_seeded": built.get("registered_teams_seeded"),
                     "cross_league_matches": built.get("cross_league_matches"),
                     "history_merge": built.get("history_merge") or {},
                     "history_source_available": built.get("history_source_available"),
