@@ -46,6 +46,7 @@ from live_update_scheduler import (
     reconcile_score_from_events,
     reconcile_clock_from_events,
     synthesize_yellow_card_events,
+    synthesize_missing_goal_events,
     is_halftime_status,
 )
 from update_priority import ManualPriorityGate
@@ -2368,7 +2369,7 @@ def parse_clock_info(status_obj: Dict[str, Any], norm_status: str) -> Tuple[int,
     mmss = re.match(r"^(\d{1,3}):(\d{2})$", disp)
     if mmss:
         minute = int(mmss.group(1))
-        if period == 2 and minute < 45:
+        if period == 2 and minute <= 45:
             minute += 45
         elif period == 3 and minute <= 15:
             minute += 90
@@ -2379,7 +2380,9 @@ def parse_clock_info(status_obj: Dict[str, Any], norm_status: str) -> Tuple[int,
     if m:
         base_min = int(m.group(1))
         extra_min = int(m.group(2)) if m.group(2) else 0
-        if period == 3 and base_min <= 15:
+        if period == 2 and base_min <= 45:
+            base_min += 45
+        elif period == 3 and base_min <= 15:
             base_min += 90
         elif period == 4 and base_min <= 15:
             base_min += 105
@@ -2387,7 +2390,7 @@ def parse_clock_info(status_obj: Dict[str, Any], norm_status: str) -> Tuple[int,
         return base_min + extra_min, label
     clock_sec = float(status_obj.get("clock") or 0)
     approx_min = max(1, int(clock_sec // 60))
-    if period == 2 and approx_min < 45:
+    if period == 2 and approx_min <= 45:
         approx_min += 45
     elif period == 3 and approx_min <= 15:
         approx_min += 90
@@ -9008,7 +9011,7 @@ async def execute_single_match_update(
     if mmss:
         period = int(status_obj.get("period") or 1)
         clock_seconds = int(mmss.group(1)) * 60 + int(mmss.group(2))
-        if period == 2 and clock_seconds < 45 * 60:
+        if period == 2 and clock_seconds <= 45 * 60:
             clock_seconds += 45 * 60
         elif period == 3 and clock_seconds <= 15 * 60:
             clock_seconds += 90 * 60
@@ -9833,8 +9836,30 @@ async def execute_single_match_update(
     # Recover secondary events swallowed by pre-fix snapshots (e.g. a goal and
     # yellow card saved together under only the goal stage label).
     historical_unreported_events = unreported_events_from_snapshots(match_snaps)
+    # Scoreboards can publish a confirmed score before ESPN publishes the
+    # matching keyEvent. Synthesize an explicitly marked, player-unknown goal
+    # so the score change still triggers a goal report and a full probability
+    # recalculation instead of silently updating only matches_history.
+    previous_snapshot_home = prev_meta.get("home_score")
+    previous_snapshot_away = prev_meta.get("away_score")
+    if previous_snapshot_home is None:
+        previous_snapshot_home = prev_match.get("home_score") or 0
+    if previous_snapshot_away is None:
+        previous_snapshot_away = prev_match.get("away_score") or 0
+    score_reconciled_goals = synthesize_missing_goal_events(
+        previous_home_score=previous_snapshot_home,
+        previous_away_score=previous_snapshot_away,
+        current_home_score=home_score,
+        current_away_score=away_score,
+        observed_events=newly_observed_events + historical_unreported_events,
+        match_id=match_id,
+        minute=minute_val,
+        clock_label=clock_label,
+        home_name=home_team,
+        away_name=away_team,
+    )
     event_candidates_by_identity = {}
-    for event in newly_observed_events + historical_unreported_events:
+    for event in newly_observed_events + historical_unreported_events + score_reconciled_goals:
         identity = event_identity_key(event)
         if identity:
             event_candidates_by_identity[identity] = event
