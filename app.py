@@ -2492,6 +2492,17 @@ def extract_concrete_events(
                 "shootout_outcome": outcome, "text_cn": f"⚽ 点球大战：{side} {player}{result_cn}",
             })
 
+        elif any(term in type_text or term in low_raw for term in (
+            "var", "video assistant referee", "goal overturned", "goal disallowed",
+            "overturned", "decision overturned", "review completed",
+        )):
+            detail_text = raw_text or str(ev.get("shortText") or type_text or "VAR回看")
+            parsed.append({
+                "uid": ev_id, "type": "var_review", "side_key": side_key,
+                "clock": clock, "side": side,
+                "text_cn": f"📺 {clock} [{side}] VAR回看：{detail_text}",
+            })
+
         elif ev.get("scoringPlay") or "goal" in type_text or "penalty - scored" in type_text:
             scorer = names[0] if len(names) >= 1 else "未知球员"
             assister = names[1] if len(names) >= 2 else ""
@@ -2565,6 +2576,20 @@ def extract_concrete_events(
             parsed.append({
                 "uid": ev_id, "type": "yellow_card", "side_key": side_key,
                 "clock": clock, "side": side, "text_cn": detail,
+            })
+
+        elif (
+            "injury" in type_text
+            or "injured" in type_text
+            or "player injured" in low_raw
+            or "injury stoppage" in low_raw
+        ):
+            player = names[0] if names else "球员待确认"
+            detail = raw_text or f"{player} 受伤"
+            parsed.append({
+                "uid": ev_id, "type": "injury", "side_key": side_key,
+                "clock": clock, "side": side, "player": player,
+                "text_cn": f"🚑 {clock} [{side}] {detail}",
             })
 
         elif "substitution" in type_text or "replaces" in low_raw:
@@ -12734,6 +12759,209 @@ async def _run_tick_impl():
 
         # Deferred until urgent match facts and live updates are persisted.
 
+        # Probe every live fixture for concrete events and material box-score deltas
+        # before choosing expensive model jobs. Without this pass, fixtures deferred
+        # by the routine-model budget would also be deferred from event discovery.
+        live_event_summary_cache: Dict[str, Dict[str, Any]] = {}
+        live_event_probe_reasons: Dict[str, Dict[str, Any]] = {}
+        live_event_probe_sem = asyncio.Semaphore(4)
+        live_event_counter_keys = (
+            "shots_h", "shots_a", "sot_h", "sot_a",
+            "corners_h", "corners_a", "saves_h", "saves_a",
+            "fouls_h", "fouls_a", "yellow_h", "yellow_a",
+            "red_h", "red_a", "offsides_h", "offsides_a",
+        )
+
+        async def _probe_one_live_fixture(match_id: str):
+            item = event_records.get(match_id) or {}
+            state = item.get("state") or {}
+            status = str(state.get("status") or "").upper()
+            if status not in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES"):
+                return match_id, None, None
+            event_payload = item.get("event") or {}
+            raw_id = str(event_payload.get("id") or "")
+            slug = str(item.get("league_slug") or "")
+            competitions = event_payload.get("competitions") or []
+            if not raw_id.isdigit() or not slug or not competitions:
+                return match_id, None, None
+            comp = competitions[0] if isinstance(competitions[0], dict) else {}
+            competitors = comp.get("competitors") or []
+            home_comp = next(
+                (row for row in competitors if row.get("homeAway") == "home"),
+                competitors[0] if competitors else {},
+            )
+            away_comp = next(
+                (row for row in competitors if row.get("homeAway") == "away"),
+                competitors[1] if len(competitors) > 1 else {},
+            )
+            home_team = (home_comp.get("team") or {}).get("displayName") or "主队"
+            away_team = (away_comp.get("team") or {}).get("displayName") or "客队"
+            home_team_id = str((home_comp.get("team") or {}).get("id") or "")
+            try:
+                async with live_event_probe_sem:
+                    response = await client.get(
+                        f"{ESPN_BASE}/{slug}/summary?event={raw_id}",
+                        timeout=7.0,
+                        headers=ESPN_HEADERS,
+                    )
+                if response.status_code != 200:
+                    return match_id, None, f"HTTP_{response.status_code}"
+                summary = response.json()
+                live_event_summary_cache[match_id] = summary
+                stats = extract_all_boxscore_stats(summary, home_team_id)
+                concrete_events = extract_concrete_events(
+                    summary, home_team_id, home_team, away_team
+                )
+                match_snaps = existing_snaps.get(match_id) or []
+                last_snap = match_snaps[-1] if match_snaps else None
+                prev_meta = get_snap_meta(last_snap) if last_snap else {}
+                seen_uids = set(prev_meta.get("seen_event_uids") or [])
+                reported_keys = reported_event_identity_keys(match_snaps)
+                historical_unreported = unreported_events_from_snapshots(match_snaps)
+                candidates = {}
+                for event in concrete_events + historical_unreported:
+                    identity = event_identity_key(event)
+                    if not identity or identity in reported_keys:
+                        continue
+                    uid = str(event.get("uid") or "")
+                    if uid in seen_uids and event not in historical_unreported:
+                        continue
+                    candidates[identity] = event
+
+                summary_header = summary.get("header") or {}
+                summary_competitions = summary_header.get("competitions") or []
+                summary_comp = (
+                    summary_competitions[0]
+                    if summary_competitions and isinstance(summary_competitions[0], dict)
+                    else comp
+                )
+                summary_status_obj = (
+                    summary_header.get("status")
+                    or summary_comp.get("status")
+                    or event_payload.get("status")
+                    or {}
+                )
+                try:
+                    probe_minute, probe_clock = parse_clock_info(summary_status_obj, status)
+                except Exception:
+                    probe_minute = int(state.get("clock_minute") or 0)
+                    probe_clock = str(state.get("clock_label") or "")
+                candidates_yellow = synthesize_yellow_card_events(
+                    stats=stats,
+                    prev_meta=prev_meta,
+                    minute=probe_minute,
+                    clock_label=probe_clock,
+                    existing_events=concrete_events + historical_unreported,
+                )
+                for event in candidates_yellow:
+                    identity = event_identity_key(event)
+                    if identity and identity not in reported_keys:
+                        candidates[identity] = event
+
+                summary_competitors = summary_comp.get("competitors") or []
+                summary_home = next(
+                    (row for row in summary_competitors if row.get("homeAway") == "home"),
+                    {},
+                )
+                summary_away = next(
+                    (row for row in summary_competitors if row.get("homeAway") == "away"),
+                    {},
+                )
+                def _safe_score(value, fallback):
+                    try:
+                        return int(value)
+                    except (TypeError, ValueError):
+                        return int(fallback or 0)
+                current_home = _safe_score(summary_home.get("score"), state.get("home_score"))
+                current_away = _safe_score(summary_away.get("score"), state.get("away_score"))
+                snapshot_home = prev_meta.get("home_score", current_home)
+                snapshot_away = prev_meta.get("away_score", current_away)
+                try:
+                    score_changed = (
+                        int(current_home) != int(snapshot_home)
+                        or int(current_away) != int(snapshot_away)
+                    )
+                except (TypeError, ValueError):
+                    score_changed = True
+
+                previous_state = state_map.get(match_id) or {}
+                status_changed = (
+                    str(previous_state.get("status") or "").upper() != status
+                )
+                changed_counters = []
+                for key in live_event_counter_keys:
+                    current_value = stats.get(key)
+                    previous_value = prev_meta.get(key)
+                    if current_value is None or previous_value is None:
+                        continue
+                    try:
+                        if abs(float(current_value) - float(previous_value)) > 1e-9:
+                            changed_counters.append(key)
+                    except (TypeError, ValueError):
+                        continue
+                # Possession is continuous rather than a discrete event: only treat
+                # a material swing (>=5 percentage points) as a model trigger.
+                possession_swings = []
+                for key in ("poss_h", "poss_a"):
+                    current_value = stats.get(key)
+                    previous_value = prev_meta.get(key)
+                    if current_value is None or previous_value is None:
+                        continue
+                    try:
+                        if abs(float(current_value) - float(previous_value)) >= 5.0:
+                            possession_swings.append(key)
+                    except (TypeError, ValueError):
+                        continue
+
+                reasons = []
+                if candidates:
+                    reasons.append("key_event")
+                if score_changed:
+                    reasons.append("score_change")
+                if changed_counters:
+                    reasons.append("boxscore_counter")
+                if possession_swings:
+                    reasons.append("possession_swing")
+                if status_changed:
+                    reasons.append("status_change")
+                if not last_snap:
+                    reasons.append("missing_live_snapshot")
+                if reasons:
+                    live_event_probe_reasons[match_id] = {
+                        "reasons": reasons,
+                        "event_count": len(candidates),
+                        "changed_counters": changed_counters,
+                        "possession_swings": possession_swings,
+                        "score": [current_home, current_away],
+                    }
+                return match_id, bool(reasons), None
+            except Exception as exc:
+                return match_id, None, f"{type(exc).__name__}: {str(exc)[:160]}"
+
+        live_probe_ids = [
+            match_id for match_id, item in event_records.items()
+            if str(((item or {}).get("state") or {}).get("status") or "").upper()
+            in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES")
+        ]
+        probe_results = await asyncio.gather(*[
+            _probe_one_live_fixture(match_id) for match_id in live_probe_ids
+        ])
+        live_probe_errors = []
+        for probed_id, _is_urgent, probe_error in probe_results:
+            if probe_error:
+                live_probe_errors.append({
+                    "match_id": probed_id,
+                    "error": probe_error,
+                })
+        print("DFIS_LIVE_EVENT_PROBE_SUMMARY", {
+            "scanned": len(live_probe_ids),
+            "urgent": len(live_event_probe_reasons),
+            "summary_cached": len(live_event_summary_cache),
+            "concurrency": 4,
+            "errors": len(live_probe_errors),
+            "error_preview": live_probe_errors[:3],
+        }, flush=True)
+
         # Process the most time-sensitive facts first. All scoreboard facts have
         # already been persisted above, so this ordering only prioritizes expensive
         # detail/prediction work; it does not change model inputs or update cadence.
@@ -12804,14 +13032,18 @@ async def _run_tick_impl():
 
         urgent_live_due_ids = [
             match_id for match_id in live_due_ids
-            if _has_unpriced_score_change(match_id)
+            if (
+                _has_unpriced_score_change(match_id)
+                or match_id in live_event_probe_reasons
+            )
         ]
         routine_live_due_ids = [
             match_id for match_id in live_due_ids
             if match_id not in set(urgent_live_due_ids)
         ]
-        # Drain all urgent score changes first; routine live refreshes are capped
-        # per tick so a crowded slate cannot make a new goal wait behind 20 games.
+        # Drain all detected key events and material live-stat changes first;
+        # routine model refreshes remain capped so event discovery never queues
+        # behind ordinary 15-minute prediction work.
         routine_live_budget = 2
         deferred_live_due_ids = routine_live_due_ids[routine_live_budget:]
         live_due_ids = urgent_live_due_ids + routine_live_due_ids[:routine_live_budget]
@@ -12837,7 +13069,10 @@ async def _run_tick_impl():
                     league_slug=item["league_slug"],
                     league_cn=item["league_cn"],
                     ev=item["event"],
-                    prefetched_summary=lineup_summary_cache.get(match_id),
+                    prefetched_summary=(
+                        lineup_summary_cache.get(match_id)
+                        or live_event_summary_cache.get(match_id)
+                    ),
                     existing_matches=existing_matches,
                     existing_snaps=existing_snaps,
                     is_manual_force=False,
