@@ -11734,10 +11734,10 @@ async def _run_tick_impl():
             lineup_match_ids = [
                 str(row[2]) for row in lineup_candidates if str(row[2]).strip()
             ]
-            encoded_ids = ",".join(
-                urllib.parse.quote(match_id, safe="")
-                for match_id in lineup_match_ids
-            )
+            # ESPN match IDs are normalized to the safe espn_<digits> form.
+            # Let httpx encode the PostgREST filter once; pre-quoting here would
+            # double-encode percent signs and make the batch lookup miss.
+            encoded_ids = ",".join(lineup_match_ids)
             lineup_report_resp = await client.get(
                 f"{SUPABASE_URL}/rest/v1/prediction_snapshots",
                 params={
