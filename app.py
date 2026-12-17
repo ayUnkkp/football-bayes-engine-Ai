@@ -105,6 +105,12 @@ _DFIS_NIGHTLY_ATTEMPT_DATE: Optional[str] = None
 _LINEUP_PROBE_LAST_AT: Dict[str, datetime] = {}
 _LINEUP_PROBE_INTERVAL = timedelta(minutes=1)
 
+# A scoreboard-facts lane that remains available while the heavier AI tick runs.
+# This lane only patches match status/score/clock; it never touches prediction cadence.
+_DFIS_FAST_LIVE_FACT_LOCK = asyncio.Lock()
+_DFIS_FAST_LIVE_FACT_LAST_AT: Dict[str, datetime] = {}
+_DFIS_FAST_LIVE_FACT_INTERVAL = timedelta(seconds=20)
+
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_KEY") or os.getenv("SUPABASE_KEY", "")
 PREMATCH_ENV_MIXTURE_ENABLED = os.getenv("DFIS_PREMATCH_ENV_MIXTURE", "true").strip().lower() not in {"0", "false", "no", "off"}
@@ -11318,6 +11324,231 @@ async def _backfill_recent_historical_match_logos(
         return {"status": "failed", "rows_checked": 0, "rows_updated": 0, "errors": 1}
 
 
+async def _sync_active_match_facts() -> Dict[str, Any]:
+    """Refresh active-match score/status/clock independently of the long AI tick.
+
+    The regular /tick pipeline can spend minutes on team identity, historical
+    context and prediction work. Cron calls must still update live score facts
+    while that pipeline is in flight.
+    """
+    now_utc = datetime.now(timezone.utc)
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        return {"status": "disabled", "updated": 0}
+    if _DFIS_FAST_LIVE_FACT_LOCK.locked():
+        return {"status": "already_running", "updated": 0}
+
+    async with _DFIS_FAST_LIVE_FACT_LOCK:
+        since = (now_utc - timedelta(hours=3)).isoformat()
+        until = (now_utc + timedelta(minutes=30)).isoformat()
+        updated_rows: List[Dict[str, Any]] = []
+        errors: List[str] = []
+        checked = 0
+
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                rows_resp = await client.get(
+                    f"{SUPABASE_URL}/rest/v1/matches_history",
+                    params={
+                        "select": (
+                            "match_id,league,match_date,home_team,away_team,status,"
+                            "home_score,away_score,clock_minute,clock_label,clock_seconds"
+                        ),
+                        "and": f"(match_date.gte.{since},match_date.lte.{until})",
+                        "status": "in.(SCHEDULED,IN_PLAY,PAUSED,EXTRA_TIME,PENALTIES)",
+                        "order": "match_date.asc",
+                        "limit": "300",
+                    },
+                    headers=supa_headers(),
+                )
+                rows_resp.raise_for_status()
+                rows = rows_resp.json() if rows_resp.content else []
+                if not isinstance(rows, list) or not rows:
+                    return {"status": "ok", "checked": 0, "updated": 0}
+
+                candidates = []
+                for row in rows:
+                    match_id = str(row.get("match_id") or "")
+                    if not match_id.startswith("espn_"):
+                        continue
+                    raw_id = match_id[5:]
+                    if not raw_id.isdigit():
+                        continue
+                    status = str(row.get("status") or "").upper()
+                    kickoff = _parse_iso_utc(str(row.get("match_date") or ""), now_utc)
+                    mins_to_ko = (kickoff - now_utc).total_seconds() / 60.0
+                    is_active = status in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES")
+                    is_near_kickoff = status == "SCHEDULED" and -5.0 <= mins_to_ko <= 30.0
+                    if not (is_active or is_near_kickoff):
+                        continue
+                    last_at = _DFIS_FAST_LIVE_FACT_LAST_AT.get(match_id)
+                    if last_at and now_utc - last_at < _DFIS_FAST_LIVE_FACT_INTERVAL:
+                        continue
+                    slug = _historical_competition_slug(row.get("league"))
+                    if not slug:
+                        continue
+                    candidates.append((last_at or datetime.min.replace(tzinfo=timezone.utc), match_id, raw_id, slug, row))
+
+                if not candidates:
+                    return {"status": "ok", "checked": 0, "updated": 0}
+
+                # Round-robin across busy match slates. The cap bounds ESPN requests
+                # even when many fixtures are live at the same time.
+                candidates.sort(key=lambda item: (item[0], item[1]))
+                selected = candidates[:12]
+                for _, match_id, _, _, _ in selected:
+                    _DFIS_FAST_LIVE_FACT_LAST_AT[match_id] = now_utc
+
+                sem = asyncio.Semaphore(8)
+
+                async def refresh_one(candidate):
+                    _last_at, match_id, raw_id, slug, row = candidate
+                    nonlocal checked
+                    async with sem:
+                        try:
+                            response = await client.get(
+                                f"{ESPN_BASE}/{slug}/summary?event={raw_id}",
+                                timeout=8.0,
+                                headers=ESPN_HEADERS,
+                            )
+                            response.raise_for_status()
+                            payload = response.json()
+                            header = payload.get("header") or {}
+                            competitions = header.get("competitions") or payload.get("competitions") or []
+                            if not competitions or not isinstance(competitions[0], dict):
+                                return None
+                            comp = competitions[0]
+                            synthetic_event = {
+                                "id": raw_id,
+                                "date": header.get("date") or comp.get("date") or row.get("match_date"),
+                                "status": header.get("status") or {},
+                                "competitions": [comp],
+                            }
+                            if not synthetic_event["status"]:
+                                synthetic_event["status"] = comp.get("status") or {}
+                            state = _minimal_scoreboard_state(
+                                synthetic_event, str(row.get("league") or ""), now_utc
+                            )
+                            if not state:
+                                return None
+
+                            competitors = comp.get("competitors") or []
+                            home_comp = next(
+                                (c for c in competitors if c.get("homeAway") == "home"),
+                                competitors[0] if competitors else {},
+                            )
+                            away_comp = next(
+                                (c for c in competitors if c.get("homeAway") == "away"),
+                                competitors[1] if len(competitors) > 1 else {},
+                            )
+                            home_team_payload = home_comp.get("team") or {}
+                            home_team_id = str(home_team_payload.get("id") or "")
+                            home_team = str(home_team_payload.get("displayName") or row.get("home_team") or "")
+                            away_team_payload = away_comp.get("team") or {}
+                            away_team = str(away_team_payload.get("displayName") or row.get("away_team") or "")
+
+                            # The event ledger can reveal a credited goal before the
+                            # compact scoreboard/header score catches up.
+                            live_events = extract_concrete_events(
+                                payload, home_team_id, home_team, away_team
+                            )
+                            event_home, event_away = reconcile_score_from_events(
+                                int(state.get("home_score") or 0),
+                                int(state.get("away_score") or 0),
+                                live_events,
+                            )
+                            provider_pair = (
+                                int(state.get("home_score") or 0),
+                                int(state.get("away_score") or 0),
+                            )
+                            state["home_score"] = max(
+                                int(row.get("home_score") or 0), int(event_home or 0)
+                            )
+                            state["away_score"] = max(
+                                int(row.get("away_score") or 0), int(event_away or 0)
+                            )
+
+                            old_status = str(row.get("status") or "SCHEDULED").upper()
+                            new_status = str(state.get("status") or "SCHEDULED").upper()
+                            if (
+                                old_status in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES")
+                                and new_status == "SCHEDULED"
+                            ):
+                                new_status = old_status
+
+                            old_minute = int(row.get("clock_minute") or 0)
+                            new_minute = max(old_minute, int(state.get("clock_minute") or 0))
+                            old_seconds = int(row.get("clock_seconds") or 0)
+                            new_seconds = max(old_seconds, int(state.get("clock_seconds") or 0))
+                            patch = {
+                                "status": new_status,
+                                "home_score": int(state["home_score"]),
+                                "away_score": int(state["away_score"]),
+                                "clock_minute": new_minute,
+                                "clock_seconds": new_seconds,
+                            }
+                            if new_minute > old_minute or not row.get("clock_label"):
+                                patch["clock_label"] = state.get("clock_label") or row.get("clock_label") or ""
+                            changed = any(
+                                str(row.get(key) if row.get(key) is not None else "") != str(value)
+                                for key, value in patch.items()
+                            )
+                            if not changed:
+                                checked += 1
+                                return None
+                            patch["clock_observed_at"] = now_utc.isoformat()
+                            write = await client.patch(
+                                f"{SUPABASE_URL}/rest/v1/matches_history",
+                                params={"match_id": f"eq.{match_id}"},
+                                headers=supa_headers(),
+                                json=patch,
+                            )
+                            write.raise_for_status()
+                            result = {"match_id": match_id, **patch}
+                            checked += 1
+                            print("[DFIS_FAST_LIVE_FACTS]", {
+                                "match_id": match_id,
+                                "status": new_status,
+                                "score": f"{patch['home_score']}-{patch['away_score']}",
+                                "minute": new_minute,
+                                "provider_score": f"{provider_pair[0]}-{provider_pair[1]}",
+                                "events_seen": len(live_events),
+                            }, flush=True)
+                            return result
+                        except Exception as exc:
+                            errors.append(
+                                f"{match_id}: {type(exc).__name__}: {str(exc)[:160]}"
+                            )
+                            print("[DFIS_FAST_LIVE_FACT_ERROR]", {
+                                "match_id": match_id,
+                                "error": f"{type(exc).__name__}: {str(exc)[:160]}",
+                            }, flush=True)
+                            checked += 1
+                            return None
+
+                results = await asyncio.gather(*(refresh_one(item) for item in selected))
+                updated_rows = [item for item in results if item]
+                update_cached_match_rows(updated_rows)
+                # Keep the throttle bounded if many one-off fixtures accumulate.
+                if len(_DFIS_FAST_LIVE_FACT_LAST_AT) > 500:
+                    cutoff = now_utc - timedelta(hours=6)
+                    for stale_id, stamped_at in list(_DFIS_FAST_LIVE_FACT_LAST_AT.items()):
+                        if stamped_at < cutoff:
+                            _DFIS_FAST_LIVE_FACT_LAST_AT.pop(stale_id, None)
+
+        except Exception as exc:
+            errors.append(f"{type(exc).__name__}: {str(exc)[:180]}")
+            print("[DFIS_FAST_LIVE_FACT_SYNC_ERROR]", {
+                "error": f"{type(exc).__name__}: {str(exc)[:180]}",
+            }, flush=True)
+
+        return {
+            "status": "ok" if not errors else "partial",
+            "checked": checked,
+            "updated": len(updated_rows),
+            "errors": errors[:3],
+        }
+
+
 async def _run_tick_impl():
     global _DFIS_NIGHTLY_ATTEMPT_DATE
     now_utc = datetime.now(timezone.utc)
@@ -12137,6 +12368,10 @@ async def _run_tick_impl():
 async def run_tick():
     global _DFIS_SCHEDULED_TICK_TASK
 
+    # Refresh the live scoreboard facts before checking the long AI task. This
+    # path remains active even while the prediction/learning pipeline is busy.
+    fast_fact_sync = await _sync_active_match_facts()
+
     # Render Cron has a short HTTP response/size budget. Acknowledge the trigger
     # immediately, while the exact same scheduler pipeline continues in-process.
     # This does not move work to a slower cadence or alter match/model logic.
@@ -12145,6 +12380,7 @@ async def run_tick():
         return {
             "status": "already_running",
             "message": "Scheduled tick is still processing",
+            "scoreboard_sync": fast_fact_sync,
         }
 
     async def _run_scheduled_tick():
@@ -12186,6 +12422,7 @@ async def run_tick():
     return {
         "status": "accepted",
         "message": "Scheduled tick started",
+        "scoreboard_sync": fast_fact_sync,
     }
 
 
