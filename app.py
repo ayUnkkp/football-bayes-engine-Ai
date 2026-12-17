@@ -2351,8 +2351,19 @@ def extract_match_score_breakdown(home_comp: Dict[str, Any], away_comp: Dict[str
 def parse_clock_info(status_obj: Dict[str, Any], norm_status: str) -> Tuple[int, str]:
     if norm_status == "SCHEDULED":
         return 0, "赛前"
-    period = int(status_obj.get("period") or 1)
     phase = espn_match_phase(status_obj)
+    try:
+        period = int(status_obj.get("period") or 1)
+    except (TypeError, ValueError):
+        period = 1
+    # Some ESPN summary variants omit the numeric period but still provide
+    # an explicit "Extra Time 1/2" phase. Infer only the phase index, not time.
+    if phase == "EXTRA_TIME_1":
+        period = max(period, 3)
+    elif phase == "EXTRA_TIME_2":
+        period = max(period, 4)
+    elif phase == "PENALTIES":
+        period = max(period, 5)
     if phase == "PENALTIES":
         return (120, "点球大战结束") if norm_status == "FINISHED" else (120, "点球大战")
     if norm_status == "FINISHED":
@@ -8805,9 +8816,30 @@ async def execute_single_match_update(
     # Do not let a stale FINAL on one ESPN status layer stop the live poll
     # while the other layer is already reporting second-half stoppage time.
     if finished_candidate and live_candidate:
-        live_minute = parse_clock_info(live_candidate[2], "IN_PLAY")[0]
-        finished_phase = espn_match_phase(finished_candidate[2])
-        if finished_phase == "REGULAR" and live_minute > 90:
+        finished_obj = finished_candidate[2]
+        live_obj = live_candidate[2]
+        finished_phase = espn_match_phase(finished_obj)
+        live_phase = espn_match_phase(live_obj)
+        finished_minute = parse_clock_info(finished_obj, "IN_PLAY")[0]
+        live_minute = parse_clock_info(live_obj, "IN_PLAY")[0]
+        try:
+            finished_period = int(finished_obj.get("period") or 1)
+        except (TypeError, ValueError):
+            finished_period = 1
+        try:
+            live_period = int(live_obj.get("period") or 1)
+        except (TypeError, ValueError):
+            live_period = 1
+        # A stale POST/FINAL on one ESPN layer must not terminate extra time
+        # reported by the other layer. Compare phase and actual elapsed progress,
+        # not only whether the stale FINAL itself says "regular" or "extra time".
+        live_phase_is_later = (
+            (live_phase in ("EXTRA_TIME_1", "EXTRA_TIME_2") and finished_phase == "REGULAR")
+            or (live_phase == "PENALTIES" and finished_phase != "PENALTIES")
+            or live_period > finished_period
+            or live_minute > finished_minute
+        )
+        if live_phase_is_later:
             finished_candidate = None
     if finished_candidate:
         state_raw, detail_raw, status_obj = finished_candidate
@@ -11434,9 +11466,29 @@ def _minimal_scoreboard_state(ev: Dict[str, Any], league_cn: str, now_utc: datet
     # status carrying stoppage-time progress (90+). Keep polling until the
     # provider's live clock has actually passed 90 or the final state catches up.
     if finished and live_state:
-        live_minute = parse_clock_info(live_state[2], "IN_PLAY")[0]
-        finished_phase = espn_match_phase(finished[2])
-        if finished_phase == "REGULAR" and live_minute > 90:
+        finished_obj = finished[2]
+        live_obj = live_state[2]
+        finished_phase = espn_match_phase(finished_obj)
+        live_phase = espn_match_phase(live_obj)
+        finished_minute = parse_clock_info(finished_obj, "IN_PLAY")[0]
+        live_minute = parse_clock_info(live_obj, "IN_PLAY")[0]
+        try:
+            finished_period = int(finished_obj.get("period") or 1)
+        except (TypeError, ValueError):
+            finished_period = 1
+        try:
+            live_period = int(live_obj.get("period") or 1)
+        except (TypeError, ValueError):
+            live_period = 1
+        # Prefer the demonstrably later live phase from either ESPN layer.
+        # This covers stale FINAL entries in regular time and either ET period.
+        live_phase_is_later = (
+            (live_phase in ("EXTRA_TIME_1", "EXTRA_TIME_2") and finished_phase == "REGULAR")
+            or (live_phase == "PENALTIES" and finished_phase != "PENALTIES")
+            or live_period > finished_period
+            or live_minute > finished_minute
+        )
+        if live_phase_is_later:
             finished = None
     if finished:
         status_obj = finished[2]
@@ -11774,9 +11826,18 @@ async def _sync_active_match_facts() -> Dict[str, Any]:
                 if not candidates:
                     return {"status": "ok", "checked": 0, "updated": 0}
 
-                # Round-robin across busy match slates. The cap bounds ESPN requests
-                # even when many fixtures are live at the same time.
-                candidates.sort(key=lambda item: (item[0], item[1]))
+                # Round-robin across busy match slates. Keep the request cap,
+                # but give extra time / shootouts priority when multiple fixtures
+                # have never been polled in this worker (e.g. after a deploy restart).
+                # Otherwise lower-ID regular-time fixtures can occupy the first batch
+                # and leave decisive cup extra time waiting behind them.
+                def _fast_live_priority(item):
+                    row_status = str((item[4] or {}).get("status") or "").upper()
+                    return 0 if row_status in ("EXTRA_TIME", "PENALTIES") else 1
+
+                candidates.sort(key=lambda item: (
+                    item[0], _fast_live_priority(item), item[1]
+                ))
                 selected = candidates[:12]
                 for _, match_id, _, _, _ in selected:
                     _DFIS_FAST_LIVE_FACT_LAST_AT[match_id] = now_utc
