@@ -12307,7 +12307,7 @@ async def _run_tick_impl():
             and all(bool(result[5]) for result in league_results)
         )
         has_live_matches = any(
-            item["state"].get("status") in ("IN_PLAY", "PAUSED")
+            item["state"].get("status") in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES")
             for item in event_records.values()
         )
         if _should_run_nightly_maintenance(
@@ -12411,13 +12411,16 @@ async def _run_tick_impl():
             last_at = _parse_iso_utc(str(last_raw)) if last_raw else None
             age = (now_utc - last_at) if last_at else None
 
-            if status in ("IN_PLAY", "PAUSED"):
-                # Live matches keep their existing event/score/15-minute/late-game logic.
+            if status in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES"):
+                # Every live phase, including extra time and penalties, must enter the full event/probability pipeline.
                 full_due_ids.add(match_id)
             elif status == "FINISHED":
                 if prev_status != "FINISHED":
                     full_due_ids.add(match_id)
                 elif not bool(prev.get("is_learned")) and (age is None or age >= timedelta(minutes=10)):
+                    # The fast facts lane may have written FINISHED before this scheduler
+                    # sees the transition. Still run the FULLTIME snapshot path before learning.
+                    full_due_ids.add(match_id)
                     retry_pending_ids.add(match_id)
             elif status == "SCHEDULED":
                 match_at = _parse_iso_utc(state["match_date"], now_utc + timedelta(days=1))
@@ -12749,7 +12752,7 @@ async def _run_tick_impl():
                 return (0, match_id)
             if match_id in lineup_poll_ids:
                 return (1, match_id)
-            if status in ("IN_PLAY", "PAUSED"):
+            if status in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES"):
                 return (2, match_id)
             if status == "FINISHED":
                 return (3, match_id)
