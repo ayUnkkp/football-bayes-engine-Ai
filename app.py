@@ -9233,7 +9233,7 @@ async def execute_single_match_update(
                             prev_meta=prev_meta,
                             minute=minute_val,
                             clock_label=clock_label,
-                            existing_events=light_new_events,
+                            existing_events=live_events,
                         ))
 
                         last_light_minute = int(last_auto_snap.get("minute") or 0) if last_auto_snap else 0
@@ -9276,6 +9276,7 @@ async def execute_single_match_update(
                             need_summary = True
                             trigger_reason = "赛后战术复盘与展望"
                             narrative_mode = "FULLTIME"
+                            prefetched_summary = live_summary
                         elif should_run_live_model:
                             need_summary = True
                             prefetched_summary = live_summary
@@ -9356,6 +9357,10 @@ async def execute_single_match_update(
                             ensure_successful_writes(
                                 (("live stats metadata patch", stats_patch),), match_id
                             )
+                            # Keep this worker's in-memory snapshot index aligned with
+                            # the persisted row so the same score change is not retriggered
+                            # on every subsequent tick.
+                            last_snap["top_scores"] = latest_top_scores
             except Exception as exc:
                 print(f"[LIVE_STATS] refresh failed for {match_id}: {type(exc).__name__}: {exc}")
 
@@ -12339,6 +12344,27 @@ async def _run_tick_impl():
             # delay the visible score/status/clock facts it was triggered by.
             state = item["state"]
             prev = state_map.get(match_id)
+            if prev:
+                previous_status = str(prev.get("status") or "").upper()
+                incoming_status = str(state.get("status") or "").upper()
+                # A stale/late ESPN scoreboard response must not roll a confirmed
+                # live or completed match back to SCHEDULED, nor lower a score.
+                if (
+                    incoming_status == "SCHEDULED"
+                    and previous_status in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES", "FINISHED")
+                ):
+                    state["status"] = previous_status
+                try:
+                    state["home_score"] = max(
+                        int(state.get("home_score") or 0),
+                        int(prev.get("home_score") or 0),
+                    )
+                    state["away_score"] = max(
+                        int(state.get("away_score") or 0),
+                        int(prev.get("away_score") or 0),
+                    )
+                except (TypeError, ValueError):
+                    pass
             changed = not prev or any(
                 str(prev.get(key) if prev else None) != str(state.get(key))
                 for key in ("match_date", "status", "home_score", "away_score")
@@ -12666,7 +12692,6 @@ async def run_tick():
     return {
         "status": "accepted",
         "message": "Scheduled tick started",
-        "scoreboard_sync": fast_fact_sync,
     }
 
 
