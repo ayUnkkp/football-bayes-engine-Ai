@@ -12775,8 +12775,9 @@ async def _run_tick_impl():
         # Live fixtures must not be processed one-by-one: a busy slate of 15-25
         # simultaneous matches otherwise makes the first match wait behind every
         # earlier model/summary call and pushes the 15-minute checkpoints past due.
-        # Run only live fixtures in small bounded batches. Each match gets isolated
-        # control/snapshot dictionaries; the active model inputs are read-only here.
+        # Run only live fixtures in small bounded batches. Each worker mutates
+        # only its own match_id entry in the shared working maps, preserving the
+        # daily cache write-through behavior while avoiding cross-match contention.
         ordered_due_ids = sorted(full_due_ids, key=_due_match_priority)
         live_due_ids = [
             match_id for match_id in ordered_due_ids
@@ -12790,13 +12791,6 @@ async def _run_tick_impl():
             if not item:
                 return None, None
             try:
-                local_matches = (
-                    {match_id: dict(existing_matches[match_id])}
-                    if match_id in existing_matches else {}
-                )
-                local_snaps = {
-                    match_id: [dict(snap) for snap in (existing_snaps.get(match_id) or [])]
-                }
                 triggered = await execute_single_match_update(
                     client=client,
                     now_utc=now_utc,
@@ -12804,8 +12798,8 @@ async def _run_tick_impl():
                     league_cn=item["league_cn"],
                     ev=item["event"],
                     prefetched_summary=lineup_summary_cache.get(match_id),
-                    existing_matches=local_matches,
-                    existing_snaps=local_snaps,
+                    existing_matches=existing_matches,
+                    existing_snaps=existing_snaps,
                     is_manual_force=False,
                     override_mode=None,
                     ratings_map=ratings_map,
