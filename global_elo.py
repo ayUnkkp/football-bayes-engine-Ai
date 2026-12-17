@@ -1119,9 +1119,9 @@ def apply_global_elo_lambda_adjustment(
                     "last_match_at": seed_date,
                     "league_last_match_at": None,
                     "rating_reliability_override": max(0.0, min(0.60, float(ai_seed.get("confidence") or 0.0))),
-                    "rating_source": "gemini_ai_estimate",
+                    "rating_source": str(ai_seed.get("source") or "gemini_ai_estimate"),
                     "rating_as_of": seed_date,
-                }, "gemini_ai_estimate"
+                }, str(ai_seed.get("source") or "gemini_ai_estimate")
             external_seed = EXTERNAL_ELO_REFERENCE_SEEDS.get(display_core)
             if external_seed is not None:
                 seed_date = external_seed["as_of"]
