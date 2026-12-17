@@ -11435,7 +11435,7 @@ def _minimal_scoreboard_state(ev: Dict[str, Any], league_cn: str, now_utc: datet
     if mmss:
         clock_seconds = int(mmss.group(1)) * 60 + int(mmss.group(2))
         period = int(status_obj.get("period") or 1)
-        if period == 2 and clock_seconds < 45 * 60:
+        if period == 2 and clock_seconds <= 45 * 60:
             clock_seconds += 45 * 60
         elif period == 3 and clock_seconds <= 15 * 60:
             clock_seconds += 90 * 60
