@@ -51,6 +51,7 @@ SCHEDULE_SLUG_TO_ELO_LEAGUE = {
     "ger.5": "oberliga",
     "fra.4": "national 2",
     "fra.5": "national 3",
+    "den.1": "superliga",
     "ned.1": "eredivisie",
     "ned.2": "eerste divisie",
     "ned.3": "tweede divisie",
@@ -374,9 +375,11 @@ def related_recent_schedule_slugs(target_slug: str) -> list[str]:
         return []
     country = target.split(".", 1)[0]
     if country == "uefa":
-        # European fixtures can involve clubs from several domestic leagues.
-        # Check the major top flights without sweeping every global competition.
-        domestic = MAJOR_DOMESTIC_TOP_FLIGHTS
+        # UEFA fixtures can involve clubs outside the traditional top-five
+        # leagues. ESPN exposes Denmark's Superliga as den.1; include it so
+        # Danish clubs do not collapse to continental-only or league-average
+        # form. Keep this list explicit and bounded (never probe every league).
+        domestic = (*MAJOR_DOMESTIC_TOP_FLIGHTS, "den.1")
     else:
         domestic = DOMESTIC_SCHEDULE_SLUGS.get(country, ())
     ordered = [target, *domestic, "uefa.champions", "uefa.europa"]
