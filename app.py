@@ -11714,7 +11714,10 @@ async def _run_tick_impl():
             kickoff = _parse_iso_utc(str(state.get("match_date") or ""), now_utc + timedelta(days=1))
             mins_to_ko = (kickoff - now_utc).total_seconds() / 60.0
             prev = state_map.get(match_id) or {}
-            if not (0 < mins_to_ko <= 60) or bool(prev.get("lineup_confirmed")):
+            # The report decision is based on whether an automatic LINEUP snapshot
+            # exists, not matches_history.lineup_confirmed: that flag can already be
+            # true after a six-hour report that merely consumed XI data.
+            if not (0 < mins_to_ko <= 95):
                 continue
             last_probe_at = _LINEUP_PROBE_LAST_AT.get(match_id)
             if last_probe_at is None or now_utc - last_probe_at >= _LINEUP_PROBE_INTERVAL:
@@ -11723,8 +11726,40 @@ async def _run_tick_impl():
                     kickoff, match_id, item
                 ))
 
-        # Oldest probe first prevents later fixtures from starving when the
-        # per-pass request budget is reached. The cap bounds ESPN traffic.
+        # A lineup being present in matches_history is not proof that its dedicated
+        # AI report was generated. Check the idempotency key on snapshots instead,
+        # so a PREMATCH_CYCLE snapshot with lineup_confirmed=true cannot suppress
+        # the later LINEUP report. This is one bounded batch lookup, not per-match I/O.
+        if lineup_candidates:
+            lineup_match_ids = [
+                str(row[2]) for row in lineup_candidates if str(row[2]).strip()
+            ]
+            encoded_ids = ",".join(
+                urllib.parse.quote(match_id, safe="")
+                for match_id in lineup_match_ids
+            )
+            lineup_report_resp = await client.get(
+                f"{SUPABASE_URL}/rest/v1/prediction_snapshots",
+                params={
+                    "select": "match_id",
+                    "match_id": f"in.({encoded_ids})",
+                    "top_scores->_dfis_meta->>auto_dedupe_key": "eq.prematch_lineup",
+                    "limit": str(len(lineup_match_ids) + 1),
+                },
+                headers=supa_headers(),
+            )
+            lineup_report_resp.raise_for_status()
+            reported_lineup_ids = {
+                str(row.get("match_id") or "")
+                for row in lineup_report_resp.json()
+                if row.get("match_id")
+            }
+            lineup_candidates = [
+                row for row in lineup_candidates if str(row[2]) not in reported_lineup_ids
+            ]
+
+        # Oldest unreported probe first prevents later fixtures from starving.
+        # The cap bounds ESPN traffic and the subsequent full model pass.
         lineup_candidates.sort(key=lambda row: (row[0], row[1]))
         selected_lineup_candidates = lineup_candidates[:4]
         # Bound the process-local throttle map. Old fixtures are no longer eligible
