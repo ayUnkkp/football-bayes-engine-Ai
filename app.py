@@ -9729,8 +9729,11 @@ async def execute_single_match_update(
         elif narrative_mode == "LINEUP":
             meta_payload["auto_dedupe_key"] = "prematch_lineup"
         elif narrative_mode == "PREMATCH_CYCLE":
-            cycle_anchor = str((latest_prematch_auto or {}).get("created_at") or "initial")
-            meta_payload["auto_dedupe_key"] = f"prematch_cycle:{cycle_anchor}"
+            # Stable per-match six-hour window anchored to kickoff. Unlike
+            # latest-snapshot timestamps, this advances even if a worker reads a
+            # stale snapshot cache, while duplicate ticks in one window share a key.
+            cycle_index = int((ko_dt - now_utc).total_seconds() // (6 * 3600))
+            meta_payload["auto_dedupe_key"] = f"prematch_cycle:{cycle_index}"
         elif narrative_mode == "HALFTIME":
             # One automatic halftime report per match, protected across workers/restarts.
             meta_payload["auto_dedupe_key"] = "halftime"
