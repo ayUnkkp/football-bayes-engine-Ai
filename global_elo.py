@@ -1107,7 +1107,7 @@ def apply_global_elo_lambda_adjustment(
                 "name": display_name,
                 "rating": float(external_seed["rating"]),
                 "team_rating": float(external_seed["rating"]),
-                "league": "",
+                "league": current_override_for(display_name) or "",
                 "matches": 0,
                 "last_match_at": seed_date,
                 "league_last_match_at": None,
@@ -1380,6 +1380,10 @@ def apply_global_elo_lambda_adjustment(
                 and not same_country_tier_proxy_pair
                 and not historical_cross_league_pair
                 and not network_connected
+                and not (
+                    home_record_source == "external_reference_seed"
+                    and away_record_source == "external_reference_seed"
+                )
             ):
                 return unchanged(
                     "cross_league_network_disconnected",
@@ -1461,6 +1465,13 @@ def apply_global_elo_lambda_adjustment(
         weakest_link_count = 0
         cross_confidence = 0.65
         cross_confidence_source = "connected_team_match_network"
+    elif (
+        home_record_source == "external_reference_seed"
+        and away_record_source == "external_reference_seed"
+    ):
+        weakest_link_count = 0
+        cross_confidence = 0.45
+        cross_confidence_source = "dated_external_reference_elo"
     else:
         weakest_link_count = 0
         cross_confidence = 1.0
