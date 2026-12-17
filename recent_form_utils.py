@@ -475,6 +475,41 @@ def schedule_event_competition_slug(
     return str(fallback_slug or ""), ""
 
 
+
+def schedule_event_is_completed(event: Any, competition: Any = None) -> bool:
+    """Return whether ESPN explicitly marks an event or its competition as final.
+
+    ESPN can expose status on either the event or competition object. Recent
+    form must not silently drop a finished result just because one level is
+    absent or stale; any explicit completed/post marker is sufficient.
+    """
+    candidates = []
+    if isinstance(event, dict):
+        candidates.append(event.get("status"))
+    if isinstance(competition, dict):
+        candidates.append(competition.get("status"))
+    elif isinstance(event, dict):
+        competitions = event.get("competitions") or []
+        if competitions and isinstance(competitions[0], dict):
+            candidates.append(competitions[0].get("status"))
+
+    for status in candidates:
+        if not isinstance(status, dict):
+            continue
+        status_type = status.get("type")
+        if not isinstance(status_type, dict):
+            status_type = {}
+        state = str(status_type.get("state") or status.get("state") or "").strip().lower()
+        completed = status_type.get("completed")
+        if state == "post" or completed is True:
+            return True
+        # Some ESPN variants provide a direct final flag without type.state.
+        if status.get("completed") is True or str(status.get("name") or "").strip().upper() in {
+            "STATUS_FINAL", "FINAL", "FT"
+        }:
+            return True
+    return False
+
 def recent_fixture_key(
     match_dt: datetime,
     opponent_name: Any,
