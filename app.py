@@ -4952,14 +4952,14 @@ async def fetch_team_recent_form(
         except ValueError:
             return None
 
-    # Query the target competition plus all configured domestic tiers for the
-    # country. A cup fixture must not hide a team's recent league form.
-    # ESPN's "all" team schedule returns the club's cross-competition record,
-    # including domestic tiers that may not be individually exposed by ESPN.
-    # Process it first so each event is classified from season.name; the
-    # competition-specific feeds below remain as fallbacks for missing events.
+    # Query the target competition plus configured domestic tiers first. The
+    # current fixture's team ID is authoritative inside its own competition
+    # namespace, so that feed must not be made dependent on a second name lookup.
+    # Query ESPN's cross-competition /all schedule last: it fills domestic and
+    # lower-division history without letting an unclassified copy shadow a
+    # better-labelled event from a competition-specific feed.
     slugs_to_check = (
-        list(dict.fromkeys(["all", *related_recent_schedule_slugs(league_slug)]))
+        list(dict.fromkeys([*related_recent_schedule_slugs(league_slug), "all"]))
         if use_espn else []
     )
     seen_ids = set()
@@ -4981,14 +4981,18 @@ async def fetch_team_recent_form(
         # cross-competition history, but its events are individually checked
         # against competitor names below and never establish a domestic tier.
         if slg == "all":
-            # The target fixture's competition-scoped ESPN ID is not guaranteed
-            # to be valid in the global /all namespace. Resolve the club again
-            # against /all/teams by its full display name; never borrow a
-            # potentially reused numeric ID across namespaces.
+            # ESPN IDs are namespace-scoped. Resolve /all independently; never
+            # reuse the fixture's competition ID in this global namespace.
             schedule_team_id = await _resolve_espn_team_id(
                 client, "all", team_name
             )
             roster_verified = False
+        elif slg == league_slug and resolved_id:
+            # This is the exact namespace from which the current fixture was
+            # fetched. Reuse its provider team ID rather than issuing another
+            # roster lookup that can transiently fail and erase valid form.
+            schedule_team_id = resolved_id
+            roster_verified = bool(elo_league_for_schedule_slug(slg))
         else:
             league_specific_id = await _resolve_espn_team_id(client, slg, team_name)
             if not league_specific_id:
@@ -5015,6 +5019,10 @@ async def fetch_team_recent_form(
                 url = f"{ESPN_BASE}/{slg}/teams/{schedule_team_id}/schedule"
                 resp = await client.get(url, timeout=6.0, headers=ESPN_HEADERS)
                 if resp.status_code != 200:
+                    print("[RECENT_FORM_SCHEDULE_HTTP_ERROR]", {
+                        "team": team_name, "league": slg,
+                        "status": resp.status_code,
+                    }, flush=True)
                     return slg, [], schedule_team_id, roster_verified
                 payload = resp.json()
                 events = payload.get("events") or []
@@ -5041,7 +5049,11 @@ async def fetch_team_recent_form(
                         _TEAM_SCHEDULE_CACHE.pop(stale_key, None)
                         _TEAM_SCHEDULE_CACHE_LOCKS.pop(stale_key, None)
                 return slg, events, schedule_team_id, roster_verified
-            except Exception:
+            except Exception as schedule_exc:
+                print("[RECENT_FORM_SCHEDULE_ERROR]", {
+                    "team": team_name, "league": slg,
+                    "error": str(schedule_exc)[:200],
+                }, flush=True)
                 return slg, [], schedule_team_id, roster_verified
 
     schedule_payloads = await asyncio.gather(
@@ -5095,16 +5107,19 @@ async def fetch_team_recent_form(
             actual_event_slug, actual_competition_label = (
                 schedule_event_competition_slug(ev, fallback_slug="")
             )
-            # Do not silently label an event with the namespace used to fetch
-            # it. If ESPN omits the actual competition, skip this event rather
-            # than contaminating form windows or current-division assignments.
-            if not actual_event_slug:
-                continue
+            # Missing competition metadata must not erase a verified result.
+            # For a competition-specific feed, keep its namespace only as a
+            # form-weight hint. For /all, mark the event unclassified and give
+            # it neutral cross-competition weight. In both cases, leave the
+            # actual label empty so it can NEVER create a domestic-tier claim.
+            if actual_event_slug:
+                event_slug = actual_event_slug
+            else:
+                event_slug = slg if slg != "all" else "unclassified"
             seen_ids.add(ev_id)
-            event_slug = actual_event_slug
             actual_domestic_league = (
                 elo_league_for_schedule_slug(actual_event_slug)
-                if actual_competition_label else None
+                if actual_event_slug and actual_competition_label else None
             )
 
             # Current/future scheduled fixtures are valid membership evidence
@@ -5151,7 +5166,7 @@ async def fetch_team_recent_form(
             lg_label = (
                 schedule_labels.get(event_slug)
                 or event_competition_label
-                or "本线赛事"
+                or "未分类赛事"
             )
 
             if gf > ga:
@@ -5367,6 +5382,15 @@ async def fetch_team_recent_form(
 
     if not completed:
         if latest_domestic is None:
+            print("[RECENT_FORM_NO_MATCHES]", {
+                "team": team_name,
+                "target_league": league_slug,
+                "target_team_id_available": bool(resolved_id),
+                "schedule_namespaces": slugs_to_check,
+                "schedule_events": sum(len(events) for _, events, _, _ in schedule_payloads),
+                "dfis_team_match_facts_used": facts_rows_used,
+                "dfis_history_matches_used": db_rows_used,
+            }, flush=True)
             return empty_res
         # Keep verified current-division roster evidence even when the provider
         # has no completed match rows for this club yet.
@@ -5403,6 +5427,17 @@ async def fetch_team_recent_form(
         )
         if result["current_league_assignment_fresh"]:
             result["latest_domestic_elo_league"] = latest_domestic[1]
+    if int(result.get("matches_used") or 0) < 3:
+        print("[RECENT_FORM_LOW_COVERAGE]", {
+            "team": team_name,
+            "target_league": league_slug,
+            "matches_used": result.get("matches_used", 0),
+            "source": result.get("source"),
+            "espn_schedule_events": sum(len(events) for _, events, _, _ in schedule_payloads),
+            "dfis_team_match_facts_used": facts_rows_used,
+            "dfis_history_matches_used": db_rows_used,
+            "source_competitions": result.get("source_competitions") or [],
+        }, flush=True)
     return result
 
 
