@@ -2375,7 +2375,25 @@ def parse_clock_info(status_obj: Dict[str, Any], norm_status: str) -> Tuple[int,
             minute += 90
         elif period == 4 and minute <= 15:
             minute += 105
-        return minute, f"{minute}'"
+        # ESPN can leave displayClock pinned at the end of the regulation
+        # period while its numeric elapsed clock continues through stoppage.
+        # Use the numeric clock as a second observation, never as a replacement
+        # for a later displayClock value.
+        try:
+            raw_clock_seconds = max(0.0, float(status_obj.get("clock") or 0))
+        except (TypeError, ValueError):
+            raw_clock_seconds = 0.0
+        if raw_clock_seconds > 0:
+            raw_clock_minute = int(raw_clock_seconds // 60)
+            if period == 2 and raw_clock_minute <= 45:
+                raw_clock_minute += 45
+            elif period == 3 and raw_clock_minute <= 15:
+                raw_clock_minute += 90
+            elif period == 4 and raw_clock_minute <= 15:
+                raw_clock_minute += 105
+            minute = max(minute, raw_clock_minute)
+        label = f"90+{minute - 90}'" if period == 2 and minute > 90 else f"{minute}'"
+        return minute, label
     m = re.match(r"^(\d+)(?:\+(\d+))?$", disp)
     if m:
         base_min = int(m.group(1))
