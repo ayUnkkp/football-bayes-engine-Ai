@@ -1107,6 +1107,21 @@ def apply_global_elo_lambda_adjustment(
             # a dated external reference when available; otherwise attach a
             # low-confidence competition prior so every newly discovered
             # schedule participant can enter the model immediately.
+            ai_seed = (data.get("ai_team_strength_estimates") or {}).get(display_core)
+            if isinstance(ai_seed, dict):
+                seed_date = ai_seed.get("as_of") or datetime.now(timezone.utc).isoformat()
+                return {
+                    "name": display_name,
+                    "rating": float(ai_seed.get("elo_rating") or DEFAULT_ELO),
+                    "team_rating": float(ai_seed.get("elo_rating") or DEFAULT_ELO),
+                    "league": current_override_for(display_name) or "",
+                    "matches": 0,
+                    "last_match_at": seed_date,
+                    "league_last_match_at": None,
+                    "rating_reliability_override": max(0.0, min(0.60, float(ai_seed.get("confidence") or 0.0))),
+                    "rating_source": "gemini_ai_estimate",
+                    "rating_as_of": seed_date,
+                }, "gemini_ai_estimate"
             external_seed = EXTERNAL_ELO_REFERENCE_SEEDS.get(display_core)
             if external_seed is not None:
                 seed_date = external_seed["as_of"]
