@@ -388,6 +388,7 @@ async def _get_or_create_team_entity(
         if isinstance(rows, list) and len(rows) > 1:
             return None
 
+    created_now = False
     create_response = await client.post(
         f"{SUPABASE_URL}/rest/v1/teams",
         headers={
@@ -402,6 +403,7 @@ async def _get_or_create_team_entity(
     created = create_response.json() if create_response.content else []
     if isinstance(created, list) and len(created) == 1:
         row = dict(created[0])
+        created_now = True
     else:
         # A concurrent worker may have won the unique-name insert. Read the
         # canonical row back and only reuse it after the database confirms it.
@@ -422,7 +424,8 @@ async def _get_or_create_team_entity(
     team_by_id = context.get("_team_rows_by_id")
     if isinstance(team_by_id, dict) and row.get("team_id"):
         team_by_id[str(row["team_id"])] = row
-    return row
+    # Signal only this invocation; never store the flag in shared cache.
+    return {**row, "_created_now": created_now}
 
 
 async def _get_provider_team_mapping(
@@ -583,6 +586,7 @@ async def _resolve_espn_team_identity(
         return None
     now = datetime.now(timezone.utc)
     context = ratings_map if isinstance(ratings_map, dict) else {}
+    team_created_now = False
     alias_map = context.get("_team_aliases") or {}
     cached = _TEAM_PROVIDER_IDENTITY_CACHE.get(cache_key)
     if cached and cached[0] > now:
@@ -654,6 +658,7 @@ async def _resolve_espn_team_identity(
             )
             if not team_row:
                 return None
+            team_created_now = bool(team_row.pop("_created_now", False))
             mapped_team_id = str(team_row.get("team_id") or "")
             if not mapped_team_id:
                 return None
@@ -723,6 +728,8 @@ async def _resolve_espn_team_identity(
                     insert_response.raise_for_status()
                     return None
 
+        if team_created_now and not record.get("identity_conflict"):
+            record["team_created"] = True
         _TEAM_PROVIDER_IDENTITY_CACHE[cache_key] = (
             now + (_TEAM_PROVIDER_IDENTITY_CACHE_TTL if not record.get("identity_conflict")
                    else timedelta(minutes=10)),
@@ -744,6 +751,18 @@ async def _resolve_espn_team_identity(
                 "identity_method": str(record.get("identity_method") or ""),
                 "canonical_name": canonical,
             }
+    if record.get("team_created"):
+        # Newly discovered fixture clubs must enter the Elo universe without
+        # waiting for a finished match or the next nightly full refresh.
+        global _GLOBAL_ELO_DIRTY_AT
+        if _GLOBAL_ELO_DIRTY_AT is None:
+            _GLOBAL_ELO_DIRTY_AT = datetime.now(timezone.utc)
+        print("DFIS_ELO_NEW_TEAM_REGISTERED", {
+            "namespace": namespace,
+            "provider_team_id": external_id,
+            "team_id": record.get("team_id"),
+            "team": canonical,
+        }, flush=True)
     return record
 
 
