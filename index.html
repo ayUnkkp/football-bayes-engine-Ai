@@ -2913,8 +2913,10 @@
       const detailClock = document.querySelector("[data-detail-match-clock]");
       if (detailClock && detailMatch) {
         const detailStatus = String(detailMatch.status || "").toUpperCase();
-        if (detailStatus === "IN_PLAY") {
+        if (detailStatus === "IN_PLAY" || detailStatus === "EXTRA_TIME") {
           detailClock.textContent = getMatchClockText(detailMatch);
+        } else if (detailStatus === "PENALTIES") {
+          detailClock.textContent = "点球大战";
         } else if (detailStatus === "PAUSED") {
           detailClock.textContent = "中场休息";
         } else if (detailStatus === "FINISHED") {
@@ -2926,8 +2928,11 @@
         const card = node.closest("[data-match-id]");
         const matchId = card?.getAttribute("data-match-id");
         const match = (allMatches || []).find(item => item.match_id === matchId);
-        if (match && String(match.status || "").toUpperCase() === "IN_PLAY") {
+        const status = String(match?.status || "").toUpperCase();
+        if (match && (status === "IN_PLAY" || status === "EXTRA_TIME")) {
           node.textContent = `● ${getMatchClockText(match)}`;
+        } else if (match && status === "PENALTIES") {
+          node.textContent = "● 点球大战";
         }
       });
     }
