@@ -8799,7 +8799,17 @@ async def execute_single_match_update(
         None,
     )
     live_candidates = [
-        item for item in state_candidates if item[0] == "in"
+        item for item in state_candidates
+        if (
+            item[0] == "in"
+            or (
+                item[0] != "post"
+                and (
+                    espn_match_phase(item[2]) != "REGULAR"
+                    or is_halftime_status(item[2])
+                )
+            )
+        )
     ]
     # ESPN 的 event.status 与 competition.status 可能不同步。
     # 不再固定优先取 event.status（列表中的第一个），而是比较两层的比赛时钟，
