@@ -49,6 +49,12 @@ class RecentFormUtilityTests(unittest.TestCase):
         self.assertEqual(competition_slug_from_label("La Liga"), "esp.1")
         self.assertEqual(competition_slug_from_label("Primera Federación"), "esp.3")
         self.assertEqual(competition_slug_from_label("国王杯"), "esp.copa_del_rey")
+        self.assertEqual(competition_slug_from_label("National 1"), "fra.national1")
+        self.assertEqual(competition_slug_from_label("Régional 1"), "fra.6")
+        self.assertEqual(competition_slug_from_label("Régional 2"), "fra.7")
+        self.assertEqual(elo_league_for_schedule_slug("fra.national1"), "national 1")
+        self.assertEqual(elo_league_for_schedule_slug("fra.6"), "regional 1")
+        self.assertEqual(elo_league_for_schedule_slug("fra.7"), "regional 2")
 
     def test_current_season_roster_resolves_ce_europa_and_malaga(self):
         target = datetime(2026, 12, 15, tzinfo=timezone.utc)
@@ -86,6 +92,27 @@ class RecentFormUtilityTests(unittest.TestCase):
                 self.assertEqual(
                     current_domestic_elo_league_for_team(name, target),
                     "national",
+                )
+
+    def test_current_season_roster_resolves_2026_27_french_cup_clubs(self):
+        target = datetime(2026, 12, 18, tzinfo=timezone.utc)
+        cases = (
+            ("AS Cannes", "national"),
+            ("FC Rouen 1899", "national"),
+            ("Nîmes Olympique", "national 1"),
+            ("Nimes", "national 1"),
+            ("Aviron Bayonnais", "national 1"),
+            ("Bayonne", "national 1"),
+            ("CA Pontarlier", "national 2"),
+            ("Stade Bordelais", "regional 1"),
+            ("Oberlauterbach", "regional 2"),
+            ("US Oberlauterbach-Eberbach", "regional 2"),
+        )
+        for name, expected in cases:
+            with self.subTest(name=name):
+                self.assertEqual(
+                    current_domestic_elo_league_for_team(name, target),
+                    expected,
                 )
 
     def test_current_season_roster_resolves_all_copa_fourth_tier_clubs(self):
