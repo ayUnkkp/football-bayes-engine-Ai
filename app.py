@@ -104,6 +104,13 @@ _DFIS_LIVE_DATA_CACHE_LOCK = asyncio.Lock()
 _DFIS_LIVE_DATA_CACHE_TTL = timedelta(hours=26)
 _DFIS_NIGHTLY_ATTEMPT_DATE: Optional[str] = None
 
+# A newly deployed model must re-score already predicted fixtures once for the
+# current local day. Keep a worker-local queue and retry failures at 10-minute
+# intervals; successful writes use the normal PREMATCH_CYCLE path and cadence.
+_DFIS_MODEL_REFRESH_LOCAL_DATE: Optional[str] = None
+_DFIS_MODEL_REFRESH_PENDING_IDS: set = set()
+_DFIS_MODEL_REFRESH_ATTEMPT_AT: Dict[str, datetime] = {}
+
 # Lineup probes have their own throttle. They must never write matches_history.last_pred_at,
 # because that timestamp is also the six-hour pre-match prediction scheduler clock.
 _LINEUP_PROBE_LAST_AT: Dict[str, datetime] = {}
@@ -8912,6 +8919,7 @@ async def execute_single_match_update(
     target_db_match_id: Optional[str] = None,
     ratings_map: Optional[Dict[str, dict]] = None,
     force_lineup_poll: bool = False,
+    force_prematch_refresh: bool = False,
 ) -> Optional[Dict[str, Any]]:
     raw_id = str(ev.get("id") or "")
     match_id = target_db_match_id or (raw_id if raw_id.startswith("espn_") else f"espn_{raw_id}")
@@ -9220,6 +9228,13 @@ async def execute_single_match_update(
             need_summary = True
             trigger_reason = "官方首发与替补深度拆解"
             narrative_mode = "LINEUP"
+        elif norm_status == "SCHEDULED" and force_prematch_refresh:
+            # A code deploy changes the model but must not wait six hours before
+            # replacing today's already-saved forecasts. This remains an ordinary
+            # automatic cycle, so it updates last_pred_at and uses cycle dedupe.
+            need_summary = True
+            trigger_reason = "模型版本更新·赛前预测重新校准"
+            narrative_mode = "PREMATCH_CYCLE"
         elif norm_status == "SCHEDULED":
             if not has_initial_prematch:
                 need_summary = True
@@ -12594,6 +12609,52 @@ async def _run_tick_impl():
         lineup_poll_ids = set()
         lineup_summary_cache: Dict[str, Dict[str, Any]] = {}
         retry_pending_ids = set()
+
+        # On the first scheduler pass after a worker starts, identify today's
+        # already-predicted scheduled fixtures. Their saved probabilities were
+        # produced by the previous deployed code and must be recalculated once.
+        local_refresh_date = now_utc.astimezone(_GLOBAL_ELO_TIMEZONE).date().isoformat()
+        if _DFIS_MODEL_REFRESH_LOCAL_DATE != local_refresh_date:
+            _DFIS_MODEL_REFRESH_LOCAL_DATE = local_refresh_date
+            _DFIS_MODEL_REFRESH_PENDING_IDS.clear()
+            for refresh_match_id, refresh_item in event_records.items():
+                refresh_state = refresh_item.get("state") or {}
+                refresh_prev = state_map.get(refresh_match_id) or {}
+                if (
+                    str(refresh_state.get("status") or "").upper() != "SCHEDULED"
+                    or not refresh_prev.get("last_pred_at")
+                ):
+                    continue
+                refresh_kickoff = _parse_iso_utc(str(refresh_state.get("match_date") or ""))
+                if (
+                    refresh_kickoff is not None
+                    and refresh_kickoff.astimezone(_GLOBAL_ELO_TIMEZONE).date().isoformat()
+                    == local_refresh_date
+                ):
+                    _DFIS_MODEL_REFRESH_PENDING_IDS.add(refresh_match_id)
+            _DFIS_MODEL_REFRESH_ATTEMPT_AT.clear()
+            print("DFIS_MODEL_VERSION_REFRESH_QUEUE", {
+                "local_date": local_refresh_date,
+                "queued": len(_DFIS_MODEL_REFRESH_PENDING_IDS),
+                "match_ids": sorted(_DFIS_MODEL_REFRESH_PENDING_IDS),
+            }, flush=True)
+
+        for refresh_match_id in list(_DFIS_MODEL_REFRESH_PENDING_IDS):
+            refresh_item = event_records.get(refresh_match_id)
+            refresh_state = (refresh_item or {}).get("state") or {}
+            refresh_prev = state_map.get(refresh_match_id) or {}
+            if (
+                not refresh_item
+                or str(refresh_state.get("status") or "").upper() != "SCHEDULED"
+                or not refresh_prev.get("last_pred_at")
+            ):
+                _DFIS_MODEL_REFRESH_PENDING_IDS.discard(refresh_match_id)
+                _DFIS_MODEL_REFRESH_ATTEMPT_AT.pop(refresh_match_id, None)
+                continue
+            last_attempt = _DFIS_MODEL_REFRESH_ATTEMPT_AT.get(refresh_match_id)
+            if last_attempt is None or now_utc - last_attempt >= timedelta(minutes=10):
+                full_due_ids.add(refresh_match_id)
+
         for match_id, item in event_records.items():
             state = item["state"]
             prev = state_map.get(match_id)
@@ -13397,11 +13458,21 @@ async def _run_tick_impl():
                         override_mode=None,
                         ratings_map=ratings_map,
                         force_lineup_poll=(match_id in lineup_poll_ids),
+                        force_prematch_refresh=(match_id in _DFIS_MODEL_REFRESH_PENDING_IDS),
                     ),
                     timeout=180.0,
                 )
                 if triggered:
                     triggered_events.append(triggered)
+                    if match_id in _DFIS_MODEL_REFRESH_PENDING_IDS:
+                        _DFIS_MODEL_REFRESH_PENDING_IDS.discard(match_id)
+                        _DFIS_MODEL_REFRESH_ATTEMPT_AT.pop(match_id, None)
+                        print("DFIS_MODEL_VERSION_REFRESH_DONE", {
+                            "match_id": match_id,
+                            "remaining": len(_DFIS_MODEL_REFRESH_PENDING_IDS),
+                        }, flush=True)
+                elif match_id in _DFIS_MODEL_REFRESH_PENDING_IDS:
+                    _DFIS_MODEL_REFRESH_ATTEMPT_AT[match_id] = now_utc
                 logo_patch = {
                     key: item["state"][key]
                     for key in ("home_logo_url", "away_logo_url", "league_logo_url")
@@ -13423,6 +13494,8 @@ async def _run_tick_impl():
                     ),
                 }, flush=True)
             except asyncio.TimeoutError:
+                if match_id in _DFIS_MODEL_REFRESH_PENDING_IDS:
+                    _DFIS_MODEL_REFRESH_ATTEMPT_AT[match_id] = now_utc
                 errors.append(
                     f"event {match_id} timed out after 180 seconds; continuing the due queue"
                 )
@@ -13432,6 +13505,8 @@ async def _run_tick_impl():
                     "timeout_seconds": 180,
                 }, flush=True)
             except Exception as exc:
+                if match_id in _DFIS_MODEL_REFRESH_PENDING_IDS:
+                    _DFIS_MODEL_REFRESH_ATTEMPT_AT[match_id] = now_utc
                 errors.append(f"event {match_id} err: {type(exc).__name__}: {exc}")
                 print("DFIS_NON_LIVE_MATCH_ERROR", {
                     "queue_index": queue_index,
