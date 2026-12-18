@@ -41,7 +41,7 @@ def global_elo_cache_needs_refresh(
     return now_utc - dirty_at >= debounce
 
 
-ELO_VERSION = "DFIS-global-elo-v15-bounded-match-snapshots"
+ELO_VERSION = "DFIS-global-elo-v16-history-first-over-local-seed"
 
 # Recent-form calibration reads the previous five completed fixtures per team.
 # Keep eight to leave headroom for schedule-source differences without retaining
@@ -1114,12 +1114,11 @@ def apply_global_elo_lambda_adjustment(
             or (teams.get(canonical_key) if canonical_key else None)
             or core_team_lookup.get(display_core)
         )
-        # Prefer DFIS-learned attack/defence evidence over a registry-only
-        # neutral 1500 seed. Newly scheduled teams may already have a learned
-        # profile even when the global Elo replay has no verified match row.
-        proxy = local_proxy_record(team_key, display_name)
-        if proxy is not None:
-            return proxy, "dfis_learned_strength_estimate"
+        # Historical match evidence must outrank a short-lived local rating.
+        # Local team_ratings can contain only one or two newly learned matches,
+        # while the canonical/global replay may already contain 100+ fixtures.
+        # Letting that sparse proxy run first collapses mature clubs toward 1500
+        # and erases real favourite/underdog differences.
         if isinstance(record, dict):
             try:
                 has_history = int(record.get("matches") or 0) > 0 and bool(record.get("last_match_at"))
@@ -1127,6 +1126,14 @@ def apply_global_elo_lambda_adjustment(
                 has_history = False
             if has_history:
                 return record, "global_elo"
+
+        # For newly scheduled clubs without verified global match history, a
+        # learned local attack/defence profile is still better than a neutral
+        # registry seed. Its contribution remains sample-shrunk downstream.
+        proxy = local_proxy_record(team_key, display_name)
+        if proxy is not None:
+            return proxy, "dfis_learned_strength_estimate"
+        if isinstance(record, dict):
             # A registry-only team is not a historical 1500-rated club. Prefer
             # a dated external reference when available; otherwise attach a
             # low-confidence competition prior so every newly discovered
