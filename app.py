@@ -52,9 +52,9 @@ from live_update_scheduler import (
     synthesize_missing_goal_events,
     is_halftime_status,
 )
-from update_priority import ManualPriorityGate
+from update_priority import ManualPriorityGate, select_model_refresh_batch
 from player_performance import extract_player_match_performances, build_archived_player_profiles
-from global_elo import (build_global_elo_ratings, apply_global_elo_lambda_adjustment,
+from global_elo import (ELO_VERSION, build_global_elo_ratings, apply_global_elo_lambda_adjustment,
                         build_team_record_lookup, merge_external_elo_results, normalize_history_elo_results,
                         normalize_team_key, global_elo_cache_needs_refresh,
                         team_strength_factor_from_elo, historical_match_snapshot_key)
@@ -104,12 +104,14 @@ _DFIS_LIVE_DATA_CACHE_LOCK = asyncio.Lock()
 _DFIS_LIVE_DATA_CACHE_TTL = timedelta(hours=26)
 _DFIS_NIGHTLY_ATTEMPT_DATE: Optional[str] = None
 
-# A newly deployed model must re-score already predicted fixtures once for the
-# current local day. Keep a worker-local queue and retry failures at 10-minute
-# intervals; successful writes use the normal PREMATCH_CYCLE path and cadence.
-_DFIS_MODEL_REFRESH_LOCAL_DATE: Optional[str] = None
+# Re-score only fixtures whose saved prematch Elo diagnostic is older than the
+# running model. Scan the 3-day schedule once per model version, then drain a
+# small worker-local batch on each tick to keep Render responsive.
+_DFIS_MODEL_REFRESH_TARGET_VERSION: Optional[str] = None
 _DFIS_MODEL_REFRESH_PENDING_IDS: set = set()
 _DFIS_MODEL_REFRESH_ATTEMPT_AT: Dict[str, datetime] = {}
+_DFIS_MODEL_REFRESH_BATCH_SIZE = 2
+_DFIS_MODEL_REFRESH_HORIZON = timedelta(days=3)
 
 # Lineup probes have their own throttle. They must never write matches_history.last_pred_at,
 # because that timestamp is also the six-hour pre-match prediction scheduler clock.
@@ -10812,9 +10814,7 @@ async def execute_single_match_update(
     # ordinary six-hour cycle key can collide with a valid snapshot from the
     # previous model version and silently leave the old probabilities active.
     if force_prematch_refresh and not is_manual_force:
-        meta_payload["auto_dedupe_key"] = (
-            "prematch_model_refresh:dfis-v16-current-tier-venue-v1"
-        )
+        meta_payload["auto_dedupe_key"] = f"prematch_model_refresh:{ELO_VERSION}"
     # Stable keys make the other automatic prematch snapshots idempotent.
     elif not is_manual_force:
         if narrative_mode == "PREMATCH_INITIAL":
@@ -12256,7 +12256,7 @@ async def _sync_active_match_facts() -> Dict[str, Any]:
 
 async def _run_tick_impl():
     global _DFIS_NIGHTLY_ATTEMPT_DATE
-    global _DFIS_MODEL_REFRESH_LOCAL_DATE
+    global _DFIS_MODEL_REFRESH_TARGET_VERSION
     global _DFIS_MODEL_REFRESH_PENDING_IDS, _DFIS_MODEL_REFRESH_ATTEMPT_AT
     now_utc = datetime.now(timezone.utc)
     if not SUPABASE_URL or not SUPABASE_KEY:
@@ -12625,50 +12625,31 @@ async def _run_tick_impl():
         lineup_summary_cache: Dict[str, Dict[str, Any]] = {}
         retry_pending_ids = set()
 
-        # On the first scheduler pass after a worker starts, identify today's
-        # already-predicted scheduled fixtures. Their saved probabilities were
-        # produced by the previous deployed code and must be recalculated once.
-        local_refresh_date = now_utc.astimezone(_GLOBAL_ELO_TIMEZONE).date().isoformat()
-        if _DFIS_MODEL_REFRESH_LOCAL_DATE != local_refresh_date:
-            _DFIS_MODEL_REFRESH_LOCAL_DATE = local_refresh_date
-            _DFIS_MODEL_REFRESH_PENDING_IDS.clear()
-            for refresh_match_id, refresh_item in event_records.items():
-                refresh_state = refresh_item.get("state") or {}
-                refresh_prev = state_map.get(refresh_match_id) or {}
-                if (
-                    str(refresh_state.get("status") or "").upper() != "SCHEDULED"
-                    or not refresh_prev.get("last_pred_at")
-                ):
-                    continue
-                refresh_kickoff = _parse_iso_utc(str(refresh_state.get("match_date") or ""))
-                if (
-                    refresh_kickoff is not None
-                    and refresh_kickoff.astimezone(_GLOBAL_ELO_TIMEZONE).date().isoformat()
-                    == local_refresh_date
-                ):
-                    _DFIS_MODEL_REFRESH_PENDING_IDS.add(refresh_match_id)
-            _DFIS_MODEL_REFRESH_ATTEMPT_AT.clear()
-            print("DFIS_MODEL_VERSION_REFRESH_QUEUE", {
-                "local_date": local_refresh_date,
-                "queued": len(_DFIS_MODEL_REFRESH_PENDING_IDS),
-                "match_ids": sorted(_DFIS_MODEL_REFRESH_PENDING_IDS),
-            }, flush=True)
-
-        for refresh_match_id in list(_DFIS_MODEL_REFRESH_PENDING_IDS):
-            refresh_item = event_records.get(refresh_match_id)
-            refresh_state = (refresh_item or {}).get("state") or {}
-            refresh_prev = state_map.get(refresh_match_id) or {}
-            if (
-                not refresh_item
-                or str(refresh_state.get("status") or "").upper() != "SCHEDULED"
-                or not refresh_prev.get("last_pred_at")
-            ):
-                _DFIS_MODEL_REFRESH_PENDING_IDS.discard(refresh_match_id)
-                _DFIS_MODEL_REFRESH_ATTEMPT_AT.pop(refresh_match_id, None)
-                continue
-            last_attempt = _DFIS_MODEL_REFRESH_ATTEMPT_AT.get(refresh_match_id)
-            if last_attempt is None or now_utc - last_attempt >= timedelta(minutes=10):
-                full_due_ids.add(refresh_match_id)
+        # A cold worker scans the saved prematch diagnostics once. Existing
+        # six-hour due work is held until we know whether its prediction already
+        # uses the current Elo model; otherwise a large stale queue bypasses the
+        # bounded model-refresh batch below.
+        model_refresh_scan_due = _DFIS_MODEL_REFRESH_TARGET_VERSION != ELO_VERSION
+        selected_model_refresh_ids = set()
+        if not model_refresh_scan_due and _DFIS_MODEL_REFRESH_PENDING_IDS:
+            selected_batch, expired_ids = select_model_refresh_batch(
+                pending_ids=_DFIS_MODEL_REFRESH_PENDING_IDS,
+                event_records=event_records,
+                state_map=state_map,
+                attempted_at=_DFIS_MODEL_REFRESH_ATTEMPT_AT,
+                now_utc=now_utc,
+                batch_size=_DFIS_MODEL_REFRESH_BATCH_SIZE,
+            )
+            _DFIS_MODEL_REFRESH_PENDING_IDS.difference_update(expired_ids)
+            selected_model_refresh_ids = set(selected_batch)
+            full_due_ids.update(selected_model_refresh_ids)
+            if selected_model_refresh_ids:
+                print("DFIS_MODEL_VERSION_REFRESH_BATCH", {
+                    "target_version": ELO_VERSION,
+                    "pending": len(_DFIS_MODEL_REFRESH_PENDING_IDS),
+                    "selected": sorted(selected_model_refresh_ids),
+                    "batch_size": _DFIS_MODEL_REFRESH_BATCH_SIZE,
+                }, flush=True)
 
         for match_id, item in event_records.items():
             state = item["state"]
@@ -12724,7 +12705,23 @@ async def _run_tick_impl():
             elif status == "SCHEDULED":
                 match_at = _parse_iso_utc(state["match_date"], now_utc + timedelta(days=1))
                 mins_to_ko = (match_at - now_utc).total_seconds() / 60.0
-                if age is None or age >= timedelta(hours=6):
+                in_refresh_horizon = (
+                    now_utc < match_at <= now_utc + _DFIS_MODEL_REFRESH_HORIZON
+                )
+                held_for_model_refresh = (
+                    match_id in _DFIS_MODEL_REFRESH_PENDING_IDS
+                    and match_id not in selected_model_refresh_ids
+                )
+                held_for_initial_version_scan = (
+                    model_refresh_scan_due
+                    and bool(prev and prev.get("last_pred_at"))
+                    and in_refresh_horizon
+                )
+                if (
+                    not held_for_model_refresh
+                    and not held_for_initial_version_scan
+                    and (age is None or age >= timedelta(hours=6))
+                ):
                     # Keep the normal six-hour prematch initialization/cycle.
                     full_due_ids.add(match_id)
                 # XI checks are handled by a lightweight, bounded probe below.
@@ -12974,7 +12971,7 @@ async def _run_tick_impl():
                     "cache_at": _GLOBAL_ELO_CACHE_AT.isoformat() if _GLOBAL_ELO_CACHE_AT else None,
                 }, flush=True)
 
-        if not full_due_ids:
+        if not full_due_ids and not model_refresh_scan_due:
             tick_summary = {
                 "status": "ok" if not errors else "completed_with_errors",
                 "time": now_utc.isoformat(),
@@ -12996,6 +12993,76 @@ async def _run_tick_impl():
         # Phase 3: only when a prematch six-hour window, lineup poll, live match or
         # post-match retry is due do we load the prediction/learning datasets.
         existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client, use_cache=True)
+
+        if model_refresh_scan_due:
+            _DFIS_MODEL_REFRESH_TARGET_VERSION = ELO_VERSION
+            _DFIS_MODEL_REFRESH_PENDING_IDS.clear()
+            _DFIS_MODEL_REFRESH_ATTEMPT_AT.clear()
+            scanned_existing = 0
+            already_current = 0
+            refresh_cutoff = now_utc + _DFIS_MODEL_REFRESH_HORIZON
+
+            for refresh_match_id, refresh_item in event_records.items():
+                refresh_state = (refresh_item or {}).get("state") or {}
+                refresh_prev = state_map.get(refresh_match_id) or {}
+                if (
+                    str(refresh_state.get("status") or "").upper() != "SCHEDULED"
+                    or not refresh_prev.get("last_pred_at")
+                ):
+                    continue
+                refresh_kickoff = _parse_iso_utc(
+                    str(refresh_state.get("match_date") or "")
+                )
+                if (
+                    refresh_kickoff is None
+                    or refresh_kickoff <= now_utc
+                    or refresh_kickoff > refresh_cutoff
+                ):
+                    continue
+
+                scanned_existing += 1
+                automatic_snaps = get_auto_snapshots(
+                    existing_snaps.get(refresh_match_id) or []
+                )
+                latest_snapshot = max(
+                    automatic_snaps,
+                    key=lambda snap: str(snap.get("created_at") or ""),
+                    default=None,
+                )
+                latest_meta = get_snap_meta(latest_snapshot) if latest_snapshot else {}
+                matchup_meta = latest_meta.get("opponent_matchup") or {}
+                elo_meta = matchup_meta.get("global_elo") or {}
+                stored_elo_version = str(elo_meta.get("version") or "")
+
+                if stored_elo_version != ELO_VERSION:
+                    _DFIS_MODEL_REFRESH_PENDING_IDS.add(refresh_match_id)
+                else:
+                    already_current += 1
+                    last_at = _parse_iso_utc(str(refresh_prev.get("last_pred_at") or ""))
+                    if last_at is None or now_utc - last_at >= timedelta(hours=6):
+                        full_due_ids.add(refresh_match_id)
+
+            selected_batch, expired_ids = select_model_refresh_batch(
+                pending_ids=_DFIS_MODEL_REFRESH_PENDING_IDS,
+                event_records=event_records,
+                state_map=state_map,
+                attempted_at=_DFIS_MODEL_REFRESH_ATTEMPT_AT,
+                now_utc=now_utc,
+                batch_size=_DFIS_MODEL_REFRESH_BATCH_SIZE,
+            )
+            _DFIS_MODEL_REFRESH_PENDING_IDS.difference_update(expired_ids)
+            selected_model_refresh_ids = set(selected_batch)
+            full_due_ids.update(selected_model_refresh_ids)
+            print("DFIS_MODEL_VERSION_REFRESH_SCAN", {
+                "target_version": ELO_VERSION,
+                "scheduled_with_saved_predictions": scanned_existing,
+                "already_current": already_current,
+                "stale_pending": len(_DFIS_MODEL_REFRESH_PENDING_IDS),
+                "selected_this_tick": sorted(selected_model_refresh_ids),
+                "batch_size": _DFIS_MODEL_REFRESH_BATCH_SIZE,
+                "horizon_hours": int(_DFIS_MODEL_REFRESH_HORIZON.total_seconds() // 3600),
+            }, flush=True)
+
         print(
             "DFIS_TICK_LOADED",
             {
