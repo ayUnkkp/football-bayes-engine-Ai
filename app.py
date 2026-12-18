@@ -12368,13 +12368,7 @@ async def _run_tick_impl():
         scoreboard_elapsed_ms = int(
             (datetime.now(timezone.utc) - scoreboard_started_at).total_seconds() * 1000
         )
-        print("DFIS_TICK_PHASE", {
-            "phase": "scoreboard_fetch",
-            "elapsed_ms": scoreboard_elapsed_ms,
-            "competitions": len(SCHEDULED_LEAGUES),
-            "date_windows_per_competition": len(day_tokens),
-            "request_concurrency_limit": 8,
-        }, flush=True)
+
 
         event_records: Dict[str, Dict[str, Any]] = {}
         for league_slug, league_cn, league_ok, events_by_id, last_err, _day_window_complete, league_logo_payload in league_results:
@@ -12547,7 +12541,7 @@ async def _run_tick_impl():
             print("DFIS_TEAM_REGISTRY_TICK_ERROR", {
                 "error": f"{type(exc).__name__}: {str(exc)[:180]}",
             }, flush=True)
-        print("DFIS_TEAM_REGISTRY", team_registry_summary, flush=True)
+
 
         # Backfill crests on already-finished fixtures without re-running prediction
         # or learning. The 6-hour gate keeps this out of the hot path.
@@ -12659,14 +12653,7 @@ async def _run_tick_impl():
             _DFIS_MODEL_REFRESH_PENDING_IDS.difference_update(expired_ids)
             selected_model_refresh_ids = set(selected_batch)
             full_due_ids.update(selected_model_refresh_ids)
-            if selected_model_refresh_ids:
-                print("DFIS_MODEL_VERSION_REFRESH_BATCH", {
-                    "target_version": ELO_VERSION,
-                    "pending": len(_DFIS_MODEL_REFRESH_PENDING_IDS),
-                    "selected": sorted(selected_model_refresh_ids),
-                    "batch_size": _DFIS_MODEL_REFRESH_BATCH_SIZE,
-                    "minimum_interval_seconds": int(_DFIS_MODEL_REFRESH_MIN_INTERVAL.total_seconds()),
-                }, flush=True)
+
 
         for match_id, item in event_records.items():
             state = item["state"]
@@ -12884,15 +12871,7 @@ async def _run_tick_impl():
                     lineup_poll_ids.add(match_id)
                     lineup_summary_cache[match_id] = summary_payload
                     full_due_ids.add(match_id)
-                    print("[LINEUP_PROBE_CONFIRMED]", {
-                        "match_id": match_id,
-                        "kickoff_minutes": round(
-                            ((_parse_iso_utc(
-                                str(event_records[match_id]["state"].get("match_date") or ""),
-                                now_utc,
-                            ) - now_utc).total_seconds() / 60.0), 1
-                        ),
-                    }, flush=True)
+
 
         full_due_ids.update(retry_pending_ids)
 
@@ -12984,12 +12963,7 @@ async def _run_tick_impl():
             if refreshed_elo:
                 if _DFIS_LIVE_DATA_CACHE is not None:
                     _DFIS_LIVE_DATA_CACHE[2]["_global_elo"] = refreshed_elo
-                print("DFIS_GLOBAL_ELO_MATCH_REFRESH", {
-                    "matches": int(refreshed_elo.get("matches_used") or 0),
-                    "teams": int(refreshed_elo.get("rated_teams") or 0),
-                    "dirty_at": _GLOBAL_ELO_DIRTY_AT.isoformat() if _GLOBAL_ELO_DIRTY_AT else None,
-                    "cache_at": _GLOBAL_ELO_CACHE_AT.isoformat() if _GLOBAL_ELO_CACHE_AT else None,
-                }, flush=True)
+
 
         if not full_due_ids and not model_refresh_scan_due:
             tick_summary = {
@@ -13007,7 +12981,6 @@ async def _run_tick_impl():
                 "error_count": len(errors),
                 "errors_preview": [str(err)[:180] for err in errors[:3]],
             }
-            print("DFIS_TICK_SUMMARY", tick_summary, flush=True)
             return tick_summary
 
         # Phase 3: only when a prematch six-hour window, lineup poll, live match or
@@ -13080,16 +13053,7 @@ async def _run_tick_impl():
             _DFIS_MODEL_REFRESH_PENDING_IDS.difference_update(expired_ids)
             selected_model_refresh_ids = set(selected_batch)
             full_due_ids.update(selected_model_refresh_ids)
-            print("DFIS_MODEL_VERSION_REFRESH_SCAN", {
-                "target_version": ELO_VERSION,
-                "scheduled_with_saved_predictions": scanned_existing,
-                "already_current": already_current,
-                "stale_pending": len(_DFIS_MODEL_REFRESH_PENDING_IDS),
-                "selected_this_tick": sorted(selected_model_refresh_ids),
-                "batch_size": _DFIS_MODEL_REFRESH_BATCH_SIZE,
-                "minimum_interval_seconds": int(_DFIS_MODEL_REFRESH_MIN_INTERVAL.total_seconds()),
-                "horizon_hours": int(_DFIS_MODEL_REFRESH_HORIZON.total_seconds() // 3600),
-            }, flush=True)
+
 
         print(
             "DFIS_TICK_LOADED",
@@ -13322,14 +13286,7 @@ async def _run_tick_impl():
                     "match_id": probed_id,
                     "error": probe_error,
                 })
-        print("DFIS_LIVE_EVENT_PROBE_SUMMARY", {
-            "scanned": len(live_probe_ids),
-            "urgent": len(live_event_probe_reasons),
-            "summary_cached": len(live_event_summary_cache),
-            "concurrency": 4,
-            "errors": len(live_probe_errors),
-            "error_preview": live_probe_errors[:3],
-        }, flush=True)
+
 
         # Process the most time-sensitive facts first. All scoreboard facts have
         # already been persisted above, so this ordering only prioritizes expensive
@@ -13547,16 +13504,6 @@ async def _run_tick_impl():
                     if match_id in _DFIS_MODEL_REFRESH_PENDING_IDS:
                         _DFIS_MODEL_REFRESH_PENDING_IDS.discard(match_id)
                         _DFIS_MODEL_REFRESH_ATTEMPT_AT.pop(match_id, None)
-                        print(
-                            "DFIS_MODEL_VERSION_REFRESH_ALREADY_PERSISTED"
-                            if triggered.get("model_refresh_deduped")
-                            else "DFIS_MODEL_VERSION_REFRESH_DONE",
-                            {
-                                "match_id": match_id,
-                                "remaining": len(_DFIS_MODEL_REFRESH_PENDING_IDS),
-                            },
-                            flush=True,
-                        )
                 elif match_id in _DFIS_MODEL_REFRESH_PENDING_IDS:
                     _DFIS_MODEL_REFRESH_ATTEMPT_AT[match_id] = now_utc
                 logo_patch = {
@@ -13571,14 +13518,6 @@ async def _run_tick_impl():
                         json=logo_patch,
                     )
                     logo_resp.raise_for_status()
-                print("DFIS_NON_LIVE_MATCH_DONE", {
-                    "queue_index": queue_index,
-                    "match_id": match_id,
-                    "triggered": bool(triggered),
-                    "elapsed_seconds": round(
-                        (datetime.now(timezone.utc) - match_started_at).total_seconds(), 2
-                    ),
-                }, flush=True)
             except asyncio.TimeoutError:
                 if match_id in _DFIS_MODEL_REFRESH_PENDING_IDS:
                     _DFIS_MODEL_REFRESH_ATTEMPT_AT[match_id] = now_utc
@@ -13614,7 +13553,6 @@ async def _run_tick_impl():
                     snaps=match_snaps,
                     ratings_map=ratings_map,
                 )
-                print("DFIS_POSTMATCH_RESULT", {"match_id": match_id, "result": result}, flush=True)
                 if result:
                     postmatch_learning_results.append(result)
             except Exception as exc:
@@ -13671,7 +13609,6 @@ async def _run_tick_impl():
             "error_count": len(errors),
             "errors_preview": [str(err)[:180] for err in errors[:3]],
         }
-        print("DFIS_TICK_SUMMARY", tick_summary, flush=True)
         return tick_summary
 
 
@@ -13692,7 +13629,6 @@ async def run_tick():
         if current_fast is None or current_fast.done():
             async def _run_fast_fact_sync():
                 result = await _sync_active_match_facts()
-                print("[DFIS_FAST_LIVE_FACT_SYNC_RESULT]", result, flush=True)
                 return result
 
             _DFIS_FAST_LIVE_FACT_TASK = asyncio.create_task(
@@ -13707,14 +13643,6 @@ async def run_tick():
 
     async def _run_scheduled_tick():
         summary = await _run_tick_impl()
-        print("DFIS_TICK_BACKGROUND_RESULT", {
-            "status": str(summary.get("status") or "completed"),
-            "time": summary.get("time"),
-            "matches_scanned": int(summary.get("matches_scanned") or 0),
-            "due_matches": int(summary.get("due_matches") or 0),
-            "triggered_count": int(summary.get("triggered_count") or 0),
-            "error_count": int(summary.get("error_count") or 0),
-        }, flush=True)
         return summary
 
     async def _run_with_gate():
