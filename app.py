@@ -13474,19 +13474,7 @@ async def _run_tick_impl():
             ],
         }, flush=True)
 
-        print("DFIS_LIVE_CAPACITY_PLAN", {
-            "active_live_matches": sum(
-                1 for item in event_records.values()
-                if str(((item or {}).get("state") or {}).get("status") or "").upper()
-                in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES")
-            ),
-            "urgent_event_updates": len(urgent_live_due_ids),
-            "routine_updates": len(routine_live_due_ids),
-            "queued_for_live_update": len(live_due_ids),
-            "batch_size": live_batch_size,
-            "batch_count": len(live_batches),
-            "prematch_refresh_paused": bool(has_live_matches),
-        }, flush=True)
+
 
         async def _run_one_live_match(match_id: str):
             item = event_records.get(match_id)
@@ -13529,19 +13517,6 @@ async def _run_tick_impl():
         for batch_index, batch in enumerate(live_batches, start=1):
             if _match_update_gate.manual_pending:
                 return _yield_tick_for_manual_update()
-            batch_started_at = datetime.now(timezone.utc)
-            print("DFIS_LIVE_BATCH_START", {
-                "batch": batch_index,
-                "batch_size": len(batch),
-                "live_due_total": len(live_due_ids),
-                "live_batch_count": len(live_batches),
-                "concurrency_limit": live_batch_size,
-                "match_ids": batch,
-                "urgent_event_reasons": {
-                    match_id: live_event_probe_reasons[match_id]
-                    for match_id in batch if match_id in live_event_probe_reasons
-                },
-            }, flush=True)
             batch_results = await asyncio.gather(*[
                 _run_one_live_match(match_id) for match_id in batch
             ])
@@ -13554,14 +13529,7 @@ async def _run_tick_impl():
                 if error:
                     errors.append(error)
                     batch_errors += 1
-            print("DFIS_LIVE_BATCH_DONE", {
-                "batch": batch_index,
-                "triggered": batch_triggered,
-                "errors": batch_errors,
-                "elapsed_seconds": round(
-                    (datetime.now(timezone.utc) - batch_started_at).total_seconds(), 2
-                ),
-            }, flush=True)
+
 
         # Scheduled/finished work remains serialized: finished-match learning can
         # update shared rating state and must retain its established ordering.
