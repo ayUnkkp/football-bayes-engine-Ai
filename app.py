@@ -8601,23 +8601,32 @@ async def _load_existing_data_uncached(
     del c_res
     ratings_map["_scoreline_calibration"] = calibration_profiles
 
-    # Process snapshots in bounded pages. PostgREST may cap a single response
-    # below the requested 3,000 rows; a single oversized request can therefore
-    # omit older-but-still-active matches. Keep the same 3,000-row total ceiling,
-    # decode one 1,000-row page at a time, and fail closed on an incomplete read.
+    # Load full snapshot histories only for unfinished or not-yet-learned
+    # matches. A global sort over thousands of JSONB score matrices can exceed
+    # the Supabase statement timeout even when each HTTP response is paged.
     snaps_map: Dict[str, List[dict]] = {}
-    snapshot_page_size = 1000
-    snapshot_total_cap = 3000
-    snapshot_pages_loaded = 0
+    unfinished_match_ids: List[str] = []
+    learned_finished_match_ids: List[str] = []
+    for match_id, match_row in matches_map.items():
+        status = str(match_row.get("status") or "").upper()
+        learned = bool(match_row.get("is_learned"))
+        if status == "FINISHED" and learned:
+            learned_finished_match_ids.append(str(match_id))
+        else:
+            unfinished_match_ids.append(str(match_id))
+
+    snapshot_chunk_size = 20
+    snapshot_chunks_loaded = 0
     snapshot_rows_loaded = 0
-    for snapshot_offset in range(0, snapshot_total_cap, snapshot_page_size):
+    for chunk_start in range(0, len(unfinished_match_ids), snapshot_chunk_size):
+        match_id_chunk = unfinished_match_ids[chunk_start:chunk_start + snapshot_chunk_size]
         s_res = await client.get(
             f"{SUPABASE_URL}/rest/v1/prediction_snapshots",
             params={
-                "select": "*",
-                "order": "created_at.desc",
-                "limit": str(snapshot_page_size),
-                "offset": str(snapshot_offset),
+                "select": "match_id,created_at,stage_label,minute,prob_home,prob_draw,prob_away,top_scores",
+                "match_id": f"in.({','.join(match_id_chunk)})",
+                "order": "match_id.asc,created_at.asc",
+                "limit": "1000",
             },
             headers=supa_headers(),
         )
@@ -8626,33 +8635,73 @@ async def _load_existing_data_uncached(
             detail = s_res.text[:240]
             del s_res
             raise RuntimeError(
-                f"prediction snapshot page read failed at offset {snapshot_offset}: "
-                f"HTTP {status} {detail}"
+                f"prediction snapshot match batch read failed at offset "
+                f"{chunk_start}: HTTP {status} {detail}"
             )
         snapshot_rows = s_res.json()
         del s_res
-        if not isinstance(snapshot_rows, list) or not snapshot_rows:
-            del snapshot_rows
-            break
-        page_count = len(snapshot_rows)
+        if not isinstance(snapshot_rows, list):
+            raise RuntimeError(
+                f"prediction snapshot match batch returned a non-list at offset {chunk_start}"
+            )
         for row in snapshot_rows:
             match_key = str(row.get("match_id") or "")
             if match_key:
                 snaps_map.setdefault(match_key, []).append(row)
+        snapshot_rows_loaded += len(snapshot_rows)
+        snapshot_chunks_loaded += 1
         del snapshot_rows
-        snapshot_pages_loaded += 1
-        snapshot_rows_loaded += page_count
-        if page_count < snapshot_page_size:
-            break
 
-    # Pages arrive newest-first; restore chronological order inside each match.
+    # Learned finished matches are used only as recent-form context. Fetch one
+    # latest indexed metadata record per team rather than replaying every old
+    # probability matrix. This preserves final red-card/rotation evidence.
+    meta_chunks_loaded = 0
+    for chunk_start in range(0, len(learned_finished_match_ids), 50):
+        match_id_chunk = learned_finished_match_ids[chunk_start:chunk_start + 50]
+        meta_res = await client.post(
+            f"{SUPABASE_URL}/rest/v1/rpc/dfis_latest_snapshot_meta_index",
+            headers=supa_headers(),
+            json={"p_match_ids": match_id_chunk},
+        )
+        if meta_res.status_code != 200:
+            print("DFIS_FINISHED_SNAPSHOT_META_UNAVAILABLE", {
+                "offset": chunk_start,
+                "status": meta_res.status_code,
+                "detail": meta_res.text[:240],
+            }, flush=True)
+            del meta_res
+            continue
+        meta_rows = meta_res.json()
+        del meta_res
+        if isinstance(meta_rows, list):
+            for row in meta_rows:
+                match_key = str(row.get("match_id") or "")
+                if not match_key:
+                    continue
+                meta = row.get("top_scores_meta")
+                snaps_map.setdefault(match_key, []).append({
+                    "match_id": match_key,
+                    "created_at": row.get("created_at"),
+                    "stage_label": row.get("stage_label"),
+                    "minute": row.get("minute"),
+                    "prob_home": row.get("prob_home"),
+                    "prob_draw": row.get("prob_draw"),
+                    "prob_away": row.get("prob_away"),
+                    "top_scores": {"_dfis_meta": meta if isinstance(meta, dict) else {}},
+                })
+            meta_chunks_loaded += 1
+        del meta_rows
+
     for match_snapshots in snaps_map.values():
         match_snapshots.sort(key=lambda row: str(row.get("created_at") or ""))
     print("DFIS_SNAPSHOT_LOAD_COMPLETE", {
-        "pages": snapshot_pages_loaded,
-        "rows": snapshot_rows_loaded,
+        "unfinished_matches": len(unfinished_match_ids),
+        "learned_finished_matches": len(learned_finished_match_ids),
+        "match_chunks": snapshot_chunks_loaded,
+        "meta_chunks": meta_chunks_loaded,
+        "full_snapshot_rows": snapshot_rows_loaded,
+        "indexed_meta_rows": sum(1 for mid in learned_finished_match_ids if snaps_map.get(mid)),
         "matches": len(snaps_map),
-        "total_cap": snapshot_total_cap,
     }, flush=True)
 
     # Restore the latest per-team process profile from the compact learning ledger.
