@@ -12243,6 +12243,8 @@ async def _sync_active_match_facts() -> Dict[str, Any]:
 
 async def _run_tick_impl():
     global _DFIS_NIGHTLY_ATTEMPT_DATE
+    global _DFIS_MODEL_REFRESH_LOCAL_DATE
+    global _DFIS_MODEL_REFRESH_PENDING_IDS, _DFIS_MODEL_REFRESH_ATTEMPT_AT
     now_utc = datetime.now(timezone.utc)
     if not SUPABASE_URL or not SUPABASE_KEY:
         return {
