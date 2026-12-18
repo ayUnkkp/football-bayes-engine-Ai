@@ -286,8 +286,11 @@ _DOMESTIC_LEAGUE_TIERS = {
     "ligue 1": ("fra", 1),
     "ligue 2": ("fra", 2),
     "national": ("fra", 3),
+    "national 1": ("fra", 4),
     "national 2": ("fra", 4),
     "national 3": ("fra", 5),
+    "regional 1": ("fra", 6),
+    "regional 2": ("fra", 7),
     # Additional European pyramids surfaced by ESPN's all-team schedule.
     "eredivisie": ("ned", 1),
     "eerste divisie": ("ned", 2),
