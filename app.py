@@ -13529,6 +13529,7 @@ async def _run_tick_impl():
         for batch_index, batch in enumerate(live_batches, start=1):
             if _match_update_gate.manual_pending:
                 return _yield_tick_for_manual_update()
+            batch_started_at = datetime.now(timezone.utc)
             print("DFIS_LIVE_BATCH_START", {
                 "batch": batch_index,
                 "batch_size": len(batch),
@@ -13557,6 +13558,9 @@ async def _run_tick_impl():
                 "batch": batch_index,
                 "triggered": batch_triggered,
                 "errors": batch_errors,
+                "elapsed_seconds": round(
+                    (datetime.now(timezone.utc) - batch_started_at).total_seconds(), 2
+                ),
             }, flush=True)
 
         # Scheduled/finished work remains serialized: finished-match learning can
