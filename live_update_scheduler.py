@@ -357,3 +357,27 @@ def synthesize_missing_goal_events(
             })
     return generated
 
+
+
+
+def build_live_update_batches(urgent_ids, routine_ids, batch_size: int = 4):
+    """Build bounded, fair live-update batches without dropping routine fixtures.
+
+    Urgent score/event updates are ordered first. Routine fixtures follow in the
+    incoming scheduler order. Duplicate IDs are removed, and every remaining
+    match is included exactly once so a busy match slate cannot starve the tail.
+    """
+    if batch_size <= 0:
+        return []
+    ordered = []
+    seen = set()
+    for match_id in list(urgent_ids or []) + list(routine_ids or []):
+        key = str(match_id or "").strip()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        ordered.append(key)
+    return [
+        ordered[index:index + batch_size]
+        for index in range(0, len(ordered), batch_size)
+    ]
