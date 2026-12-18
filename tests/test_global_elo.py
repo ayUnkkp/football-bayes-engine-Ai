@@ -456,6 +456,44 @@ class GlobalEloTests(unittest.TestCase):
         self.assertLess(diag["home_elo"], diag["home_historical_elo"])
         self.assertGreater(diag["home_elo"], 1500.0)
 
+    def test_mature_global_elo_outranks_one_match_local_proxy(self):
+        data = {
+            "teams": {
+                "alpha fc": {
+                    "name": "Alpha FC", "rating": 1800.0, "team_rating": 1800.0,
+                    "league": "la liga", "matches": 100,
+                    "last_match_at": "2026-12-14T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-14T12:00:00+00:00",
+                },
+                "beta fc": {
+                    "name": "Beta FC", "rating": 1500.0, "team_rating": 1500.0,
+                    "league": "la liga", "matches": 100,
+                    "last_match_at": "2026-12-14T12:00:00+00:00",
+                    "league_last_match_at": "2026-12-14T12:00:00+00:00",
+                },
+            },
+            "league_offsets": {},
+            "league_pair_cross_games": {},
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.50, 1.20, "Alpha FC", "Beta FC", data,
+            local_ratings={
+                "Alpha FC": {
+                    "attack_strength": 0.70,
+                    "defense_weakness": 1.30,
+                    "matches_learned": 1,
+                    "updated_at": "2026-12-14T12:00:00+00:00",
+                },
+            },
+            target_date="2026-12-15T20:00:00+00:00",
+            current_league_overrides={"Alpha FC": "la liga", "Beta FC": "la liga"},
+        )
+        diag = result["diagnostics"]
+        self.assertEqual(diag["home_elo_record_source"], "global_elo")
+        self.assertAlmostEqual(diag["home_historical_elo"], 1800.0, places=1)
+        self.assertGreater(diag["home_elo"], diag["away_elo"])
+        self.assertGreater(result["lambda_home"], result["lambda_away"])
+
     def test_existing_local_rating_shrinks_duplicate_elo_signal(self):
         unshrunk = apply_global_elo_lambda_adjustment(
             1.50, 1.20, "Alpha FC", "Beta FC", self.elo,
