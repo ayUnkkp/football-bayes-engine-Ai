@@ -5168,7 +5168,7 @@ async def fetch_team_recent_form(
                 if events:
                     _TEAM_SCHEDULE_CACHE[cache_key] = (now_utc, events)
                 else:
-                    print(
+                    _dfis_verbose_log(
                         "[RECENT_FORM_EMPTY_SCHEDULE]",
                         {"league": slg, "team_id": schedule_team_id,
                          "team": team_name, "cache_skipped": True},
