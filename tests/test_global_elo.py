@@ -323,6 +323,21 @@ class GlobalEloTests(unittest.TestCase):
         self.assertEqual(snapshot["home"]["last_match_at"], "2024-08-01T15:00:00+00:00")
         self.assertEqual(snapshot["away"]["matches"], 0)
 
+    def test_match_snapshots_retain_recent_team_history_only(self):
+        rows = [
+            make_match(
+                f"2024-08-{day:02d}", "Alpha FC", "Beta FC", 1, 0,
+                "Premier League",
+            )
+            for day in range(1, 13)
+        ]
+        data = build_global_elo_ratings(rows)
+        snapshots = data["match_snapshots"]
+        self.assertEqual(len(snapshots), 8)
+        self.assertNotIn("2024-08-01|alpha fc|beta fc", snapshots)
+        self.assertIn("2024-08-05|alpha fc|beta fc", snapshots)
+        self.assertIn("2024-08-12|alpha fc|beta fc", snapshots)
+
     def test_same_league_elo_prior_can_raise_favorite_goal_expectation(self):
         result = apply_global_elo_lambda_adjustment(
             1.50, 1.20, "Alpha FC", "Beta FC", self.elo,

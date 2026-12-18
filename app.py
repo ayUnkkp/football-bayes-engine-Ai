@@ -8463,6 +8463,7 @@ async def load_global_elo_ratings(
                     "matches": built.get("matches_used"),
                     "teams": built.get("rated_teams"),
                     "teams_with_match_history": built.get("teams_with_match_history"),
+                    "match_snapshots_cached": len(built.get("match_snapshots") or {}),
                     "registered_teams_seeded": built.get("registered_teams_seeded"),
                     "cross_league_matches": built.get("cross_league_matches"),
                     "history_merge": built.get("history_merge") or {},

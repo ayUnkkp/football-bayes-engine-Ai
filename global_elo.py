@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
+from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, Optional
 
@@ -40,7 +41,12 @@ def global_elo_cache_needs_refresh(
     return now_utc - dirty_at >= debounce
 
 
-ELO_VERSION = "DFIS-global-elo-v14-learned-profile-first"
+ELO_VERSION = "DFIS-global-elo-v15-bounded-match-snapshots"
+
+# Recent-form calibration reads the previous five completed fixtures per team.
+# Keep eight to leave headroom for schedule-source differences without retaining
+# every historical fixture-level Elo object in the 512 MiB Render process.
+MATCH_SNAPSHOT_RETENTION_PER_TEAM = 8
 
 # Euroranking club-Elo snapshot dated 2026-12-10. These are not DFIS-trained
 # ratings: they are explicitly tagged, low-confidence priors until match
@@ -492,6 +498,8 @@ def build_global_elo_ratings(
     # Compact fixture-level pre-kickoff ratings let recent-form evaluation
     # judge opponents as they were at that historical match, not as they are today.
     match_snapshots: Dict[str, Dict[str, Any]] = {}
+    recent_snapshot_keys_by_team: Dict[str, deque[str]] = {}
+    match_snapshot_ref_counts: Dict[str, int] = {}
 
     for kickoff, home_key, away_key, source_row in ordered:
         # Derive the small set of fields needed for this replay step from the
@@ -570,6 +578,22 @@ def build_global_elo_ratings(
                 "home_score": home_score,
                 "away_score": away_score,
             }
+            for team_key in (home_key, away_key):
+                team_snapshot_keys = recent_snapshot_keys_by_team.setdefault(
+                    team_key, deque()
+                )
+                team_snapshot_keys.append(snapshot_key)
+                match_snapshot_ref_counts[snapshot_key] = (
+                    match_snapshot_ref_counts.get(snapshot_key, 0) + 1
+                )
+                while len(team_snapshot_keys) > MATCH_SNAPSHOT_RETENTION_PER_TEAM:
+                    expired_key = team_snapshot_keys.popleft()
+                    remaining_refs = match_snapshot_ref_counts.get(expired_key, 0) - 1
+                    if remaining_refs <= 0:
+                        match_snapshot_ref_counts.pop(expired_key, None)
+                        match_snapshots.pop(expired_key, None)
+                    else:
+                        match_snapshot_ref_counts[expired_key] = remaining_refs
         expected_home = 1.0 / (
             1.0 + math.pow(10.0, -((home_rating - away_rating + HOME_ADVANTAGE_ELO) / 400.0))
         )
