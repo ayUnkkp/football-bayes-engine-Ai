@@ -4,6 +4,7 @@ from match_context import (
     calculate_pre_match_injury_adjustment,
     team_schedule_context,
     neutral_site_goal_baselines,
+    resolve_venue_advantage_side,
 )
 
 class MatchContextTests(unittest.TestCase):
@@ -17,6 +18,33 @@ class MatchContextTests(unittest.TestCase):
         self.assertEqual(
             neutral_site_goal_baselines(1.52, 1.18, neutral_site=False),
             (1.52, 1.18),
+        )
+
+    def test_inverted_cup_tie_assigns_venue_advantage_to_actual_host(self):
+        side = resolve_venue_advantage_side(
+            "Stade de la Meinau", "Oberlauterbach", "Strasbourg",
+        )
+        self.assertEqual(side, "away")
+
+    def test_known_stadium_keeps_home_advantage_when_owner_is_listed_home(self):
+        side = resolve_venue_advantage_side(
+            "Stade de la Meinau", "Strasbourg", "Oberlauterbach",
+        )
+        self.assertEqual(side, "home")
+
+    def test_confirmed_neutral_site_overrides_known_stadium_owner(self):
+        side = resolve_venue_advantage_side(
+            "Stade de la Meinau", "Oberlauterbach", "Strasbourg",
+            neutral_site=True,
+        )
+        self.assertEqual(side, "neutral")
+
+    def test_away_host_receives_reversed_goal_baseline(self):
+        self.assertEqual(
+            neutral_site_goal_baselines(
+                1.52, 1.18, neutral_site=False, venue_advantage_side="away",
+            ),
+            (1.18, 1.52),
         )
 
     def test_missing_context_is_neutral(self):
