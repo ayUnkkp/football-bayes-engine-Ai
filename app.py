@@ -5430,7 +5430,7 @@ async def fetch_team_recent_form(
                 })
                 facts_rows_used += 1
     except Exception as facts_exc:
-        print("[DFIS_TEAM_FACTS_RECENT_FORM_ERROR]", {
+        _dfis_error_log("[DFIS_TEAM_FACTS_RECENT_FORM_ERROR]", {
             "team": team_name, "error": str(facts_exc)[:240]
         })
 
@@ -9399,14 +9399,14 @@ async def execute_single_match_update(
                     )
                     state_resp.raise_for_status()
                 except Exception as state_exc:
-                    print(
+                    _dfis_error_log(
                         f"[FULLTIME_DEDUPE] final status sync failed for {match_id}: "
                         f"{type(state_exc).__name__}: {state_exc}",
                         flush=True,
                     )
                 return None
         except Exception as guard_exc:
-            print(
+            _dfis_error_log(
                 f"[FULLTIME_DEDUPE] lookup failed; skip AI generation for {match_id}: "
                 f"{type(guard_exc).__name__}: {guard_exc}",
                 flush=True,
