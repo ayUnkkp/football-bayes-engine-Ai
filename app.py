@@ -13513,7 +13513,7 @@ async def _run_tick_impl():
         # Scheduled/finished work remains serialized: finished-match learning can
         # update shared rating state and must retain its established ordering.
         # A single slow provider/AI call must not stall every other overdue fixture.
-        for queue_index, match_id in enumerate(non_live_due_ids, start=1):
+        for match_id in non_live_due_ids:
             if _match_update_gate.manual_pending:
                 return _yield_tick_for_manual_update()
             item = event_records.get(match_id)
@@ -13522,7 +13522,6 @@ async def _run_tick_impl():
             match_started_at = datetime.now(timezone.utc)
             if match_id in _DFIS_MODEL_REFRESH_PENDING_IDS:
                 _DFIS_MODEL_REFRESH_LAST_STARTED_AT = match_started_at
-            match_state = item.get("state") or {}
             try:
                 triggered = await asyncio.wait_for(
                     execute_single_match_update(
