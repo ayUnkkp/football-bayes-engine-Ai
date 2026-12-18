@@ -11487,6 +11487,12 @@ def _minimal_scoreboard_state(ev: Dict[str, Any], league_cn: str, now_utc: datet
         away_score = int(away_comp.get("score") or 0)
     except (TypeError, ValueError):
         home_score, away_score = 0, 0
+    score_breakdown = extract_match_score_breakdown(
+        home_comp, away_comp, ev.get("status") or comp.get("status") or {}
+    )
+    if score_breakdown.get("regulation_score_known"):
+        home_score = int(score_breakdown["regulation_home_score"] or 0) + int(score_breakdown["extra_time_home_score"] or 0)
+        away_score = int(score_breakdown["regulation_away_score"] or 0) + int(score_breakdown["extra_time_away_score"] or 0)
 
     candidates = []
     for candidate in (ev.get("status") or {}, comp.get("status") or {}):
@@ -11603,6 +11609,7 @@ def _minimal_scoreboard_state(ev: Dict[str, Any], league_cn: str, now_utc: datet
     round_label = extract_cup_round_label(ev, LEAGUE_CN_TO_SLUG.get(league_cn))
     return {
         "match_id": f"espn_{raw_id}",
+        **score_breakdown,
         "round_label": round_label,
         "league": league_cn,
         "match_date": match_date,
