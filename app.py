@@ -41,6 +41,7 @@ from team_lifecycle import (
 )
 from live_update_scheduler import (
     select_automatic_live_update,
+    build_live_update_batches,
     select_unseen_event_batch,
     events_from_snapshots,
     unreported_events_from_snapshots,
@@ -12628,18 +12629,22 @@ async def _run_tick_impl():
         lineup_summary_cache: Dict[str, Dict[str, Any]] = {}
         retry_pending_ids = set()
 
-        # A cold worker scans the saved prematch diagnostics once. Existing
-        # six-hour due work is held until we know whether its prediction already
-        # uses the current Elo model; otherwise a large stale queue bypasses the
-        # bounded model-refresh batch below.
-        model_refresh_scan_due = _DFIS_MODEL_REFRESH_TARGET_VERSION != ELO_VERSION
+        # Never spend model-refresh capacity while any fixture is live. The
+        # live schedule (including simultaneous goals and late-minute checkpoints)
+        # always owns this tick; stale prematch refresh resumes after the slate ends.
+        # A cold worker scans saved prematch diagnostics only in a quiet window.
+        model_refresh_scan_due = (
+            _DFIS_MODEL_REFRESH_TARGET_VERSION != ELO_VERSION
+            and not has_live_matches
+        )
         selected_model_refresh_ids = set()
         refresh_interval_open = (
             _DFIS_MODEL_REFRESH_LAST_STARTED_AT is None
             or now_utc - _DFIS_MODEL_REFRESH_LAST_STARTED_AT >= _DFIS_MODEL_REFRESH_MIN_INTERVAL
         )
         if (
-            not model_refresh_scan_due
+            not has_live_matches
+            and not model_refresh_scan_due
             and _DFIS_MODEL_REFRESH_PENDING_IDS
             and refresh_interval_open
         ):
@@ -12725,7 +12730,10 @@ async def _run_tick_impl():
                     and match_id not in selected_model_refresh_ids
                 )
                 held_for_initial_version_scan = (
-                    model_refresh_scan_due
+                    (
+                        model_refresh_scan_due
+                        or has_live_matches
+                    )
                     and bool(prev and prev.get("last_pred_at"))
                     and in_refresh_horizon
                 )
@@ -13405,13 +13413,29 @@ async def _run_tick_impl():
         # Drain all detected key events and material live-stat changes first;
         # routine model refreshes remain capped so event discovery never queues
         # behind ordinary 15-minute prediction work.
-        routine_live_budget = 2
-        deferred_live_due_ids = routine_live_due_ids[routine_live_budget:]
-        live_due_ids = urgent_live_due_ids + routine_live_due_ids[:routine_live_budget]
+        # Do not drop the tail of the live slate. Process every urgent and
+        # routine fixture in bounded batches; four concurrent match updates keep
+        # Render load controlled without starving the 5th-10th live match.
+        live_batch_size = 4
+        live_batches = build_live_update_batches(
+            urgent_live_due_ids,
+            routine_live_due_ids,
+            batch_size=live_batch_size,
+        )
+        live_due_ids = [match_id for batch in live_batches for match_id in batch]
+        deferred_live_due_ids = []
         non_live_due_ids = [
             match_id for match_id in ordered_due_ids
             if match_id not in set(live_due_ids) and match_id not in set(deferred_live_due_ids)
         ]
+        if has_live_matches:
+            # Scheduled forecasts, including old-version refreshes, wait while
+            # any live fixture is active. Finished transitions remain eligible.
+            non_live_due_ids = [
+                match_id for match_id in non_live_due_ids
+                if str(((event_records.get(match_id) or {}).get("state") or {}).get("status") or "").upper()
+                != "SCHEDULED"
+            ]
 
         # Process the stalest pre-match predictions first. Sorting only by match
         # ID let newer cup fixtures occupy the head of the serialized queue while
@@ -13498,15 +13522,15 @@ async def _run_tick_impl():
             except Exception as exc:
                 return None, f"event {match_id} err: {type(exc).__name__}: {exc}"
 
-        live_batch_size = 2
-        for batch_start in range(0, len(live_due_ids), live_batch_size):
+        for batch_index, batch in enumerate(live_batches, start=1):
             if _match_update_gate.manual_pending:
                 return _yield_tick_for_manual_update()
-            batch = live_due_ids[batch_start:batch_start + live_batch_size]
             print("DFIS_LIVE_BATCH_START", {
-                "batch": batch_start // live_batch_size + 1,
+                "batch": batch_index,
                 "batch_size": len(batch),
                 "live_due_total": len(live_due_ids),
+                "live_batch_count": len(live_batches),
+                "concurrency_limit": live_batch_size,
                 "match_ids": batch,
                 "urgent_event_reasons": {
                     match_id: live_event_probe_reasons[match_id]
@@ -13526,7 +13550,7 @@ async def _run_tick_impl():
                     errors.append(error)
                     batch_errors += 1
             print("DFIS_LIVE_BATCH_DONE", {
-                "batch": batch_start // live_batch_size + 1,
+                "batch": batch_index,
                 "triggered": batch_triggered,
                 "errors": batch_errors,
             }, flush=True)
@@ -13633,7 +13657,7 @@ async def _run_tick_impl():
 
         # Lower-priority post-match learning retries run only after current
         # scoreboard facts, urgent events and due live match updates are handled.
-        for finished_row in pending_finished:
+        for finished_row in (pending_finished if not has_live_matches else []):
             if _match_update_gate.manual_pending:
                 return _yield_tick_for_manual_update()
             match_id = str(finished_row["match_id"])
@@ -13667,12 +13691,16 @@ async def _run_tick_impl():
 
         # Backfill recent player rows only on a real model/learning pass, never on
         # scheduler-only ticks. Each match has its own six-hour attempt cooldown.
-        player_backfill_result = await backfill_recent_player_performances(
-            client=client,
-            now_utc=now_utc,
-            existing_matches=existing_matches,
-            existing_snaps=existing_snaps,
-            ratings_map=ratings_map,
+        player_backfill_result = (
+            await backfill_recent_player_performances(
+                client=client,
+                now_utc=now_utc,
+                existing_matches=existing_matches,
+                existing_snaps=existing_snaps,
+                ratings_map=ratings_map,
+            )
+            if not has_live_matches
+            else {"attempted": 0, "collected_matches": 0, "player_rows": 0, "failed": 0}
         )
         if player_backfill_result.get("attempted"):
             print("DFIS_PLAYER_PERFORMANCE_BACKFILL", {
