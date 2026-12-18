@@ -8395,7 +8395,8 @@ async def load_global_elo_ratings(
 
             # The normalized Elo rows contain everything needed from the
             # canonical matches source; discard its wider raw records now.
-            del match_rows, team_rows, competition_rows, alias_rows, competitions
+            # Keep team_rows and competition_rows alive until AI strength candidates are reconciled.
+            del match_rows, alias_rows, competitions
 
             history_elo_rows = normalize_history_elo_results(history_rows[:max_rows])
             del history_rows
