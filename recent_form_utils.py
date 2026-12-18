@@ -39,6 +39,12 @@ SCHEDULE_SLUG_TO_ELO_LEAGUE = {
     "fra.1": "ligue 1",
     "fra.2": "ligue 2",
     "fra.3": "national",
+    # Current 2026/27 French division labels after the Ligue 3 reorganization.
+    # These are classification-only IDs sourced from actual competition labels
+    # and are not added to the live schedule polling list.
+    "fra.national1": "national 1",
+    "fra.6": "regional 1",
+    "fra.7": "regional 2",
     # Classification-only IDs below are resolved from ESPN's all-team schedule
     # (or stored competition labels). They are not added to live polling lists.
     "esp.4": "segunda federacion",
@@ -99,10 +105,16 @@ _COMPETITION_LABELS = {
     "dfb pokal": "ger.dfb_pokal",
     "ligue 1": "fra.1", "ligue 2": "fra.2",
     "ligue 3": "fra.3", "championnat national": "fra.3", "national": "fra.3",
+    # National 1 is the 2026/27 continuation of the former National 2 level.
+    # Keep it distinct from Ligue 3 while mapping both current National 1/2
+    # labels to the same fourth-tier position where provider naming differs.
+    "national 1": "fra.national1", "championnat national 1": "fra.national1",
     "coupe de france": "fra.coupe_de_france",
     # Lower divisions are recognized from the all-team schedule's actual
     # competition name, even when ESPN does not expose a dedicated schedule
     # namespace for that tier.
+    "regional 1": "fra.6", "r1": "fra.6",
+    "regional 2": "fra.7", "r2": "fra.7",
     "national league north": "eng.6.north",
     "national league south": "eng.6.south",
     "serie d": "ita.4", "eccellenza": "ita.5",
@@ -205,11 +217,27 @@ _register_current_season_teams("segunda federacion", (
     "Real Avila Club de Futbol", "Real Ávila Club de Fútbol",
 ))
 
-# Current 2026/27 French third-tier assignment, based on the club's published
-# competition identity. This is a dated division label only, not a strength score.
+# Current 2026/27 French divisions. Ligue 3 is the third tier; National 1
+# and National 2 labels in the current feeds refer to the fourth tier after the
+# 2026 restructuring. These are membership classifications, not strength scores.
 _register_current_season_teams("national", (
     "Versailles 78", "FC Versailles", "FC Versailles 78",
     "Football Club de Versailles", "Football Club de Versailles 78",
+    "AS Cannes", "Cannes", "FC Rouen 1899", "FC Rouen", "Rouen",
+))
+_register_current_season_teams("national 1", (
+    "Nîmes", "Nimes", "Nîmes Olympique", "Nimes Olympique",
+    "Aviron Bayonnais", "Aviron Bayonnais FC", "Bayonne",
+))
+_register_current_season_teams("national 2", (
+    "CA Pontarlier", "Pontarlier CA", "Pontarlier",
+))
+_register_current_season_teams("regional 1", (
+    "Stade Bordelais", "Stade Bordelais Football", "Stade Bordelais FC",
+))
+_register_current_season_teams("regional 2", (
+    "Oberlauterbach", "US Oberlauterbach", "US Oberlauterbach-Eberbach",
+    "US Oberlauterbach Eberbach", "Oberlauterbach-Eberbach",
 ))
 
 
