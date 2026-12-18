@@ -287,7 +287,8 @@ _DOMESTIC_LEAGUE_TIERS = {
     "ligue 2": ("fra", 2),
     "national": ("fra", 3),
     "national 1": ("fra", 4),
-    "national 2": ("fra", 4),
+    "national 2": ("fra", 4),  # legacy fourth-tier label before the 2026/27 rename
+    "national 2 2026 27": ("fra", 5),
     "national 3": ("fra", 5),
     "regional 1": ("fra", 6),
     "regional 2": ("fra", 7),
