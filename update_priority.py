@@ -85,6 +85,10 @@ def select_model_refresh_batch(
         if not previous.get("last_pred_at"):
             expired.append(match_id)
             continue
+        previous_status = str(previous.get("status") or "").upper()
+        if previous_status and previous_status != "SCHEDULED":
+            expired.append(match_id)
+            continue
 
         raw_kickoff = str(state.get("match_date") or "").strip()
         try:
