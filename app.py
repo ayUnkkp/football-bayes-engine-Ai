@@ -41,6 +41,7 @@ from team_lifecycle import (
 )
 from live_update_scheduler import (
     select_automatic_live_update,
+    build_live_update_batches,
     select_unseen_event_batch,
     events_from_snapshots,
     unreported_events_from_snapshots,
@@ -52,9 +53,9 @@ from live_update_scheduler import (
     synthesize_missing_goal_events,
     is_halftime_status,
 )
-from update_priority import ManualPriorityGate
+from update_priority import ManualPriorityGate, select_model_refresh_batch
 from player_performance import extract_player_match_performances, build_archived_player_profiles
-from global_elo import (build_global_elo_ratings, apply_global_elo_lambda_adjustment,
+from global_elo import (ELO_VERSION, build_global_elo_ratings, apply_global_elo_lambda_adjustment,
                         build_team_record_lookup, merge_external_elo_results, normalize_history_elo_results,
                         normalize_team_key, global_elo_cache_needs_refresh,
                         team_strength_factor_from_elo, historical_match_snapshot_key)
@@ -73,6 +74,45 @@ from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
 app = FastAPI(title="DFIS Football Narrative Engine", version="4.3.0")
+
+# Keep scheduled-task stdout small by default. Detailed success diagnostics are
+# opt-in for short investigations; errors remain visible with a per-minute cap.
+_DFIS_VERBOSE_LOGS = os.getenv("DFIS_VERBOSE_LOGS", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _dfis_verbose_log(*args, **kwargs):
+    if _DFIS_VERBOSE_LOGS:
+        print(*args, **kwargs)
+
+
+# A noisy provider failure must not fill a whole scheduled-task log. Keep the
+# first few concrete failures and emit one count when the window rolls over.
+_DFIS_ERROR_LOG_WINDOW_START = datetime.now(timezone.utc)
+_DFIS_ERROR_LOG_WINDOW_SECONDS = 60
+_DFIS_ERROR_LOG_LIMIT_PER_WINDOW = 12
+_DFIS_ERROR_LOG_EMITTED = 0
+_DFIS_ERROR_LOG_SUPPRESSED = 0
+
+
+def _dfis_error_log(*args, **kwargs):
+    global _DFIS_ERROR_LOG_WINDOW_START
+    global _DFIS_ERROR_LOG_EMITTED, _DFIS_ERROR_LOG_SUPPRESSED
+    now = datetime.now(timezone.utc)
+    if (now - _DFIS_ERROR_LOG_WINDOW_START).total_seconds() >= _DFIS_ERROR_LOG_WINDOW_SECONDS:
+        if _DFIS_ERROR_LOG_SUPPRESSED:
+            print("DFIS_ERROR_LOGS_THROTTLED", {
+                "suppressed_last_window": _DFIS_ERROR_LOG_SUPPRESSED,
+                "window_seconds": _DFIS_ERROR_LOG_WINDOW_SECONDS,
+            }, flush=True)
+        _DFIS_ERROR_LOG_WINDOW_START = now
+        _DFIS_ERROR_LOG_EMITTED = 0
+        _DFIS_ERROR_LOG_SUPPRESSED = 0
+    if _DFIS_ERROR_LOG_EMITTED < _DFIS_ERROR_LOG_LIMIT_PER_WINDOW:
+        _DFIS_ERROR_LOG_EMITTED += 1
+        print(*args, **kwargs)
+    else:
+        _DFIS_ERROR_LOG_SUPPRESSED += 1
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -104,12 +144,16 @@ _DFIS_LIVE_DATA_CACHE_LOCK = asyncio.Lock()
 _DFIS_LIVE_DATA_CACHE_TTL = timedelta(hours=26)
 _DFIS_NIGHTLY_ATTEMPT_DATE: Optional[str] = None
 
-# A newly deployed model must re-score already predicted fixtures once for the
-# current local day. Keep a worker-local queue and retry failures at 10-minute
-# intervals; successful writes use the normal PREMATCH_CYCLE path and cadence.
-_DFIS_MODEL_REFRESH_LOCAL_DATE: Optional[str] = None
+# Re-score only fixtures whose saved prematch Elo diagnostic is older than the
+# running model. Scan the 3-day schedule once per model version, then drain a
+# small worker-local batch on each tick to keep Render responsive.
+_DFIS_MODEL_REFRESH_TARGET_VERSION: Optional[str] = None
 _DFIS_MODEL_REFRESH_PENDING_IDS: set = set()
 _DFIS_MODEL_REFRESH_ATTEMPT_AT: Dict[str, datetime] = {}
+_DFIS_MODEL_REFRESH_LAST_STARTED_AT: Optional[datetime] = None
+_DFIS_MODEL_REFRESH_BATCH_SIZE = 1
+_DFIS_MODEL_REFRESH_MIN_INTERVAL = timedelta(minutes=5)
+_DFIS_MODEL_REFRESH_HORIZON = timedelta(days=3)
 
 # Lineup probes have their own throttle. They must never write matches_history.last_pred_at,
 # because that timestamp is also the six-hour pre-match prediction scheduler clock.
@@ -579,7 +623,7 @@ async def _load_team_identity_context(
             _TEAM_IDENTITY_CONTEXT_CACHE_AT = now
             return context
         except Exception as exc:
-            print("DFIS_TEAM_IDENTITY_CONTEXT_LOAD_FAILED", {
+            _dfis_error_log("DFIS_TEAM_IDENTITY_CONTEXT_LOAD_FAILED", {
                 "error": f"{type(exc).__name__}: {str(exc)[:180]}",
             }, flush=True)
             return _TEAM_IDENTITY_CONTEXT_CACHE or {
@@ -622,7 +666,7 @@ async def _resolve_espn_team_identity(
             )
         ):
             record = {"identity_conflict": True, "canonical_name": raw_name}
-            print("DFIS_TEAM_IDENTITY_CACHE_CONFLICT", {
+            _dfis_error_log("DFIS_TEAM_IDENTITY_CACHE_CONFLICT", {
                 "namespace": namespace, "provider_team_id": external_id,
                 "observed_name": raw_name,
             }, flush=True)
@@ -642,7 +686,7 @@ async def _resolve_espn_team_identity(
 
         if len(mapping_rows) > 1:
             record = {"identity_conflict": True, "canonical_name": raw_name}
-            print("DFIS_TEAM_IDENTITY_AMBIGUOUS", {
+            _dfis_error_log("DFIS_TEAM_IDENTITY_AMBIGUOUS", {
                 "namespace": namespace, "provider_team_id": external_id,
                 "observed_name": raw_name,
             }, flush=True)
@@ -660,7 +704,7 @@ async def _resolve_espn_team_identity(
             canonical = str((team_row or {}).get("canonical_name") or "").strip()
             if not canonical or not observed_name_matches_identity(raw_name, canonical, alias_map):
                 record = {"identity_conflict": True, "canonical_name": raw_name}
-                print("DFIS_TEAM_IDENTITY_CONFLICT", {
+                _dfis_error_log("DFIS_TEAM_IDENTITY_CONFLICT", {
                     "namespace": namespace, "provider_team_id": external_id,
                     "mapped_name": canonical, "observed_name": raw_name,
                 }, flush=True)
@@ -778,7 +822,7 @@ async def _resolve_espn_team_identity(
         global _GLOBAL_ELO_DIRTY_AT
         if _GLOBAL_ELO_DIRTY_AT is None:
             _GLOBAL_ELO_DIRTY_AT = datetime.now(timezone.utc)
-        print("DFIS_ELO_NEW_TEAM_REGISTERED", {
+        _dfis_verbose_log("DFIS_ELO_NEW_TEAM_REGISTERED", {
             "namespace": namespace,
             "provider_team_id": external_id,
             "team_id": record.get("team_id"),
@@ -831,7 +875,7 @@ async def _upsert_team_season_membership(
         json=payload,
     )
     if response.status_code not in (200, 201):
-        print("DFIS_TEAM_MEMBERSHIP_WRITE_FAILED", {
+        _dfis_error_log("DFIS_TEAM_MEMBERSHIP_WRITE_FAILED", {
             "team_id": team_id, "namespace": namespace,
             "season": season, "status": response.status_code,
         })
@@ -1011,7 +1055,7 @@ async def _persist_football_logo_asset(
         return public_url
     except Exception as exc:
         # Asset failures must never block fixture sync, prediction or learning.
-        print("DFIS_LOGO_ASSET_BEST_EFFORT_ERROR", {
+        _dfis_error_log("DFIS_LOGO_ASSET_BEST_EFFORT_ERROR", {
             "asset_key": asset_key,
             "error": f"{type(exc).__name__}: {str(exc)[:160]}",
         }, flush=True)
@@ -1069,7 +1113,7 @@ async def _ensure_espn_team_lifecycle(
                     record["membership"] = membership
             return {"home": home, "away": away}
     except Exception as exc:
-        print("DFIS_TEAM_LIFECYCLE_BEST_EFFORT_ERROR", {
+        _dfis_error_log("DFIS_TEAM_LIFECYCLE_BEST_EFFORT_ERROR", {
             "namespace": namespace, "error": f"{type(exc).__name__}: {str(exc)[:180]}",
         })
         return empty
@@ -1101,7 +1145,7 @@ async def _persist_domestic_membership_from_form(
             source=f"espn_team_schedule:{source}",
         )
     except Exception as exc:
-        print("DFIS_TEAM_MEMBERSHIP_FORM_SYNC_FAILED", {
+        _dfis_error_log("DFIS_TEAM_MEMBERSHIP_FORM_SYNC_FAILED", {
             "team_id": identity.get("team_id"),
             "namespace": namespace,
             "error": f"{type(exc).__name__}: {str(exc)[:180]}",
@@ -5098,7 +5142,7 @@ async def fetch_team_recent_form(
             )
             if not schedule_team_id and resolved_id:
                 schedule_team_id = resolved_id
-                print("[RECENT_FORM_ALL_ID_CANDIDATE]", {
+                _dfis_verbose_log("[RECENT_FORM_ALL_ID_CANDIDATE]", {
                     "team": team_name,
                     "fixture_namespace": league_slug,
                     "candidate_team_id": schedule_team_id,
@@ -5137,7 +5181,7 @@ async def fetch_team_recent_form(
                 url = f"{ESPN_BASE}/{slg}/teams/{schedule_team_id}/schedule"
                 resp = await client.get(url, timeout=6.0, headers=ESPN_HEADERS)
                 if resp.status_code != 200:
-                    print("[RECENT_FORM_SCHEDULE_HTTP_ERROR]", {
+                    _dfis_error_log("[RECENT_FORM_SCHEDULE_HTTP_ERROR]", {
                         "team": team_name, "league": slg,
                         "status": resp.status_code,
                     }, flush=True)
@@ -5153,7 +5197,7 @@ async def fetch_team_recent_form(
                 if events:
                     _TEAM_SCHEDULE_CACHE[cache_key] = (now_utc, events)
                 else:
-                    print(
+                    _dfis_verbose_log(
                         "[RECENT_FORM_EMPTY_SCHEDULE]",
                         {"league": slg, "team_id": schedule_team_id,
                          "team": team_name, "cache_skipped": True},
@@ -5168,7 +5212,7 @@ async def fetch_team_recent_form(
                         _TEAM_SCHEDULE_CACHE_LOCKS.pop(stale_key, None)
                 return slg, events, schedule_team_id, roster_verified
             except Exception as schedule_exc:
-                print("[RECENT_FORM_SCHEDULE_ERROR]", {
+                _dfis_error_log("[RECENT_FORM_SCHEDULE_ERROR]", {
                     "team": team_name, "league": slg,
                     "error": str(schedule_exc)[:200],
                 }, flush=True)
@@ -5386,7 +5430,7 @@ async def fetch_team_recent_form(
                 })
                 facts_rows_used += 1
     except Exception as facts_exc:
-        print("[DFIS_TEAM_FACTS_RECENT_FORM_ERROR]", {
+        _dfis_error_log("[DFIS_TEAM_FACTS_RECENT_FORM_ERROR]", {
             "team": team_name, "error": str(facts_exc)[:240]
         })
 
@@ -5502,7 +5546,7 @@ async def fetch_team_recent_form(
 
     if not completed:
         if latest_domestic is None:
-            print("[RECENT_FORM_NO_MATCHES]", {
+            _dfis_verbose_log("[RECENT_FORM_NO_MATCHES]", {
                 "team": team_name,
                 "target_league": league_slug,
                 "target_team_id_available": bool(resolved_id),
@@ -5549,7 +5593,7 @@ async def fetch_team_recent_form(
         if result["current_league_assignment_fresh"]:
             result["latest_domestic_elo_league"] = latest_domestic[1]
     if int(result.get("matches_used") or 0) < 3:
-        print("[RECENT_FORM_LOW_COVERAGE]", {
+        _dfis_verbose_log("[RECENT_FORM_LOW_COVERAGE]", {
             "team": team_name,
             "target_league": league_slug,
             "matches_used": result.get("matches_used", 0),
@@ -5961,7 +6005,7 @@ async def _refresh_ai_team_strength_estimates(
                 if key:
                     cached[key] = row
     except Exception as exc:
-        print("DFIS_AI_ELO_CACHE_READ_FAILED", type(exc).__name__, flush=True)
+        _dfis_error_log("DFIS_AI_ELO_CACHE_READ_FAILED", type(exc).__name__, flush=True)
 
     team_by_id = {str(r.get("team_id")): str(r.get("canonical_name") or "").strip()
                   for r in team_rows if r.get("team_id") and r.get("canonical_name")}
@@ -5979,7 +6023,7 @@ async def _refresh_ai_team_strength_estimates(
         fixtures = fixture_resp.json() if fixture_resp.status_code == 200 else []
     except Exception as exc:
         fixtures = []
-        print("DFIS_AI_ELO_FIXTURE_READ_FAILED", type(exc).__name__, flush=True)
+        _dfis_error_log("DFIS_AI_ELO_FIXTURE_READ_FAILED", type(exc).__name__, flush=True)
 
     upcoming: Dict[str, str] = {}
     elo_teams = built_elo.get("teams") or {}
@@ -6052,14 +6096,14 @@ async def _refresh_ai_team_strength_estimates(
                         json=upserts,
                     )
                     write_resp.raise_for_status()
-                    print("DFIS_AI_ELO_ESTIMATES_SAVED", {
+                    _dfis_verbose_log("DFIS_AI_ELO_ESTIMATES_SAVED", {
                         "count":len(upserts), "teams":[r["team_name"] for r in upserts],
                         "model":GEMINI_PRIMARY_MODEL, "response_tag":tag,
                     }, flush=True)
             else:
-                print("DFIS_AI_ELO_ESTIMATES_SKIPPED", tag, flush=True)
+                _dfis_verbose_log("DFIS_AI_ELO_ESTIMATES_SKIPPED", tag, flush=True)
         except Exception as exc:
-            print("DFIS_AI_ELO_ESTIMATES_FAILED", type(exc).__name__, str(exc)[:180], flush=True)
+            _dfis_error_log("DFIS_AI_ELO_ESTIMATES_FAILED", type(exc).__name__, str(exc)[:180], flush=True)
 
     output: Dict[str, Dict[str, Any]] = {}
     for row in cached.values():
@@ -6612,7 +6656,7 @@ async def generate_narrative_analysis_with_ai(
     if mode in ("PREMATCH_INITIAL", "PREMATCH_INTEL", "PREMATCH_6H", "LINEUP"):
         generated_text = "\\n".join((long_txt, short_txt, sub_txt))
         if _prematch_report_contains_live_timeline(generated_text):
-            print("DFIS_AI_REPORT_TIMELINE_REJECTED", {
+            _dfis_error_log("DFIS_AI_REPORT_TIMELINE_REJECTED", {
                 "mode": mode,
                 "stage_label": stage_label,
                 "reason": "live_narrative_in_prematch_report",
@@ -7134,12 +7178,12 @@ async def _promote_ai_estimate_after_real_learning(
             json=rows,
         )
         resp.raise_for_status()
-        print("DFIS_AI_ELO_PROMOTED_TO_LEARNED", {
+        _dfis_verbose_log("DFIS_AI_ELO_PROMOTED_TO_LEARNED", {
             "count":len(rows), "teams":[r["team_name"] for r in rows],
             "samples":[r["evidence"]["matches_learned"] for r in rows],
         }, flush=True)
     except Exception as exc:
-        print("DFIS_AI_ELO_PROMOTION_FAILED", type(exc).__name__, str(exc)[:180], flush=True)
+        _dfis_error_log("DFIS_AI_ELO_PROMOTION_FAILED", type(exc).__name__, str(exc)[:180], flush=True)
 
 
 async def persist_match_feature_archive(
@@ -8475,7 +8519,7 @@ async def load_global_elo_ratings(
                 _GLOBAL_ELO_CACHE_AT = datetime.now(timezone.utc)
                 _GLOBAL_ELO_CACHE_RETRY_AT = None
                 _GLOBAL_ELO_DIRTY_AT = None
-                print("DFIS_GLOBAL_ELO_READY", {
+                _dfis_verbose_log("DFIS_GLOBAL_ELO_READY", {
                     "matches": built.get("matches_used"),
                     "teams": built.get("rated_teams"),
                     "teams_with_match_history": built.get("teams_with_match_history"),
@@ -8494,7 +8538,7 @@ async def load_global_elo_ratings(
             # This protects Supabase and prediction latency during a transient
             # source/API failure without dropping the Elo contribution.
             _GLOBAL_ELO_CACHE_RETRY_AT = datetime.now(timezone.utc) + _GLOBAL_ELO_CACHE_RETRY_DELAY
-            print("DFIS_GLOBAL_ELO_UNAVAILABLE", type(exc).__name__, flush=True)
+            _dfis_error_log("DFIS_GLOBAL_ELO_UNAVAILABLE", type(exc).__name__, flush=True)
             return _GLOBAL_ELO_CACHE or {}
 
 
@@ -8681,7 +8725,7 @@ async def _load_existing_data_uncached(
             json={"p_match_ids": match_id_chunk},
         )
         if meta_res.status_code != 200:
-            print("DFIS_FINISHED_SNAPSHOT_META_UNAVAILABLE", {
+            _dfis_error_log("DFIS_FINISHED_SNAPSHOT_META_UNAVAILABLE", {
                 "offset": chunk_start,
                 "status": meta_res.status_code,
                 "detail": meta_res.text[:240],
@@ -8711,7 +8755,7 @@ async def _load_existing_data_uncached(
 
     for match_snapshots in snaps_map.values():
         match_snapshots.sort(key=lambda row: str(row.get("created_at") or ""))
-    print("DFIS_SNAPSHOT_LOAD_COMPLETE", {
+    _dfis_verbose_log("DFIS_SNAPSHOT_LOAD_COMPLETE", {
         "unfinished_matches": len(unfinished_match_ids),
         "learned_finished_matches": len(learned_finished_match_ids),
         "match_chunks": snapshot_chunks_loaded,
@@ -8877,7 +8921,7 @@ async def fetch_existing_data(
         )
         _DFIS_LIVE_DATA_CACHE = loaded
         _DFIS_LIVE_DATA_CACHE_AT = datetime.now(timezone.utc)
-        print(
+        _dfis_verbose_log(
             "DFIS_LIVE_DATA_CACHE",
             {"status": "miss_loaded_full_dataset", "matches": len(loaded[0]),
              "snapshots_matches": len(loaded[1]),
@@ -8943,7 +8987,7 @@ async def execute_single_match_update(
         or ""
     ).strip()
     if neutral_site:
-        print("[DFIS_NEUTRAL_SITE]", {
+        _dfis_verbose_log("[DFIS_NEUTRAL_SITE]", {
             "match_id": str(ev.get("id") or ""),
             "venue": venue_name,
         }, flush=True)
@@ -8965,7 +9009,7 @@ async def execute_single_match_update(
         venue_name, home_team, away_team, neutral_site=neutral_site,
     )
     if venue_advantage_side != "home":
-        print("[DFIS_VENUE_ADVANTAGE_SIDE]", {
+        _dfis_verbose_log("[DFIS_VENUE_ADVANTAGE_SIDE]", {
             "match_id": str(ev.get("id") or ""),
             "home_team": home_team,
             "away_team": away_team,
@@ -9343,7 +9387,7 @@ async def execute_single_match_update(
                     f"{fulltime_guard_resp.text[:240]}"
                 )
             if fulltime_guard_resp.json():
-                print(
+                _dfis_verbose_log(
                     f"[FULLTIME_DEDUPE] existing automatic report found; skip AI regeneration for {match_id}",
                     flush=True,
                 )
@@ -9355,14 +9399,14 @@ async def execute_single_match_update(
                     )
                     state_resp.raise_for_status()
                 except Exception as state_exc:
-                    print(
+                    _dfis_error_log(
                         f"[FULLTIME_DEDUPE] final status sync failed for {match_id}: "
                         f"{type(state_exc).__name__}: {state_exc}",
                         flush=True,
                     )
                 return None
         except Exception as guard_exc:
-            print(
+            _dfis_error_log(
                 f"[FULLTIME_DEDUPE] lookup failed; skip AI generation for {match_id}: "
                 f"{type(guard_exc).__name__}: {guard_exc}",
                 flush=True,
@@ -9380,7 +9424,7 @@ async def execute_single_match_update(
             )
             clock_resp.raise_for_status()
         except Exception as exc:
-            print(f"[CLOCK] anchor update failed for {match_id}: {type(exc).__name__}: {exc}")
+            _dfis_error_log(f"[CLOCK] anchor update failed for {match_id}: {type(exc).__name__}: {exc}")
 
     if not need_summary:
         # Refresh only the visible live box score on every /tick pass.
@@ -9672,7 +9716,7 @@ async def execute_single_match_update(
                             # on every subsequent tick.
                             last_snap["top_scores"] = latest_top_scores
             except Exception as exc:
-                print(f"[LIVE_STATS] refresh failed for {match_id}: {type(exc).__name__}: {exc}")
+                _dfis_error_log(f"[LIVE_STATS] refresh failed for {match_id}: {type(exc).__name__}: {exc}")
 
         if (
             not need_summary
@@ -9727,7 +9771,7 @@ async def execute_single_match_update(
                                 (("final player performance snapshot patch", final_patch),), match_id
                             )
                 except Exception as exc:
-                    print(f"[PLAYER_PERFORMANCE] final summary fetch failed for {match_id}: {type(exc).__name__}: {exc}")
+                    _dfis_error_log(f"[PLAYER_PERFORMANCE] final summary fetch failed for {match_id}: {type(exc).__name__}: {exc}")
             await persist_learned_match(client, prev_match, match_snaps, ratings_map)
         if not need_summary:
             return None
@@ -9780,7 +9824,7 @@ async def execute_single_match_update(
     # Extract official starters and substitutes before calculating prematch lambdas.
     box_stats = extract_all_boxscore_stats(summary_data, home_team_id)
     if force_lineup_poll and norm_status == "SCHEDULED" and not box_stats["lineup_confirmed"]:
-        print("[LINEUP_POLL] official XI not confirmed", {
+        _dfis_verbose_log("[LINEUP_POLL] official XI not confirmed", {
             "match_id": match_id,
             "home_starters": len(box_stats.get("home_starters") or []),
             "away_starters": len(box_stats.get("away_starters") or []),
@@ -9984,7 +10028,7 @@ async def execute_single_match_update(
         "clock_seconds": clock_seconds,
     })
     if (home_score, away_score) != provider_score_pair:
-        print(
+        _dfis_verbose_log(
             "[LIVE_SCORE_RECONCILED]",
             {"match_id": match_id, "provider": provider_score_pair,
              "event_ledger": (home_score, away_score), "clock": clock_label},
@@ -10812,9 +10856,7 @@ async def execute_single_match_update(
     # ordinary six-hour cycle key can collide with a valid snapshot from the
     # previous model version and silently leave the old probabilities active.
     if force_prematch_refresh and not is_manual_force:
-        meta_payload["auto_dedupe_key"] = (
-            "prematch_model_refresh:dfis-v16-current-tier-venue-v1"
-        )
+        meta_payload["auto_dedupe_key"] = f"prematch_model_refresh:{ELO_VERSION}"
     # Stable keys make the other automatic prematch snapshots idempotent.
     elif not is_manual_force:
         if narrative_mode == "PREMATCH_INITIAL":
@@ -10901,12 +10943,12 @@ async def execute_single_match_update(
         and "prediction_snapshots_auto_dedupe_key_uidx" in snapshot_response.text
     ):
         if force_prematch_refresh:
-            print(
+            _dfis_verbose_log(
                 f"[DFIS_MODEL_VERSION_REFRESH_ALREADY_PERSISTED] {match_id}",
                 flush=True,
             )
             return {"match_id": match_id, "model_refresh_deduped": True}
-        print(f"[PREMATCH_DEDUPE] duplicate automatic snapshot suppressed for {match_id}", flush=True)
+        _dfis_verbose_log(f"[PREMATCH_DEDUPE] duplicate automatic snapshot suppressed for {match_id}", flush=True)
         return None
     ensure_successful_writes((("prediction_snapshots insert", snapshot_response),), match_id)
 
@@ -11982,7 +12024,7 @@ async def _backfill_recent_historical_match_logos(
                         "errors": 0,
                     }
                 except Exception as exc:
-                    print("DFIS_HISTORICAL_LOGO_BACKFILL_GROUP_ERROR", {
+                    _dfis_error_log("DFIS_HISTORICAL_LOGO_BACKFILL_GROUP_ERROR", {
                         "league": slug,
                         "date": day_token,
                         "error": f"{type(exc).__name__}: {str(exc)[:160]}",
@@ -12011,10 +12053,10 @@ async def _backfill_recent_historical_match_logos(
             "rows_updated": updated,
             "errors": errors,
         }
-        print("DFIS_HISTORICAL_LOGO_BACKFILL", summary, flush=True)
+        _dfis_verbose_log("DFIS_HISTORICAL_LOGO_BACKFILL", summary, flush=True)
         return summary
     except Exception as exc:
-        print("DFIS_HISTORICAL_LOGO_BACKFILL_ERROR", {
+        _dfis_error_log("DFIS_HISTORICAL_LOGO_BACKFILL_ERROR", {
             "error": f"{type(exc).__name__}: {str(exc)[:180]}",
         }, flush=True)
         return {"status": "failed", "rows_checked": 0, "rows_updated": 0, "errors": 1}
@@ -12210,7 +12252,7 @@ async def _sync_active_match_facts() -> Dict[str, Any]:
                             write.raise_for_status()
                             result = {"match_id": match_id, **patch}
                             checked += 1
-                            print("[DFIS_FAST_LIVE_FACTS]", {
+                            _dfis_verbose_log("[DFIS_FAST_LIVE_FACTS]", {
                                 "match_id": match_id,
                                 "status": new_status,
                                 "score": f"{patch['home_score']}-{patch['away_score']}",
@@ -12223,7 +12265,7 @@ async def _sync_active_match_facts() -> Dict[str, Any]:
                             errors.append(
                                 f"{match_id}: {type(exc).__name__}: {str(exc)[:160]}"
                             )
-                            print("[DFIS_FAST_LIVE_FACT_ERROR]", {
+                            _dfis_error_log("[DFIS_FAST_LIVE_FACT_ERROR]", {
                                 "match_id": match_id,
                                 "error": f"{type(exc).__name__}: {str(exc)[:160]}",
                             }, flush=True)
@@ -12242,7 +12284,7 @@ async def _sync_active_match_facts() -> Dict[str, Any]:
 
         except Exception as exc:
             errors.append(f"{type(exc).__name__}: {str(exc)[:180]}")
-            print("[DFIS_FAST_LIVE_FACT_SYNC_ERROR]", {
+            _dfis_error_log("[DFIS_FAST_LIVE_FACT_SYNC_ERROR]", {
                 "error": f"{type(exc).__name__}: {str(exc)[:180]}",
             }, flush=True)
 
@@ -12256,8 +12298,9 @@ async def _sync_active_match_facts() -> Dict[str, Any]:
 
 async def _run_tick_impl():
     global _DFIS_NIGHTLY_ATTEMPT_DATE
-    global _DFIS_MODEL_REFRESH_LOCAL_DATE
+    global _DFIS_MODEL_REFRESH_TARGET_VERSION
     global _DFIS_MODEL_REFRESH_PENDING_IDS, _DFIS_MODEL_REFRESH_ATTEMPT_AT
+    global _DFIS_MODEL_REFRESH_LAST_STARTED_AT
     now_utc = datetime.now(timezone.utc)
     if not SUPABASE_URL or not SUPABASE_KEY:
         return {
@@ -12364,13 +12407,7 @@ async def _run_tick_impl():
         scoreboard_elapsed_ms = int(
             (datetime.now(timezone.utc) - scoreboard_started_at).total_seconds() * 1000
         )
-        print("DFIS_TICK_PHASE", {
-            "phase": "scoreboard_fetch",
-            "elapsed_ms": scoreboard_elapsed_ms,
-            "competitions": len(SCHEDULED_LEAGUES),
-            "date_windows_per_competition": len(day_tokens),
-            "request_concurrency_limit": 8,
-        }, flush=True)
+
 
         event_records: Dict[str, Dict[str, Any]] = {}
         for league_slug, league_cn, league_ok, events_by_id, last_err, _day_window_complete, league_logo_payload in league_results:
@@ -12437,7 +12474,7 @@ async def _run_tick_impl():
                         state["round_label"] = label
                         state["_round_label_verified"] = True
                 except Exception as exc:
-                    print("DFIS_CUP_ROUND_LOOKUP_ERROR", {
+                    _dfis_error_log("DFIS_CUP_ROUND_LOOKUP_ERROR", {
                         "match_id": match_id,
                         "error": f"{type(exc).__name__}: {str(exc)[:140]}",
                     }, flush=True)
@@ -12540,10 +12577,10 @@ async def _run_tick_impl():
             # never turn a valid prediction/learning tick into a failure.
             team_registry_summary["status"] = "degraded"
             team_registry_summary["errors"] = 1
-            print("DFIS_TEAM_REGISTRY_TICK_ERROR", {
+            _dfis_error_log("DFIS_TEAM_REGISTRY_TICK_ERROR", {
                 "error": f"{type(exc).__name__}: {str(exc)[:180]}",
             }, flush=True)
-        print("DFIS_TEAM_REGISTRY", team_registry_summary, flush=True)
+
 
         # Backfill crests on already-finished fixtures without re-running prediction
         # or learning. The 6-hour gate keeps this out of the hot path.
@@ -12593,7 +12630,7 @@ async def _run_tick_impl():
                     "elo_cache_local_date": elo_cache_local_date,
                     "ml_training_cache_hit": bool(refreshed_ratings.get("_ml_training_cache_hit")),
                 }
-                print("DFIS_NIGHTLY_MAINTENANCE", nightly_maintenance_result, flush=True)
+                _dfis_verbose_log("DFIS_NIGHTLY_MAINTENANCE", nightly_maintenance_result, flush=True)
             except Exception as exc:
                 nightly_maintenance_result = {
                     "status": "failed",
@@ -12601,7 +12638,7 @@ async def _run_tick_impl():
                     "error": f"{type(exc).__name__}: {exc}"[:240],
                 }
                 errors.append(f"nightly maintenance failed: {type(exc).__name__}: {exc}")
-                print("DFIS_NIGHTLY_MAINTENANCE", nightly_maintenance_result, flush=True)
+                _dfis_verbose_log("DFIS_NIGHTLY_MAINTENANCE", nightly_maintenance_result, flush=True)
 
         # Only compact match-control columns are fetched on ordinary scheduler ticks.
         state_resp = await client.get(
@@ -12625,50 +12662,37 @@ async def _run_tick_impl():
         lineup_summary_cache: Dict[str, Dict[str, Any]] = {}
         retry_pending_ids = set()
 
-        # On the first scheduler pass after a worker starts, identify today's
-        # already-predicted scheduled fixtures. Their saved probabilities were
-        # produced by the previous deployed code and must be recalculated once.
-        local_refresh_date = now_utc.astimezone(_GLOBAL_ELO_TIMEZONE).date().isoformat()
-        if _DFIS_MODEL_REFRESH_LOCAL_DATE != local_refresh_date:
-            _DFIS_MODEL_REFRESH_LOCAL_DATE = local_refresh_date
-            _DFIS_MODEL_REFRESH_PENDING_IDS.clear()
-            for refresh_match_id, refresh_item in event_records.items():
-                refresh_state = refresh_item.get("state") or {}
-                refresh_prev = state_map.get(refresh_match_id) or {}
-                if (
-                    str(refresh_state.get("status") or "").upper() != "SCHEDULED"
-                    or not refresh_prev.get("last_pred_at")
-                ):
-                    continue
-                refresh_kickoff = _parse_iso_utc(str(refresh_state.get("match_date") or ""))
-                if (
-                    refresh_kickoff is not None
-                    and refresh_kickoff.astimezone(_GLOBAL_ELO_TIMEZONE).date().isoformat()
-                    == local_refresh_date
-                ):
-                    _DFIS_MODEL_REFRESH_PENDING_IDS.add(refresh_match_id)
-            _DFIS_MODEL_REFRESH_ATTEMPT_AT.clear()
-            print("DFIS_MODEL_VERSION_REFRESH_QUEUE", {
-                "local_date": local_refresh_date,
-                "queued": len(_DFIS_MODEL_REFRESH_PENDING_IDS),
-                "match_ids": sorted(_DFIS_MODEL_REFRESH_PENDING_IDS),
-            }, flush=True)
+        # Never spend model-refresh capacity while any fixture is live. The
+        # live schedule (including simultaneous goals and late-minute checkpoints)
+        # always owns this tick; stale prematch refresh resumes after the slate ends.
+        # A cold worker scans saved prematch diagnostics only in a quiet window.
+        model_refresh_scan_due = (
+            _DFIS_MODEL_REFRESH_TARGET_VERSION != ELO_VERSION
+            and not has_live_matches
+        )
+        selected_model_refresh_ids = set()
+        refresh_interval_open = (
+            _DFIS_MODEL_REFRESH_LAST_STARTED_AT is None
+            or now_utc - _DFIS_MODEL_REFRESH_LAST_STARTED_AT >= _DFIS_MODEL_REFRESH_MIN_INTERVAL
+        )
+        if (
+            not has_live_matches
+            and not model_refresh_scan_due
+            and _DFIS_MODEL_REFRESH_PENDING_IDS
+            and refresh_interval_open
+        ):
+            selected_batch, expired_ids = select_model_refresh_batch(
+                pending_ids=_DFIS_MODEL_REFRESH_PENDING_IDS,
+                event_records=event_records,
+                state_map=state_map,
+                attempted_at=_DFIS_MODEL_REFRESH_ATTEMPT_AT,
+                now_utc=now_utc,
+                batch_size=_DFIS_MODEL_REFRESH_BATCH_SIZE,
+            )
+            _DFIS_MODEL_REFRESH_PENDING_IDS.difference_update(expired_ids)
+            selected_model_refresh_ids = set(selected_batch)
+            full_due_ids.update(selected_model_refresh_ids)
 
-        for refresh_match_id in list(_DFIS_MODEL_REFRESH_PENDING_IDS):
-            refresh_item = event_records.get(refresh_match_id)
-            refresh_state = (refresh_item or {}).get("state") or {}
-            refresh_prev = state_map.get(refresh_match_id) or {}
-            if (
-                not refresh_item
-                or str(refresh_state.get("status") or "").upper() != "SCHEDULED"
-                or not refresh_prev.get("last_pred_at")
-            ):
-                _DFIS_MODEL_REFRESH_PENDING_IDS.discard(refresh_match_id)
-                _DFIS_MODEL_REFRESH_ATTEMPT_AT.pop(refresh_match_id, None)
-                continue
-            last_attempt = _DFIS_MODEL_REFRESH_ATTEMPT_AT.get(refresh_match_id)
-            if last_attempt is None or now_utc - last_attempt >= timedelta(minutes=10):
-                full_due_ids.add(refresh_match_id)
 
         for match_id, item in event_records.items():
             state = item["state"]
@@ -12724,7 +12748,26 @@ async def _run_tick_impl():
             elif status == "SCHEDULED":
                 match_at = _parse_iso_utc(state["match_date"], now_utc + timedelta(days=1))
                 mins_to_ko = (match_at - now_utc).total_seconds() / 60.0
-                if age is None or age >= timedelta(hours=6):
+                in_refresh_horizon = (
+                    now_utc < match_at <= now_utc + _DFIS_MODEL_REFRESH_HORIZON
+                )
+                held_for_model_refresh = (
+                    match_id in _DFIS_MODEL_REFRESH_PENDING_IDS
+                    and match_id not in selected_model_refresh_ids
+                )
+                held_for_initial_version_scan = (
+                    (
+                        model_refresh_scan_due
+                        or has_live_matches
+                    )
+                    and bool(prev and prev.get("last_pred_at"))
+                    and in_refresh_horizon
+                )
+                if (
+                    not held_for_model_refresh
+                    and not held_for_initial_version_scan
+                    and (age is None or age >= timedelta(hours=6))
+                ):
                     # Keep the normal six-hour prematch initialization/cycle.
                     full_due_ids.add(match_id)
                 # XI checks are handled by a lightweight, bounded probe below.
@@ -12852,7 +12895,7 @@ async def _run_tick_impl():
                     stats = extract_all_boxscore_stats(payload, home_team_id)
                     return match_id, payload, bool(stats.get("lineup_confirmed"))
                 except Exception as exc:
-                    print("[LINEUP_PROBE_ERROR]", {
+                    _dfis_error_log("[LINEUP_PROBE_ERROR]", {
                         "match_id": match_id,
                         "error": f"{type(exc).__name__}: {str(exc)[:140]}",
                     }, flush=True)
@@ -12867,15 +12910,7 @@ async def _run_tick_impl():
                     lineup_poll_ids.add(match_id)
                     lineup_summary_cache[match_id] = summary_payload
                     full_due_ids.add(match_id)
-                    print("[LINEUP_PROBE_CONFIRMED]", {
-                        "match_id": match_id,
-                        "kickoff_minutes": round(
-                            ((_parse_iso_utc(
-                                str(event_records[match_id]["state"].get("match_date") or ""),
-                                now_utc,
-                            ) - now_utc).total_seconds() / 60.0), 1
-                        ),
-                    }, flush=True)
+
 
         full_due_ids.update(retry_pending_ids)
 
@@ -12967,14 +13002,9 @@ async def _run_tick_impl():
             if refreshed_elo:
                 if _DFIS_LIVE_DATA_CACHE is not None:
                     _DFIS_LIVE_DATA_CACHE[2]["_global_elo"] = refreshed_elo
-                print("DFIS_GLOBAL_ELO_MATCH_REFRESH", {
-                    "matches": int(refreshed_elo.get("matches_used") or 0),
-                    "teams": int(refreshed_elo.get("rated_teams") or 0),
-                    "dirty_at": _GLOBAL_ELO_DIRTY_AT.isoformat() if _GLOBAL_ELO_DIRTY_AT else None,
-                    "cache_at": _GLOBAL_ELO_CACHE_AT.isoformat() if _GLOBAL_ELO_CACHE_AT else None,
-                }, flush=True)
 
-        if not full_due_ids:
+
+        if not full_due_ids and not model_refresh_scan_due:
             tick_summary = {
                 "status": "ok" if not errors else "completed_with_errors",
                 "time": now_utc.isoformat(),
@@ -12990,13 +13020,81 @@ async def _run_tick_impl():
                 "error_count": len(errors),
                 "errors_preview": [str(err)[:180] for err in errors[:3]],
             }
-            print("DFIS_TICK_SUMMARY", tick_summary, flush=True)
             return tick_summary
 
         # Phase 3: only when a prematch six-hour window, lineup poll, live match or
         # post-match retry is due do we load the prediction/learning datasets.
         existing_matches, existing_snaps, ratings_map = await fetch_existing_data(client, use_cache=True)
-        print(
+
+        if model_refresh_scan_due:
+            _DFIS_MODEL_REFRESH_TARGET_VERSION = ELO_VERSION
+            _DFIS_MODEL_REFRESH_PENDING_IDS.clear()
+            _DFIS_MODEL_REFRESH_ATTEMPT_AT.clear()
+            scanned_existing = 0
+            already_current = 0
+            refresh_cutoff = now_utc + _DFIS_MODEL_REFRESH_HORIZON
+
+            for refresh_match_id, refresh_item in event_records.items():
+                refresh_state = (refresh_item or {}).get("state") or {}
+                refresh_prev = state_map.get(refresh_match_id) or {}
+                if (
+                    str(refresh_state.get("status") or "").upper() != "SCHEDULED"
+                    or not refresh_prev.get("last_pred_at")
+                ):
+                    continue
+                refresh_kickoff = _parse_iso_utc(
+                    str(refresh_state.get("match_date") or "")
+                )
+                if (
+                    refresh_kickoff is None
+                    or refresh_kickoff <= now_utc
+                    or refresh_kickoff > refresh_cutoff
+                ):
+                    continue
+
+                scanned_existing += 1
+                automatic_snaps = get_auto_snapshots(
+                    existing_snaps.get(refresh_match_id) or []
+                )
+                latest_snapshot = max(
+                    automatic_snaps,
+                    key=lambda snap: str(snap.get("created_at") or ""),
+                    default=None,
+                )
+                latest_meta = get_snap_meta(latest_snapshot) if latest_snapshot else {}
+                matchup_meta = latest_meta.get("opponent_matchup") or {}
+                elo_meta = matchup_meta.get("global_elo") or {}
+                stored_elo_version = str(elo_meta.get("version") or "")
+
+                if stored_elo_version != ELO_VERSION:
+                    _DFIS_MODEL_REFRESH_PENDING_IDS.add(refresh_match_id)
+                else:
+                    already_current += 1
+                    last_at = _parse_iso_utc(str(refresh_prev.get("last_pred_at") or ""))
+                    if last_at is None or now_utc - last_at >= timedelta(hours=6):
+                        full_due_ids.add(refresh_match_id)
+
+            selected_batch = []
+            expired_ids = []
+            refresh_interval_open = (
+                _DFIS_MODEL_REFRESH_LAST_STARTED_AT is None
+                or now_utc - _DFIS_MODEL_REFRESH_LAST_STARTED_AT >= _DFIS_MODEL_REFRESH_MIN_INTERVAL
+            )
+            if refresh_interval_open:
+                selected_batch, expired_ids = select_model_refresh_batch(
+                    pending_ids=_DFIS_MODEL_REFRESH_PENDING_IDS,
+                    event_records=event_records,
+                    state_map=state_map,
+                    attempted_at=_DFIS_MODEL_REFRESH_ATTEMPT_AT,
+                    now_utc=now_utc,
+                    batch_size=_DFIS_MODEL_REFRESH_BATCH_SIZE,
+                )
+            _DFIS_MODEL_REFRESH_PENDING_IDS.difference_update(expired_ids)
+            selected_model_refresh_ids = set(selected_batch)
+            full_due_ids.update(selected_model_refresh_ids)
+
+
+        _dfis_verbose_log(
             "DFIS_TICK_LOADED",
             {
                 "reason": "scheduled_or_live_update_due",
@@ -13028,7 +13126,7 @@ async def _run_tick_impl():
                 "error_count": len(errors),
                 "errors_preview": [str(err)[:180] for err in errors[:3]],
             }
-            print("DFIS_TICK_YIELDED_TO_MANUAL", summary, flush=True)
+            _dfis_verbose_log("DFIS_TICK_YIELDED_TO_MANUAL", summary, flush=True)
             return summary
 
         # Deferred until urgent match facts and live updates are persisted.
@@ -13227,14 +13325,7 @@ async def _run_tick_impl():
                     "match_id": probed_id,
                     "error": probe_error,
                 })
-        print("DFIS_LIVE_EVENT_PROBE_SUMMARY", {
-            "scanned": len(live_probe_ids),
-            "urgent": len(live_event_probe_reasons),
-            "summary_cached": len(live_event_summary_cache),
-            "concurrency": 4,
-            "errors": len(live_probe_errors),
-            "error_preview": live_probe_errors[:3],
-        }, flush=True)
+
 
         # Process the most time-sensitive facts first. All scoreboard facts have
         # already been persisted above, so this ordering only prioritizes expensive
@@ -13315,16 +13406,29 @@ async def _run_tick_impl():
             match_id for match_id in live_due_ids
             if match_id not in set(urgent_live_due_ids)
         ]
-        # Drain all detected key events and material live-stat changes first;
-        # routine model refreshes remain capped so event discovery never queues
-        # behind ordinary 15-minute prediction work.
-        routine_live_budget = 2
-        deferred_live_due_ids = routine_live_due_ids[routine_live_budget:]
-        live_due_ids = urgent_live_due_ids + routine_live_due_ids[:routine_live_budget]
+        # Drain every detected key event first, then include every routine live
+        # fixture. Bounded four-wide batches limit simultaneous expensive work
+        # without dropping matches 5-10 from the live update queue.
+        live_batch_size = 4
+        live_batches = build_live_update_batches(
+            urgent_live_due_ids,
+            routine_live_due_ids,
+            batch_size=live_batch_size,
+        )
+        live_due_ids = [match_id for batch in live_batches for match_id in batch]
+        deferred_live_due_ids = []
         non_live_due_ids = [
             match_id for match_id in ordered_due_ids
             if match_id not in set(live_due_ids) and match_id not in set(deferred_live_due_ids)
         ]
+        if has_live_matches:
+            # Scheduled forecasts, including old-version refreshes, wait while
+            # any live fixture is active. Finished transitions remain eligible.
+            non_live_due_ids = [
+                match_id for match_id in non_live_due_ids
+                if str(((event_records.get(match_id) or {}).get("state") or {}).get("status") or "").upper()
+                != "SCHEDULED"
+            ]
 
         # Process the stalest pre-match predictions first. Sorting only by match
         # ID let newer cup fixtures occupy the head of the serialized queue while
@@ -13349,29 +13453,8 @@ async def _run_tick_impl():
             )
 
         non_live_due_ids.sort(key=_non_live_due_priority)
-        print("DFIS_NON_LIVE_QUEUE_ORDER", {
-            "count": len(non_live_due_ids),
-            "model_refresh_count": sum(
-                1 for match_id in non_live_due_ids
-                if match_id in _DFIS_MODEL_REFRESH_PENDING_IDS
-            ),
-            "oldest_first": [
-                {
-                    "match_id": match_id,
-                    "model_refresh": match_id in _DFIS_MODEL_REFRESH_PENDING_IDS,
-                    "last_pred_at": (state_map.get(match_id) or {}).get("last_pred_at"),
-                    "kickoff": ((event_records.get(match_id) or {}).get("state") or {}).get("match_date"),
-                }
-                for match_id in non_live_due_ids[:12]
-            ],
-        }, flush=True)
 
-        if deferred_live_due_ids:
-            print("DFIS_LIVE_ROUTINE_DEFERRED", {
-                "deferred": len(deferred_live_due_ids),
-                "urgent_event_updates": len(urgent_live_due_ids),
-                "routine_processed": min(len(routine_live_due_ids), routine_live_budget),
-            }, flush=True)
+
 
         async def _run_one_live_match(match_id: str):
             item = event_records.get(match_id)
@@ -13411,59 +13494,30 @@ async def _run_tick_impl():
             except Exception as exc:
                 return None, f"event {match_id} err: {type(exc).__name__}: {exc}"
 
-        live_batch_size = 2
-        for batch_start in range(0, len(live_due_ids), live_batch_size):
+        for batch in live_batches:
             if _match_update_gate.manual_pending:
                 return _yield_tick_for_manual_update()
-            batch = live_due_ids[batch_start:batch_start + live_batch_size]
-            print("DFIS_LIVE_BATCH_START", {
-                "batch": batch_start // live_batch_size + 1,
-                "batch_size": len(batch),
-                "live_due_total": len(live_due_ids),
-                "match_ids": batch,
-                "urgent_event_reasons": {
-                    match_id: live_event_probe_reasons[match_id]
-                    for match_id in batch if match_id in live_event_probe_reasons
-                },
-            }, flush=True)
             batch_results = await asyncio.gather(*[
                 _run_one_live_match(match_id) for match_id in batch
             ])
-            batch_triggered = 0
-            batch_errors = 0
             for triggered, error in batch_results:
                 if triggered:
                     triggered_events.append(triggered)
-                    batch_triggered += 1
                 if error:
                     errors.append(error)
-                    batch_errors += 1
-            print("DFIS_LIVE_BATCH_DONE", {
-                "batch": batch_start // live_batch_size + 1,
-                "triggered": batch_triggered,
-                "errors": batch_errors,
-            }, flush=True)
 
         # Scheduled/finished work remains serialized: finished-match learning can
         # update shared rating state and must retain its established ordering.
         # A single slow provider/AI call must not stall every other overdue fixture.
-        for queue_index, match_id in enumerate(non_live_due_ids, start=1):
+        for match_id in non_live_due_ids:
             if _match_update_gate.manual_pending:
                 return _yield_tick_for_manual_update()
             item = event_records.get(match_id)
             if not item:
                 continue
             match_started_at = datetime.now(timezone.utc)
-            match_state = item.get("state") or {}
-            print("DFIS_NON_LIVE_MATCH_START", {
-                "queue_index": queue_index,
-                "queue_total": len(non_live_due_ids),
-                "match_id": match_id,
-                "home": match_state.get("home_team"),
-                "away": match_state.get("away_team"),
-                "status": match_state.get("status"),
-                "last_pred_at": (state_map.get(match_id) or {}).get("last_pred_at"),
-            }, flush=True)
+            if match_id in _DFIS_MODEL_REFRESH_PENDING_IDS:
+                _DFIS_MODEL_REFRESH_LAST_STARTED_AT = match_started_at
             try:
                 triggered = await asyncio.wait_for(
                     execute_single_match_update(
@@ -13489,16 +13543,6 @@ async def _run_tick_impl():
                     if match_id in _DFIS_MODEL_REFRESH_PENDING_IDS:
                         _DFIS_MODEL_REFRESH_PENDING_IDS.discard(match_id)
                         _DFIS_MODEL_REFRESH_ATTEMPT_AT.pop(match_id, None)
-                        print(
-                            "DFIS_MODEL_VERSION_REFRESH_ALREADY_PERSISTED"
-                            if triggered.get("model_refresh_deduped")
-                            else "DFIS_MODEL_VERSION_REFRESH_DONE",
-                            {
-                                "match_id": match_id,
-                                "remaining": len(_DFIS_MODEL_REFRESH_PENDING_IDS),
-                            },
-                            flush=True,
-                        )
                 elif match_id in _DFIS_MODEL_REFRESH_PENDING_IDS:
                     _DFIS_MODEL_REFRESH_ATTEMPT_AT[match_id] = now_utc
                 logo_patch = {
@@ -13513,21 +13557,13 @@ async def _run_tick_impl():
                         json=logo_patch,
                     )
                     logo_resp.raise_for_status()
-                print("DFIS_NON_LIVE_MATCH_DONE", {
-                    "queue_index": queue_index,
-                    "match_id": match_id,
-                    "triggered": bool(triggered),
-                    "elapsed_seconds": round(
-                        (datetime.now(timezone.utc) - match_started_at).total_seconds(), 2
-                    ),
-                }, flush=True)
             except asyncio.TimeoutError:
                 if match_id in _DFIS_MODEL_REFRESH_PENDING_IDS:
                     _DFIS_MODEL_REFRESH_ATTEMPT_AT[match_id] = now_utc
                 errors.append(
                     f"event {match_id} timed out after 180 seconds; continuing the due queue"
                 )
-                print("DFIS_NON_LIVE_MATCH_TIMEOUT", {
+                _dfis_error_log("DFIS_NON_LIVE_MATCH_TIMEOUT", {
                     "queue_index": queue_index,
                     "match_id": match_id,
                     "timeout_seconds": 180,
@@ -13536,7 +13572,7 @@ async def _run_tick_impl():
                 if match_id in _DFIS_MODEL_REFRESH_PENDING_IDS:
                     _DFIS_MODEL_REFRESH_ATTEMPT_AT[match_id] = now_utc
                 errors.append(f"event {match_id} err: {type(exc).__name__}: {exc}")
-                print("DFIS_NON_LIVE_MATCH_ERROR", {
+                _dfis_error_log("DFIS_NON_LIVE_MATCH_ERROR", {
                     "queue_index": queue_index,
                     "match_id": match_id,
                     "error": f"{type(exc).__name__}: {str(exc)[:220]}",
@@ -13544,7 +13580,7 @@ async def _run_tick_impl():
 
         # Lower-priority post-match learning retries run only after current
         # scoreboard facts, urgent events and due live match updates are handled.
-        for finished_row in pending_finished:
+        for finished_row in (pending_finished if not has_live_matches else []):
             if _match_update_gate.manual_pending:
                 return _yield_tick_for_manual_update()
             match_id = str(finished_row["match_id"])
@@ -13556,7 +13592,6 @@ async def _run_tick_impl():
                     snaps=match_snaps,
                     ratings_map=ratings_map,
                 )
-                print("DFIS_POSTMATCH_RESULT", {"match_id": match_id, "result": result}, flush=True)
                 if result:
                     postmatch_learning_results.append(result)
             except Exception as exc:
@@ -13578,15 +13613,19 @@ async def _run_tick_impl():
 
         # Backfill recent player rows only on a real model/learning pass, never on
         # scheduler-only ticks. Each match has its own six-hour attempt cooldown.
-        player_backfill_result = await backfill_recent_player_performances(
-            client=client,
-            now_utc=now_utc,
-            existing_matches=existing_matches,
-            existing_snaps=existing_snaps,
-            ratings_map=ratings_map,
+        player_backfill_result = (
+            await backfill_recent_player_performances(
+                client=client,
+                now_utc=now_utc,
+                existing_matches=existing_matches,
+                existing_snaps=existing_snaps,
+                ratings_map=ratings_map,
+            )
+            if not has_live_matches
+            else {"attempted": 0, "collected_matches": 0, "player_rows": 0, "failed": 0}
         )
         if player_backfill_result.get("attempted"):
-            print("DFIS_PLAYER_PERFORMANCE_BACKFILL", {
+            _dfis_verbose_log("DFIS_PLAYER_PERFORMANCE_BACKFILL", {
                 "attempted": player_backfill_result.get("attempted"),
                 "collected_matches": player_backfill_result.get("collected_matches"),
                 "player_rows": player_backfill_result.get("player_rows"),
@@ -13609,7 +13648,6 @@ async def _run_tick_impl():
             "error_count": len(errors),
             "errors_preview": [str(err)[:180] for err in errors[:3]],
         }
-        print("DFIS_TICK_SUMMARY", tick_summary, flush=True)
         return tick_summary
 
 
@@ -13630,7 +13668,6 @@ async def run_tick():
         if current_fast is None or current_fast.done():
             async def _run_fast_fact_sync():
                 result = await _sync_active_match_facts()
-                print("[DFIS_FAST_LIVE_FACT_SYNC_RESULT]", result, flush=True)
                 return result
 
             _DFIS_FAST_LIVE_FACT_TASK = asyncio.create_task(
@@ -13645,20 +13682,12 @@ async def run_tick():
 
     async def _run_scheduled_tick():
         summary = await _run_tick_impl()
-        print("DFIS_TICK_BACKGROUND_RESULT", {
-            "status": str(summary.get("status") or "completed"),
-            "time": summary.get("time"),
-            "matches_scanned": int(summary.get("matches_scanned") or 0),
-            "due_matches": int(summary.get("due_matches") or 0),
-            "triggered_count": int(summary.get("triggered_count") or 0),
-            "error_count": int(summary.get("error_count") or 0),
-        }, flush=True)
         return summary
 
     async def _run_with_gate():
         result = await _match_update_gate.run_automatic(_run_scheduled_tick)
         if isinstance(result, dict) and result.get("status") in ("skipped", "paused_for_manual_update"):
-            print("DFIS_TICK_NOT_STARTED", {
+            _dfis_verbose_log("DFIS_TICK_NOT_STARTED", {
                 "status": result.get("status"),
                 "reason": "manual_update_or_existing_gate_lock",
             }, flush=True)

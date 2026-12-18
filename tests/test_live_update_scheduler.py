@@ -1,6 +1,7 @@
 import unittest
 
 from live_update_scheduler import (
+    build_live_update_batches,
     select_automatic_live_update,
     select_unseen_event_batch,
     events_from_snapshots,
@@ -349,3 +350,31 @@ class HalftimeStatusDetectionTests(unittest.TestCase):
             },
         }
         self.assertFalse(is_halftime_status(status))
+
+
+
+class BoundedLiveBatchTests(unittest.TestCase):
+    def test_ten_simultaneous_matches_are_all_kept_in_four_wide_batches(self):
+        urgent = [f"goal-{index}" for index in range(4)]
+        routine = [f"routine-{index}" for index in range(6)]
+        batches = build_live_update_batches(urgent, routine, batch_size=4)
+
+        self.assertEqual([len(batch) for batch in batches], [4, 4, 2])
+        flattened = [match_id for batch in batches for match_id in batch]
+        self.assertEqual(flattened, urgent + routine)
+        self.assertEqual(len(flattened), 10)
+
+    def test_urgent_events_precede_routine_and_duplicates_are_removed(self):
+        batches = build_live_update_batches(
+            ["goal-a", "goal-b", "goal-a"],
+            ["routine-a", "goal-b", "routine-b"],
+            batch_size=3,
+        )
+        self.assertEqual(batches, [["goal-a", "goal-b", "routine-a"], ["routine-b"]])
+
+    def test_nonpositive_batch_size_does_not_schedule_work(self):
+        self.assertEqual(build_live_update_batches(["goal-a"], ["routine-a"], 0), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
