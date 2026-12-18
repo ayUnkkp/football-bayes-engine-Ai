@@ -2315,6 +2315,7 @@ def extract_match_score_breakdown(home_comp: Dict[str, Any], away_comp: Dict[str
         return out
 
     hp, ap = periods(home_comp), periods(away_comp)
+    shoot_h = shoot_a = None
     phase = espn_match_phase(status_obj or {})
     has_extra = any(p > 2 for p in set(hp) | set(ap)) or phase in ("EXTRA_TIME_1", "EXTRA_TIME_2")
     home_final = int(home_comp.get("score") or 0)
@@ -2323,13 +2324,17 @@ def extract_match_score_breakdown(home_comp: Dict[str, Any], away_comp: Dict[str
         reg_h, reg_a = hp[1] + hp[2], ap[1] + ap[2]
         et_h = sum(v for p, v in hp.items() if p > 2 and p < 5)
         et_a = sum(v for p, v in ap.items() if p > 2 and p < 5)
+        # ESPN can expose penalty kicks as period five; never count them as goals.
+        if 5 in hp:
+            shoot_h = hp[5]
+        if 5 in ap:
+            shoot_a = ap[5]
         reg_known = True
     elif not has_extra:
         reg_h, reg_a, et_h, et_a, reg_known = home_final, away_final, 0, 0, True
     else:
         reg_h = reg_a = et_h = et_a = None
         reg_known = False
-    shoot_h = shoot_a = None
     for comp, side in ((home_comp, "h"), (away_comp, "a")):
         shootout = comp.get("shootout") or comp.get("penalties") or {}
         if isinstance(shootout, dict):
@@ -8822,6 +8827,11 @@ async def execute_single_match_update(
     except ValueError:
         home_score, away_score = 0, 0
     score_breakdown = extract_match_score_breakdown(home_comp, away_comp, ev.get("status") or comp.get("status") or {})
+    # ESPN's aggregate score can include the shootout tally (e.g. 9-8)
+    # after a 4-2 match. Persist regulation + extra-time goals as the match score.
+    if score_breakdown.get("regulation_score_known"):
+        home_score = int(score_breakdown["regulation_home_score"] or 0) + int(score_breakdown["extra_time_home_score"] or 0)
+        away_score = int(score_breakdown["regulation_away_score"] or 0) + int(score_breakdown["extra_time_away_score"] or 0)
 
     # Merge both ESPN status levels. Either level may update before the other:
     # FINISHED wins over stale IN, and IN wins over stale PRE.
@@ -9288,14 +9298,23 @@ async def execute_single_match_update(
                                     summary_home, summary_away,
                                     summary_header.get("status") or summary_comp.get("status") or status_obj,
                                 )
+                                if score_breakdown.get("regulation_score_known"):
+                                    home_score = int(score_breakdown["regulation_home_score"] or 0) + int(score_breakdown["extra_time_home_score"] or 0)
+                                    away_score = int(score_breakdown["regulation_away_score"] or 0) + int(score_breakdown["extra_time_away_score"] or 0)
 
                         # The event ledger can lead both the score and clock fields.
                         live_score_evidence = live_events + events_from_snapshots(match_snaps)
                         home_score, away_score = reconcile_score_from_events(
                             home_score, away_score, live_score_evidence
                         )
-                        home_score = max(home_score, int(prev_match.get("home_score") or 0))
-                        away_score = max(away_score, int(prev_match.get("away_score") or 0))
+                        if score_breakdown.get("regulation_score_known"):
+                            # Do not let an old contaminated aggregate score override
+                            # the verified regulation + extra-time result.
+                            home_score = int(score_breakdown["regulation_home_score"] or 0) + int(score_breakdown["extra_time_home_score"] or 0)
+                            away_score = int(score_breakdown["regulation_away_score"] or 0) + int(score_breakdown["extra_time_away_score"] or 0)
+                        else:
+                            home_score = max(home_score, int(prev_match.get("home_score") or 0))
+                            away_score = max(away_score, int(prev_match.get("away_score") or 0))
                         reconciled_minute, reconciled_clock_label = reconcile_clock_from_events(
                             minute_val, clock_label, live_score_evidence
                         )
