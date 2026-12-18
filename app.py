@@ -8417,15 +8417,15 @@ async def load_global_elo_ratings(
             )
             del external_rows, team_names
 
-            # Once the Elo snapshot has been built, its per-match snapshots and
-            # team aggregates are self-contained; release the replay input before
-            # caching the much smaller result structure.
+            # Build the historical Elo snapshot while retaining the canonical
+            # team and competition registries needed to reconcile external AI
+            # strength estimates. Releasing these inputs before this call raised
+            # UnboundLocalError and silently returned an empty Global Elo prior.
             built = build_global_elo_ratings(
                 elo_rows,
                 aliases=identity_alias_map,
                 registered_teams=registered_team_names,
             )
-            del elo_rows, registered_team_names
             built["aliases"] = alias_map
             built["history_merge"] = history_merge_stats
             built["history_source_available"] = history_source_available
@@ -8434,6 +8434,8 @@ async def load_global_elo_ratings(
             built["ai_team_strength_estimates"] = await _refresh_ai_team_strength_estimates(
                 client, built, team_rows, competition_rows
             )
+            # All dependent reconciliation is complete; now release replay inputs.
+            del elo_rows, registered_team_names, team_rows, competition_rows
             if int(built.get("matches_used") or 0) > 0:
                 _GLOBAL_ELO_CACHE = built
                 _GLOBAL_ELO_CACHE_AT = datetime.now(timezone.utc)
