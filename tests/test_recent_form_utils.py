@@ -49,10 +49,26 @@ class RecentFormUtilityTests(unittest.TestCase):
         self.assertEqual(competition_slug_from_label("La Liga"), "esp.1")
         self.assertEqual(competition_slug_from_label("Primera Federación"), "esp.3")
         self.assertEqual(competition_slug_from_label("国王杯"), "esp.copa_del_rey")
-        self.assertEqual(competition_slug_from_label("National 1"), "fra.national1")
+        target = datetime(2026, 12, 18, tzinfo=timezone.utc)
+        self.assertEqual(
+            competition_slug_from_label("National 1", target_date=target),
+            "fra.national1",
+        )
+        self.assertEqual(
+            competition_slug_from_label("National 2", target_date=target),
+            "fra.national2_2026",
+        )
+        self.assertEqual(
+            competition_slug_from_label("National 2", target_date="2025-12-18"),
+            "fra.4",
+        )
         self.assertEqual(competition_slug_from_label("Régional 1"), "fra.6")
         self.assertEqual(competition_slug_from_label("Régional 2"), "fra.7")
         self.assertEqual(elo_league_for_schedule_slug("fra.national1"), "national 1")
+        self.assertEqual(
+            elo_league_for_schedule_slug("fra.national2_2026"),
+            "national 2 2026-27",
+        )
         self.assertEqual(elo_league_for_schedule_slug("fra.6"), "regional 1")
         self.assertEqual(elo_league_for_schedule_slug("fra.7"), "regional 2")
 
@@ -103,7 +119,7 @@ class RecentFormUtilityTests(unittest.TestCase):
             ("Nimes", "national 1"),
             ("Aviron Bayonnais", "national 1"),
             ("Bayonne", "national 1"),
-            ("CA Pontarlier", "national 2"),
+            ("CA Pontarlier", "national 2 2026-27"),
             ("Stade Bordelais", "regional 1"),
             ("Oberlauterbach", "regional 2"),
             ("US Oberlauterbach-Eberbach", "regional 2"),
