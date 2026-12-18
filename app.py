@@ -27,7 +27,7 @@ from match_context import (
 from bayesian_evidence import reconcile_cumulative_counter, reconcile_delayed_goal_sot, reconcile_shot_sot_counters
 from learning_queue import finished_matches_pending_learning
 from comeback_momentum import comeback_features
-from competition_rounds import CUP_COMPETITION_SLUGS, extract_cup_round_label
+from competition_rounds import CUP_COMPETITION_SLUGS, extract_cup_round_label, resolve_advancing_side
 from lead_fragility import lead_fragility_features
 from snapshot_persistence import ensure_successful_writes
 from team_identity import (
@@ -9077,24 +9077,17 @@ async def execute_single_match_update(
         state_raw, detail_raw, status_obj = fallback_candidate
         norm_status = "SCHEDULED"
 
-    # Mark the eliminated team for every completed single-leg cup knockout,
-    # not only penalty shootouts. Two-legged ties and league/group stages are
-    # excluded because the match winner may not be the overall qualifier.
-    advancement_round = str(round_label or "").strip()
-    is_single_leg_knockout = bool(
-        league_slug in CUP_COMPETITION_SLUGS
-        and advancement_round
-        and not any(token in advancement_round for token in ("小组赛", "联赛阶段", "首回合", "次回合"))
+    advancing_side = resolve_advancing_side(
+        league_slug=league_slug,
+        status=norm_status,
+        advancement_round=round_label,
+        home_winner=home_comp.get("winner") is True,
+        away_winner=away_comp.get("winner") is True,
+        home_score=home_score,
+        away_score=away_score,
+        penalties_home_score=score_breakdown.get("penalties_home_score"),
+        penalties_away_score=score_breakdown.get("penalties_away_score"),
     )
-    advancing_side = None
-    if norm_status == "FINISHED" and is_single_leg_knockout:
-        home_won = home_comp.get("winner") is True
-        away_won = away_comp.get("winner") is True
-        if home_won != away_won:
-            advancing_side = "HOME" if home_won else "AWAY"
-        elif home_score != away_score:
-            # Fallback for providers/fixtures where the explicit winner flag is absent.
-            advancing_side = "HOME" if home_score > away_score else "AWAY"
 
     match_date = ev.get("date") or comp.get("date") or now_utc.isoformat()
     team_lifecycle = await _ensure_espn_team_lifecycle(

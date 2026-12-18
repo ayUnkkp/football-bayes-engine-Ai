@@ -23,6 +23,55 @@ CUP_COMPETITION_SLUGS = frozenset({
     "fra.coupe_de_france",
 })
 
+def resolve_advancing_side(
+    *,
+    league_slug: str,
+    status: str,
+    advancement_round: str | None,
+    home_winner: bool,
+    away_winner: bool,
+    home_score: int,
+    away_score: int,
+    penalties_home_score: int | None = None,
+    penalties_away_score: int | None = None,
+) -> str | None:
+    """Resolve the team advancing from a completed cup tie.
+
+    A confirmed penalty shootout is decisive even when ESPN omits the round
+    label or exposes a contaminated aggregate scoreboard. Penalty kicks are
+    not added to the match goal score; they determine only the advancing side.
+    For non-penalty ties, preserve the existing explicit single-leg-round rule.
+    """
+    slug = str(league_slug or "").strip().lower()
+    if str(status or "").strip().upper() != "FINISHED" or slug not in CUP_COMPETITION_SLUGS:
+        return None
+
+    try:
+        pen_home = int(penalties_home_score) if penalties_home_score is not None else None
+        pen_away = int(penalties_away_score) if penalties_away_score is not None else None
+    except (TypeError, ValueError):
+        pen_home = pen_away = None
+    if pen_home is not None and pen_away is not None and pen_home != pen_away:
+        return "HOME" if pen_home > pen_away else "AWAY"
+
+    round_label = str(advancement_round or "").strip()
+    is_single_leg_knockout = bool(
+        round_label
+        and not any(token in round_label for token in ("小组赛", "联赛阶段", "首回合", "次回合"))
+    )
+    if not is_single_leg_knockout:
+        return None
+    if bool(home_winner) != bool(away_winner):
+        return "HOME" if home_winner else "AWAY"
+    try:
+        home_value, away_value = int(home_score), int(away_score)
+    except (TypeError, ValueError):
+        return None
+    if home_value == away_value:
+        return None
+    return "HOME" if home_value > away_value else "AWAY"
+
+
 _TEXT_KEYS = {
     "round", "roundname", "round_name", "rounddisplayname", "round_display_name",
     "stage", "stagename", "stage_name", "stagedisplayname", "stage_display_name",

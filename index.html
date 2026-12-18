@@ -3054,6 +3054,17 @@
         const isActiveMatch = isLive || isPaused;
         const isScheduled = !isFin && !isActiveMatch;
         const ev = isFin ? evaluateFinishedMatch(m, snaps) : null;
+        const penaltiesHomeScore = m.penalties_home_score == null ? null : Number(m.penalties_home_score);
+        const penaltiesAwayScore = m.penalties_away_score == null ? null : Number(m.penalties_away_score);
+        const hasPenaltyResult = Number.isFinite(penaltiesHomeScore)
+          && Number.isFinite(penaltiesAwayScore);
+        const advancingSideForDisplay = String(m.advancing_side || "").toUpperCase();
+        const advancingTeamForDisplay = advancingSideForDisplay === "HOME"
+          ? m.home_team
+          : advancingSideForDisplay === "AWAY" ? m.away_team : "";
+        const advancementHTML = advancingTeamForDisplay
+          ? `<div class="col-span-3 text-center text-[11px] text-emerald-300 mt-1">杯赛晋级：${advancingTeamForDisplay}${hasPenaltyResult ? `（点球 ${penaltiesHomeScore}-${penaltiesAwayScore}）` : ""}</div>`
+          : "";
 
         const scoreDisplay = (isActiveMatch || isFin)
           ? `${m.home_score ?? 0} : ${m.away_score ?? 0}`
@@ -3344,7 +3355,7 @@
                   ${footballLogoHTML(m.away_logo_url, m.away_team, "w-12 h-12 sm:w-16 sm:h-16")}
                   <div class="w-full text-[clamp(0.95rem,3.7vw,2rem)] font-bold text-white leading-tight break-words">${m.away_team}</div>
                 </div>
-                ${isFin && ev ? `<div class="col-span-3 text-center text-[11px] text-emerald-300 mt-3">终场赛果：${ev.actualLabel}</div>` : ""}
+                ${isFin && ev ? `<div class="col-span-3 text-center text-[11px] text-emerald-300 mt-3">${hasPenaltyResult ? "常规时间/加时赛果" : "终场赛果"}：${ev.actualLabel}</div>${advancementHTML}` : ""}
               </div>
             `}
 

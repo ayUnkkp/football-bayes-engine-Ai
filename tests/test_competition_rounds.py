@@ -1,6 +1,6 @@
 import unittest
 
-from competition_rounds import CUP_COMPETITION_SLUGS, extract_cup_round_label
+from competition_rounds import CUP_COMPETITION_SLUGS, extract_cup_round_label, resolve_advancing_side
 
 
 class CompetitionRoundLabelTests(unittest.TestCase):
@@ -71,6 +71,53 @@ class CompetitionRoundLabelTests(unittest.TestCase):
             }],
         }
         self.assertEqual(extract_cup_round_label(event, "ita.coppa_italia"), "16强")
+
+    def test_penalty_score_resolves_advancing_side_without_round_label(self):
+        self.assertEqual(
+            resolve_advancing_side(
+                league_slug="fra.coupe_de_france",
+                status="FINISHED",
+                advancement_round=None,
+                home_winner=False,
+                away_winner=False,
+                home_score=2,
+                away_score=23,
+                penalties_home_score=5,
+                penalties_away_score=3,
+            ),
+            "HOME",
+        )
+
+    def test_away_penalty_winner_is_selected(self):
+        self.assertEqual(
+            resolve_advancing_side(
+                league_slug="ita.coppa_italia",
+                status="FINISHED",
+                advancement_round="16强",
+                home_winner=False,
+                away_winner=False,
+                home_score=1,
+                away_score=1,
+                penalties_home_score=2,
+                penalties_away_score=4,
+            ),
+            "AWAY",
+        )
+
+    def test_penalty_score_does_not_decide_league_fixture_advancement(self):
+        self.assertIsNone(
+            resolve_advancing_side(
+                league_slug="fra.1",
+                status="FINISHED",
+                advancement_round=None,
+                home_winner=False,
+                away_winner=False,
+                home_score=2,
+                away_score=2,
+                penalties_home_score=5,
+                penalties_away_score=3,
+            )
+        )
 
     def test_league_competitions_do_not_receive_cup_round_labels(self):
         event = {"competitions": [{"notes": [{"headline": "Round of 16"}]}]}
