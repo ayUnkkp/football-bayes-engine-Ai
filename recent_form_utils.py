@@ -450,11 +450,15 @@ def competition_slug_from_label(
         target_day and date(2026, 7, 1) <= target_day <= date(2027, 6, 30)
     )
 
-    national1_labels = {"national 1", "championnat national 1", "national1"}
-    national2_labels = {"national 2", "championnat national 2", "national2"}
-    if key in national1_labels:
+    has_national1_label = any(
+        phrase in key for phrase in ("championnat national 1", "national 1", "national1")
+    )
+    has_national2_label = any(
+        phrase in key for phrase in ("championnat national 2", "national 2", "national2")
+    )
+    if has_national1_label:
         return "fra.national1" if is_2026_27 else "fra.3"
-    if key in national2_labels:
+    if has_national2_label:
         return "fra.national2_2026" if is_2026_27 else "fra.4"
 
     if key in _COMPETITION_LABELS:
