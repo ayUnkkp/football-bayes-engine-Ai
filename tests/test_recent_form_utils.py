@@ -110,6 +110,24 @@ class RecentFormUtilityTests(unittest.TestCase):
                     "national",
                 )
 
+    def test_national2_schedule_label_is_resolved_by_fixture_season(self):
+        current_event = {
+            "date": "2026-12-18T18:00:00Z",
+            "season": {"name": "National 2"},
+        }
+        historic_event = {
+            "date": "2025-12-18T18:00:00Z",
+            "season": {"name": "National 2"},
+        }
+        self.assertEqual(
+            schedule_event_competition_slug(current_event),
+            ("fra.national2_2026", "National 2"),
+        )
+        self.assertEqual(
+            schedule_event_competition_slug(historic_event),
+            ("fra.4", "National 2"),
+        )
+
     def test_current_season_roster_resolves_2026_27_french_cup_clubs(self):
         target = datetime(2026, 12, 18, tzinfo=timezone.utc)
         cases = (
