@@ -13328,6 +13328,7 @@ async def _run_tick_impl():
                 now_utc + timedelta(days=1),
             )
             return (
+                0 if match_id in _DFIS_MODEL_REFRESH_PENDING_IDS else 1,
                 0 if last_at is None else 1,
                 last_at.timestamp() if last_at is not None else 0.0,
                 kickoff.timestamp(),
@@ -13337,9 +13338,14 @@ async def _run_tick_impl():
         non_live_due_ids.sort(key=_non_live_due_priority)
         print("DFIS_NON_LIVE_QUEUE_ORDER", {
             "count": len(non_live_due_ids),
+            "model_refresh_count": sum(
+                1 for match_id in non_live_due_ids
+                if match_id in _DFIS_MODEL_REFRESH_PENDING_IDS
+            ),
             "oldest_first": [
                 {
                     "match_id": match_id,
+                    "model_refresh": match_id in _DFIS_MODEL_REFRESH_PENDING_IDS,
                     "last_pred_at": (state_map.get(match_id) or {}).get("last_pred_at"),
                     "kickoff": ((event_records.get(match_id) or {}).get("state") or {}).get("match_date"),
                 }
