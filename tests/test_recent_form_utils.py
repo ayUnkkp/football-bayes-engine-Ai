@@ -34,7 +34,7 @@ class RecentFormUtilityTests(unittest.TestCase):
             related_recent_schedule_slugs("uefa.champions"),
             [
                 "uefa.champions", "eng.1", "esp.1", "ita.1", "ger.1",
-                "fra.1", "uefa.europa",
+                "fra.1", "den.1", "uefa.europa",
             ],
         )
 
