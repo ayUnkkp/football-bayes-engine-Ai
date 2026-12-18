@@ -530,6 +530,24 @@ class GlobalEloTests(unittest.TestCase):
         self.assertLess(result["lambda_home"], 1.45)
         self.assertGreater(result["lambda_away"], 1.25)
 
+    def test_2026_27_national2_is_the_fifth_tier_not_legacy_fourth_tier(self):
+        data = {"teams": {}, "league_offsets": {}, "league_pair_cross_games": {}}
+        result = apply_global_elo_lambda_adjustment(
+            1.50, 1.20, "Pontarlier", "Saint-Étienne", data,
+            target_date="2026-12-18T20:00:00+00:00",
+            current_league_overrides={
+                "Pontarlier": "national 2 2026-27",
+                "Saint-Étienne": "ligue 2",
+            },
+        )
+        diag = result["diagnostics"]
+        self.assertTrue(diag["same_country_tier_pair"])
+        self.assertEqual(diag["home_domestic_tier"], 5)
+        self.assertEqual(diag["away_domestic_tier"], 2)
+        self.assertEqual(diag["domestic_tier_gap"], 3)
+        self.assertLess(result["lambda_home"], 1.50)
+        self.assertGreater(result["lambda_away"], 1.20)
+
     def test_existing_local_rating_shrinks_duplicate_elo_signal(self):
         unshrunk = apply_global_elo_lambda_adjustment(
             1.50, 1.20, "Alpha FC", "Beta FC", self.elo,
