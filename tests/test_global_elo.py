@@ -494,6 +494,42 @@ class GlobalEloTests(unittest.TestCase):
         self.assertGreater(diag["home_elo"], diag["away_elo"])
         self.assertGreater(result["lambda_home"], result["lambda_away"])
 
+    def test_2026_27_french_tier_prior_distinguishes_regional_host_from_ligue1(self):
+        data = {"teams": {}, "league_offsets": {}, "league_pair_cross_games": {}}
+        result = apply_global_elo_lambda_adjustment(
+            1.55, 1.10, "Oberlauterbach", "Strasbourg", data,
+            target_date="2026-12-18T20:45:00+00:00",
+            current_league_overrides={
+                "Oberlauterbach": "regional 2",
+                "Strasbourg": "ligue 1",
+            },
+        )
+        diag = result["diagnostics"]
+        self.assertTrue(diag["same_country_tier_pair"])
+        self.assertEqual(diag["home_domestic_tier"], 7)
+        self.assertEqual(diag["away_domestic_tier"], 1)
+        self.assertEqual(diag["domestic_tier_gap"], 6)
+        self.assertLess(result["lambda_home"], 1.55)
+        self.assertGreater(result["lambda_away"], 1.10)
+
+    def test_2026_27_national1_and_ligue3_are_adjacent_tiers(self):
+        data = {"teams": {}, "league_offsets": {}, "league_pair_cross_games": {}}
+        result = apply_global_elo_lambda_adjustment(
+            1.45, 1.25, "Nimes", "AS Cannes", data,
+            target_date="2026-12-18T18:00:00+00:00",
+            current_league_overrides={
+                "Nimes": "national 1",
+                "AS Cannes": "national",
+            },
+        )
+        diag = result["diagnostics"]
+        self.assertTrue(diag["same_country_tier_pair"])
+        self.assertEqual(diag["home_domestic_tier"], 4)
+        self.assertEqual(diag["away_domestic_tier"], 3)
+        self.assertEqual(diag["domestic_tier_gap"], 1)
+        self.assertLess(result["lambda_home"], 1.45)
+        self.assertGreater(result["lambda_away"], 1.25)
+
     def test_existing_local_rating_shrinks_duplicate_elo_signal(self):
         unshrunk = apply_global_elo_lambda_adjustment(
             1.50, 1.20, "Alpha FC", "Beta FC", self.elo,
