@@ -55,3 +55,84 @@ class ManualPriorityGateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class ModelRefreshBatchTests(unittest.TestCase):
+    def setUp(self):
+        self.now = __import__("datetime").datetime(
+            2026, 12, 18, 12, 0, tzinfo=__import__("datetime").timezone.utc
+        )
+        self.events = {
+            "later": {"state": {"status": "SCHEDULED", "match_date": "2026-12-20T12:00:00Z"}},
+            "early": {"state": {"status": "SCHEDULED", "match_date": "2026-12-19T12:00:00Z"}},
+            "middle": {"state": {"status": "SCHEDULED", "match_date": "2026-12-19T18:00:00Z"}},
+        }
+        self.states = {
+            key: {"last_pred_at": "2026-12-18T06:00:00Z"}
+            for key in self.events
+        }
+
+    def test_batch_is_bounded_and_sorted_by_kickoff(self):
+        from update_priority import select_model_refresh_batch
+
+        selected, expired = select_model_refresh_batch(
+            pending_ids=self.events,
+            event_records=self.events,
+            state_map=self.states,
+            attempted_at={},
+            now_utc=self.now,
+            batch_size=2,
+        )
+        self.assertEqual(selected, ["early", "middle"])
+        self.assertEqual(expired, [])
+
+    def test_retry_cooldown_does_not_consume_batch_slots(self):
+        from datetime import timedelta
+        from update_priority import select_model_refresh_batch
+
+        selected, expired = select_model_refresh_batch(
+            pending_ids=self.events,
+            event_records=self.events,
+            state_map=self.states,
+            attempted_at={"early": self.now - timedelta(minutes=2)},
+            now_utc=self.now,
+            batch_size=2,
+        )
+        self.assertEqual(selected, ["middle", "later"])
+        self.assertEqual(expired, [])
+
+    def test_non_scheduled_and_started_fixtures_are_expired(self):
+        from update_priority import select_model_refresh_batch
+
+        events = {
+            **self.events,
+            "finished": {"state": {"status": "FINISHED", "match_date": "2026-12-18T10:00:00Z"}},
+            "started": {"state": {"status": "SCHEDULED", "match_date": "2026-12-18T11:00:00Z"}},
+        }
+        states = {**self.states, "finished": {"last_pred_at": "2026-12-18T06:00:00Z"},
+                  "started": {"last_pred_at": "2026-12-18T06:00:00Z"}}
+        selected, expired = select_model_refresh_batch(
+            pending_ids=events,
+            event_records=events,
+            state_map=states,
+            attempted_at={},
+            now_utc=self.now,
+            batch_size=2,
+        )
+        self.assertEqual(selected, ["early", "middle"])
+        self.assertEqual(set(expired), {"finished", "started"})
+
+    def test_temporarily_missing_scoreboard_row_is_kept_for_retry(self):
+        from update_priority import select_model_refresh_batch
+
+        selected, expired = select_model_refresh_batch(
+            pending_ids={"early", "temporarily_missing"},
+            event_records=self.events,
+            state_map=self.states,
+            attempted_at={},
+            now_utc=self.now,
+            batch_size=2,
+        )
+        self.assertEqual(selected, ["early"])
+        self.assertEqual(expired, [])
