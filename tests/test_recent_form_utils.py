@@ -44,6 +44,8 @@ class RecentFormUtilityTests(unittest.TestCase):
 
     def test_domestic_tier_current_league_mapping(self):
         self.assertEqual(elo_league_for_schedule_slug("esp.3"), "primera federacion")
+        self.assertEqual(elo_league_for_schedule_slug("fra.3"), "national")
+        self.assertEqual(competition_slug_from_label("Ligue 3"), "fra.3")
         self.assertEqual(competition_slug_from_label("La Liga"), "esp.1")
         self.assertEqual(competition_slug_from_label("Primera Federación"), "esp.3")
         self.assertEqual(competition_slug_from_label("国王杯"), "esp.copa_del_rey")
@@ -75,6 +77,15 @@ class RecentFormUtilityTests(unittest.TestCase):
                 self.assertEqual(
                     current_domestic_elo_league_for_team(name, target),
                     "segunda federacion",
+                )
+
+    def test_current_season_roster_resolves_versailles_as_french_third_tier(self):
+        target = datetime(2026, 12, 15, tzinfo=timezone.utc)
+        for name in ("Versailles 78", "FC Versailles", "FC Versailles 78"):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    current_domestic_elo_league_for_team(name, target),
+                    "national",
                 )
 
     def test_current_season_roster_resolves_all_copa_fourth_tier_clubs(self):
@@ -122,6 +133,8 @@ class RecentFormUtilityTests(unittest.TestCase):
             ("Eccellenza Lazio", "ita.5", "eccellenza"),
             ("Regionalliga West", "ger.4", "regionalliga"),
             ("Oberliga Bayern", "ger.5", "oberliga"),
+            ("Ligue 3", "fra.3", "national"),
+            ("Championnat National", "fra.3", "national"),
             ("Championnat National 2", "fra.4", "national 2"),
             ("National 3", "fra.5", "national 3"),
             ("Eerste Divisie", "ned.2", "eerste divisie"),

@@ -13,6 +13,24 @@ def _number(value: Any) -> Optional[float]:
         return None
 
 
+def neutral_site_goal_baselines(
+    avg_home: Any,
+    avg_away: Any,
+    neutral_site: bool = False,
+) -> Tuple[float, float]:
+    """Remove only the league venue split when the provider confirms a neutral site."""
+    home = _number(avg_home)
+    away = _number(avg_away)
+    if home is None or home < 0:
+        home = 1.0
+    if away is None or away < 0:
+        away = 1.0
+    if not neutral_site:
+        return home, away
+    shared = (home + away) / 2.0
+    return shared, shared
+
+
 def _date(value: Any) -> Optional[datetime]:
     if not value:
         return None

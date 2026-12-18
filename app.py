@@ -20,7 +20,9 @@ from ml_training_cache import train_models_cached
 from matchup_backtest import evaluate_opponent_matchup_rows
 from probability_backtest import evaluate_probability_archive
 from form_adjustment import calculate_recent_form_lambdas
-from match_context import apply_pre_match_context, team_schedule_context
+from match_context import (
+    apply_pre_match_context, team_schedule_context, neutral_site_goal_baselines,
+)
 from bayesian_evidence import reconcile_cumulative_counter, reconcile_delayed_goal_sot, reconcile_shot_sot_counters
 from learning_queue import finished_matches_pending_learning
 from comeback_momentum import comeback_features
@@ -4843,6 +4845,7 @@ def compute_context_weighted_form_stats(
     target_dt: datetime,
     ratings_map: Optional[Dict[str, Dict[str, Any]]] = None,
     half_life_days: float = 35.0,
+    neutral_site: bool = False,
 ) -> Dict[str, Any]:
     if not completed_matches:
         return {
@@ -4968,7 +4971,9 @@ def compute_context_weighted_form_stats(
             })
         opp_w = clamp(0.80 + 0.20 * opp_strength, 0.75, 1.15)
 
-        venue_w = 1.08 if (ev_is_home == target_is_home) else 0.92
+        # A provider-confirmed neutral fixture has no home/away venue match;
+        # prior home and away performances are therefore weighted equally.
+        venue_w = 1.0 if neutral_site else (1.08 if (ev_is_home == target_is_home) else 0.92)
 
         days_ago = max(0.0, (target_dt - ev_dt).total_seconds() / 86400.0)
         time_w = math.pow(2.0, -days_ago / h_days)
@@ -5007,6 +5012,7 @@ async def fetch_team_recent_form(
     team_name: str,
     before_iso: str,
     target_is_home: bool = True,
+    neutral_site: bool = False,
     ratings_map: Optional[Dict[str, Dict[str, Any]]] = None,
     existing_matches: Optional[Dict[str, dict]] = None,
     existing_snaps: Optional[Dict[str, List[dict]]] = None,
@@ -5507,6 +5513,7 @@ async def fetch_team_recent_form(
             target_is_home=target_is_home,
             target_dt=cutoff_dt,
             ratings_map=ratings_map,
+            neutral_site=neutral_site,
         )
     result["matches_used"] = min(5, len(completed))
     has_espn_rows = any(x.get("source") == "espn" for x in completed)
@@ -7737,8 +7744,12 @@ def estimate_base_lambdas(
     match_context: Optional[Dict[str, Any]] = None,
 ) -> Tuple[float, float]:
     prof = get_comp_profile(league_slug, league_cn)
-    avg_h = float(prof["avg_h"])
-    avg_a = float(prof["avg_a"])
+    raw_avg_h = float(prof["avg_h"])
+    raw_avg_a = float(prof["avg_a"])
+    neutral_site = bool((match_context or {}).get("neutral_site"))
+    avg_h, avg_a = neutral_site_goal_baselines(
+        raw_avg_h, raw_avg_a, neutral_site=neutral_site
+    )
     is_cup = prof["kind"] == "CUP"
 
     hf = home_form or {}
@@ -7897,7 +7908,13 @@ def estimate_base_lambdas(
 
     # Store the exact pre-match matchup context for the immutable match archive.
     matchup_context = {
-        "model_version": "DFIS-opponent-matchup-v4-h2h-history",
+        "model_version": "DFIS-opponent-matchup-v5-neutral-site-tier-context",
+        "neutral_site": neutral_site,
+        "venue_name": str((match_context or {}).get("venue_name") or ""),
+        "league_avg_home_goals_raw": round(raw_avg_h, 4),
+        "league_avg_away_goals_raw": round(raw_avg_a, 4),
+        "league_avg_home_goals_effective": round(avg_h, 4),
+        "league_avg_away_goals_effective": round(avg_a, 4),
         "tactical_matchup": tactical_matchup,
         "head_to_head_matches_used": h2h_n,
         "head_to_head_reliability": round(h2h_reliability, 4),
@@ -8845,6 +8862,24 @@ async def execute_single_match_update(
     if not comps:
         return None
     comp = comps[0]
+    venue_payload = comp.get("venue") or {}
+    venue_payload = venue_payload if isinstance(venue_payload, dict) else {}
+    neutral_site = bool(
+        comp.get("neutralSite") is True
+        or ev.get("neutralSite") is True
+        or venue_payload.get("neutralSite") is True
+    )
+    venue_name = str(
+        venue_payload.get("fullName")
+        or venue_payload.get("displayName")
+        or venue_payload.get("name")
+        or ""
+    ).strip()
+    if neutral_site:
+        print("[DFIS_NEUTRAL_SITE]", {
+            "match_id": str(ev.get("id") or ""),
+            "venue": venue_name,
+        }, flush=True)
     round_label = extract_cup_round_label(ev, league_slug)
     if not round_label and isinstance(prefetched_summary, dict):
         round_label = extract_cup_round_label(prefetched_summary.get("header") or {}, league_slug)
@@ -9627,7 +9662,7 @@ async def execute_single_match_update(
         get_summary_json(),
         fetch_team_recent_form(
             client, league_slug, home_team_id, home_team, match_date,
-            target_is_home=True, ratings_map=ratings_map,
+            target_is_home=True, neutral_site=neutral_site, ratings_map=ratings_map,
             existing_matches=existing_matches, existing_snaps=existing_snaps,
             membership_league=home_membership.get("tier_key"),
             membership_namespace=home_membership.get("namespace"),
@@ -9635,7 +9670,7 @@ async def execute_single_match_update(
         ),
         fetch_team_recent_form(
             client, league_slug, away_team_id, away_team, match_date,
-            target_is_home=False, ratings_map=ratings_map,
+            target_is_home=False, neutral_site=neutral_site, ratings_map=ratings_map,
             existing_matches=existing_matches, existing_snaps=existing_snaps,
             membership_league=away_membership.get("tier_key"),
             membership_namespace=away_membership.get("namespace"),
@@ -9927,6 +9962,8 @@ async def execute_single_match_update(
         league_cn=league_cn,
         match_id=match_id,
         match_context={
+            "neutral_site": neutral_site,
+            "venue_name": venue_name,
             "home_schedule": team_schedule_context(home_team, match_id, match_date, existing_matches),
             "away_schedule": team_schedule_context(away_team, match_id, match_date, existing_matches),
             "lineup_confirmed": bool(box_stats.get("lineup_confirmed")),
@@ -10615,6 +10652,8 @@ async def execute_single_match_update(
         "lam_a": lam_a,
         "lam_total": round(lam_h + lam_a, 3),
         "realistic_score": realistic_score_pick,
+        "neutral_site": neutral_site,
+        "venue_name": venue_name,
         "opponent_matchup": ((ratings_map or {}).get("_matchup_context_by_match") or {}).get(str(match_id), {}),
         "prob_home_zero_goals": live_extra.get("prob_home_zero_goals"),
         "prob_away_zero_goals": live_extra.get("prob_away_zero_goals"),

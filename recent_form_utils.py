@@ -97,7 +97,8 @@ _COMPETITION_LABELS = {
     "coppa italia": "ita.coppa_italia", "意大利杯": "ita.coppa_italia",
     "bundesliga": "ger.1", "2 bundesliga": "ger.2", "3 liga": "ger.3",
     "dfb pokal": "ger.dfb_pokal",
-    "ligue 1": "fra.1", "ligue 2": "fra.2", "national": "fra.3",
+    "ligue 1": "fra.1", "ligue 2": "fra.2",
+    "ligue 3": "fra.3", "championnat national": "fra.3", "national": "fra.3",
     "coupe de france": "fra.coupe_de_france",
     # Lower divisions are recognized from the all-team schedule's actual
     # competition name, even when ESPN does not expose a dedicated schedule
@@ -202,6 +203,13 @@ _register_current_season_teams("segunda federacion", (
     "Reus FC Reddis", "Reus Reddis",
     "Real Avila", "Real Ávila", "Real Avila CF", "Real Ávila CF",
     "Real Avila Club de Futbol", "Real Ávila Club de Fútbol",
+))
+
+# Current 2026/27 French third-tier assignment, based on the club's published
+# competition identity. This is a dated division label only, not a strength score.
+_register_current_season_teams("national", (
+    "Versailles 78", "FC Versailles", "FC Versailles 78",
+    "Football Club de Versailles", "Football Club de Versailles 78",
 ))
 
 

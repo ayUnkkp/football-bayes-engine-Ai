@@ -3,9 +3,22 @@ from match_context import (
     apply_pre_match_context,
     calculate_pre_match_injury_adjustment,
     team_schedule_context,
+    neutral_site_goal_baselines,
 )
 
 class MatchContextTests(unittest.TestCase):
+    def test_neutral_site_equalizes_home_and_away_goal_baselines(self):
+        self.assertEqual(
+            neutral_site_goal_baselines(1.52, 1.18, neutral_site=True),
+            (1.35, 1.35),
+        )
+
+    def test_non_neutral_goal_baselines_are_unchanged(self):
+        self.assertEqual(
+            neutral_site_goal_baselines(1.52, 1.18, neutral_site=False),
+            (1.52, 1.18),
+        )
+
     def test_missing_context_is_neutral(self):
         out = apply_pre_match_context(1.6, 1.1)
         self.assertAlmostEqual(out["lambda_home"], 1.6)
