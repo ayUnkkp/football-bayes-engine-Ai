@@ -13457,22 +13457,6 @@ async def _run_tick_impl():
             )
 
         non_live_due_ids.sort(key=_non_live_due_priority)
-        print("DFIS_NON_LIVE_QUEUE_ORDER", {
-            "count": len(non_live_due_ids),
-            "model_refresh_count": sum(
-                1 for match_id in non_live_due_ids
-                if match_id in _DFIS_MODEL_REFRESH_PENDING_IDS
-            ),
-            "oldest_first": [
-                {
-                    "match_id": match_id,
-                    "model_refresh": match_id in _DFIS_MODEL_REFRESH_PENDING_IDS,
-                    "last_pred_at": (state_map.get(match_id) or {}).get("last_pred_at"),
-                    "kickoff": ((event_records.get(match_id) or {}).get("state") or {}).get("match_date"),
-                }
-                for match_id in non_live_due_ids[:12]
-            ],
-        }, flush=True)
 
 
 
@@ -13539,15 +13523,6 @@ async def _run_tick_impl():
             if match_id in _DFIS_MODEL_REFRESH_PENDING_IDS:
                 _DFIS_MODEL_REFRESH_LAST_STARTED_AT = match_started_at
             match_state = item.get("state") or {}
-            print("DFIS_NON_LIVE_MATCH_START", {
-                "queue_index": queue_index,
-                "queue_total": len(non_live_due_ids),
-                "match_id": match_id,
-                "home": match_state.get("home_team"),
-                "away": match_state.get("away_team"),
-                "status": match_state.get("status"),
-                "last_pred_at": (state_map.get(match_id) or {}).get("last_pred_at"),
-            }, flush=True)
             try:
                 triggered = await asyncio.wait_for(
                     execute_single_match_update(
