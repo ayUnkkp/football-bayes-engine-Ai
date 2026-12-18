@@ -197,8 +197,8 @@ def synthesize_yellow_card_events(stats, prev_meta, minute, clock_label, existin
 
 def _goal_elapsed_minute(event):
     """Normalize goal clocks such as 90+2' and 92' to the same elapsed minute."""
-    raw = re.sub(r"\\s+", "", str((event or {}).get("clock") or ""))
-    match = re.search(r"(?<!\\d)(\\d{1,3})(?:\\+(\\d{1,2}))?", raw)
+    raw = re.sub(r"\s+", "", str((event or {}).get("clock") or ""))
+    match = re.search(r"(?<!\d)(\d{1,3})(?:\+(\d{1,2}))?", raw)
     if match:
         return str(int(match.group(1)) + int(match.group(2) or 0))
     return raw.lower()
@@ -216,7 +216,7 @@ def _credited_goal_side(event):
 
 def _goal_player_key(event):
     raw = str((event or {}).get("player") or (event or {}).get("scorer") or "").strip()
-    key = re.sub(r"[^a-z0-9\\u4e00-\\u9fff]+", "", raw.casefold())
+    key = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", raw.casefold())
     if key in {
         "", "unknownplayer", "未知球员", "球员待确认", "进球球员待数据源确认"
     }:
@@ -234,7 +234,7 @@ def _synthetic_goal_score_index(event):
     except (TypeError, ValueError):
         pass
     uid = str((event or {}).get("uid") or "")
-    match = re.search(r":(?:HOME|AWAY):(\\d+)$", uid)
+    match = re.search(r":(?:HOME|AWAY):(\d+)$", uid)
     return int(match.group(1)) if match else None
 
 
