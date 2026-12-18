@@ -10808,8 +10808,15 @@ async def execute_single_match_update(
             "ESPN_summary_boxscore.players" if player_performances else None
         )
         meta_payload["player_performance_collected_at"] = now_utc.isoformat()
-    # Stable keys make automatic prematch snapshots idempotent across workers.
-    if not is_manual_force:
+    # Model-version refreshes need their own idempotency key. Reusing the
+    # ordinary six-hour cycle key can collide with a valid snapshot from the
+    # previous model version and silently leave the old probabilities active.
+    if force_prematch_refresh and not is_manual_force:
+        meta_payload["auto_dedupe_key"] = (
+            "prematch_model_refresh:dfis-v16-current-tier-venue-v1"
+        )
+    # Stable keys make the other automatic prematch snapshots idempotent.
+    elif not is_manual_force:
         if narrative_mode == "PREMATCH_INITIAL":
             meta_payload["auto_dedupe_key"] = "prematch_initial"
         elif narrative_mode == "PREMATCH_6H":
@@ -10893,6 +10900,12 @@ async def execute_single_match_update(
         snapshot_response.status_code == 409
         and "prediction_snapshots_auto_dedupe_key_uidx" in snapshot_response.text
     ):
+        if force_prematch_refresh:
+            print(
+                f"[DFIS_MODEL_VERSION_REFRESH_ALREADY_PERSISTED] {match_id}",
+                flush=True,
+            )
+            return {"match_id": match_id, "model_refresh_deduped": True}
         print(f"[PREMATCH_DEDUPE] duplicate automatic snapshot suppressed for {match_id}", flush=True)
         return None
     ensure_successful_writes((("prediction_snapshots insert", snapshot_response),), match_id)
@@ -13471,14 +13484,21 @@ async def _run_tick_impl():
                     timeout=180.0,
                 )
                 if triggered:
-                    triggered_events.append(triggered)
+                    if not triggered.get("model_refresh_deduped"):
+                        triggered_events.append(triggered)
                     if match_id in _DFIS_MODEL_REFRESH_PENDING_IDS:
                         _DFIS_MODEL_REFRESH_PENDING_IDS.discard(match_id)
                         _DFIS_MODEL_REFRESH_ATTEMPT_AT.pop(match_id, None)
-                        print("DFIS_MODEL_VERSION_REFRESH_DONE", {
-                            "match_id": match_id,
-                            "remaining": len(_DFIS_MODEL_REFRESH_PENDING_IDS),
-                        }, flush=True)
+                        print(
+                            "DFIS_MODEL_VERSION_REFRESH_ALREADY_PERSISTED"
+                            if triggered.get("model_refresh_deduped")
+                            else "DFIS_MODEL_VERSION_REFRESH_DONE",
+                            {
+                                "match_id": match_id,
+                                "remaining": len(_DFIS_MODEL_REFRESH_PENDING_IDS),
+                            },
+                            flush=True,
+                        )
                 elif match_id in _DFIS_MODEL_REFRESH_PENDING_IDS:
                     _DFIS_MODEL_REFRESH_ATTEMPT_AT[match_id] = now_utc
                 logo_patch = {
