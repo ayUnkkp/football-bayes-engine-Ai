@@ -13224,6 +13224,41 @@ async def _run_tick_impl():
             match_id for match_id in ordered_due_ids
             if match_id not in set(live_due_ids) and match_id not in set(deferred_live_due_ids)
         ]
+
+        # Process the stalest pre-match predictions first. Sorting only by match
+        # ID let newer cup fixtures occupy the head of the serialized queue while
+        # older, overdue forecasts waited behind slow metadata/AI calls.
+        def _non_live_due_priority(match_id: str):
+            prev = state_map.get(match_id) or {}
+            last_at = (
+                _parse_iso_utc(str(prev.get("last_pred_at")))
+                if prev.get("last_pred_at") else None
+            )
+            state = (event_records.get(match_id) or {}).get("state") or {}
+            kickoff = _parse_iso_utc(
+                str(state.get("match_date") or ""),
+                now_utc + timedelta(days=1),
+            )
+            return (
+                0 if last_at is None else 1,
+                last_at.timestamp() if last_at is not None else 0.0,
+                kickoff.timestamp(),
+                match_id,
+            )
+
+        non_live_due_ids.sort(key=_non_live_due_priority)
+        print("DFIS_NON_LIVE_QUEUE_ORDER", {
+            "count": len(non_live_due_ids),
+            "oldest_first": [
+                {
+                    "match_id": match_id,
+                    "last_pred_at": (state_map.get(match_id) or {}).get("last_pred_at"),
+                    "kickoff": ((event_records.get(match_id) or {}).get("state") or {}).get("match_date"),
+                }
+                for match_id in non_live_due_ids[:12]
+            ],
+        }, flush=True)
+
         if deferred_live_due_ids:
             print("DFIS_LIVE_ROUTINE_DEFERRED", {
                 "deferred": len(deferred_live_due_ids),
@@ -13304,26 +13339,41 @@ async def _run_tick_impl():
 
         # Scheduled/finished work remains serialized: finished-match learning can
         # update shared rating state and must retain its established ordering.
-        for match_id in non_live_due_ids:
+        # A single slow provider/AI call must not stall every other overdue fixture.
+        for queue_index, match_id in enumerate(non_live_due_ids, start=1):
             if _match_update_gate.manual_pending:
                 return _yield_tick_for_manual_update()
             item = event_records.get(match_id)
             if not item:
                 continue
+            match_started_at = datetime.now(timezone.utc)
+            match_state = item.get("state") or {}
+            print("DFIS_NON_LIVE_MATCH_START", {
+                "queue_index": queue_index,
+                "queue_total": len(non_live_due_ids),
+                "match_id": match_id,
+                "home": match_state.get("home_team"),
+                "away": match_state.get("away_team"),
+                "status": match_state.get("status"),
+                "last_pred_at": (state_map.get(match_id) or {}).get("last_pred_at"),
+            }, flush=True)
             try:
-                triggered = await execute_single_match_update(
-                    client=client,
-                    now_utc=now_utc,
-                    league_slug=item["league_slug"],
-                    league_cn=item["league_cn"],
-                    ev=item["event"],
-                    prefetched_summary=lineup_summary_cache.get(match_id),
-                    existing_matches=existing_matches,
-                    existing_snaps=existing_snaps,
-                    is_manual_force=False,
-                    override_mode=None,
-                    ratings_map=ratings_map,
-                    force_lineup_poll=(match_id in lineup_poll_ids),
+                triggered = await asyncio.wait_for(
+                    execute_single_match_update(
+                        client=client,
+                        now_utc=now_utc,
+                        league_slug=item["league_slug"],
+                        league_cn=item["league_cn"],
+                        ev=item["event"],
+                        prefetched_summary=lineup_summary_cache.get(match_id),
+                        existing_matches=existing_matches,
+                        existing_snaps=existing_snaps,
+                        is_manual_force=False,
+                        override_mode=None,
+                        ratings_map=ratings_map,
+                        force_lineup_poll=(match_id in lineup_poll_ids),
+                    ),
+                    timeout=180.0,
                 )
                 if triggered:
                     triggered_events.append(triggered)
@@ -13339,8 +13389,30 @@ async def _run_tick_impl():
                         json=logo_patch,
                     )
                     logo_resp.raise_for_status()
+                print("DFIS_NON_LIVE_MATCH_DONE", {
+                    "queue_index": queue_index,
+                    "match_id": match_id,
+                    "triggered": bool(triggered),
+                    "elapsed_seconds": round(
+                        (datetime.now(timezone.utc) - match_started_at).total_seconds(), 2
+                    ),
+                }, flush=True)
+            except asyncio.TimeoutError:
+                errors.append(
+                    f"event {match_id} timed out after 180 seconds; continuing the due queue"
+                )
+                print("DFIS_NON_LIVE_MATCH_TIMEOUT", {
+                    "queue_index": queue_index,
+                    "match_id": match_id,
+                    "timeout_seconds": 180,
+                }, flush=True)
             except Exception as exc:
                 errors.append(f"event {match_id} err: {type(exc).__name__}: {exc}")
+                print("DFIS_NON_LIVE_MATCH_ERROR", {
+                    "queue_index": queue_index,
+                    "match_id": match_id,
+                    "error": f"{type(exc).__name__}: {str(exc)[:220]}",
+                }, flush=True)
 
         # Lower-priority post-match learning retries run only after current
         # scoreboard facts, urgent events and due live match updates are handled.
