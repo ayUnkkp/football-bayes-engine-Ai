@@ -1,6 +1,7 @@
 """Conservative pre-match context modifiers using already stored DFIS data."""
 import math
 import re
+import unicodedata
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 
@@ -13,22 +14,73 @@ def _number(value: Any) -> Optional[float]:
         return None
 
 
+def _normalise_venue_identity(value: Any) -> str:
+    raw = unicodedata.normalize("NFKD", str(value or "").strip().casefold())
+    raw = "".join(ch for ch in raw if not unicodedata.combining(ch))
+    return re.sub(r"[^a-z0-9]+", " ", raw).strip()
+
+
+# Explicit venue ownership aliases used only when the provider's nominal home
+# team differs from the club whose stadium is hosting the fixture. Add entries
+# only when a reliable fixture source confirms the ground and the host club.
+_VENUE_HOST_CLUB_ALIASES = {
+    "stade de la meinau": {
+        "strasbourg", "rc strasbourg", "rc strasbourg alsace",
+        "racing club de strasbourg", "racing club de strasbourg alsace",
+    },
+}
+
+
+def resolve_venue_advantage_side(
+    venue_name: Any,
+    home_team: Any,
+    away_team: Any,
+    neutral_site: bool = False,
+) -> str:
+    """Resolve which listed team receives the venue advantage.
+
+    The provider's homeAway flag identifies the cup-draw/home designation, not
+    necessarily the stadium host when a tie is inverted. Unknown venues keep
+    the provider's home designation; only explicit, verified venue ownership
+    can reverse it. Neutral-site confirmation always takes precedence.
+    """
+    if neutral_site:
+        return "neutral"
+    venue_key = _normalise_venue_identity(venue_name)
+    host_aliases = _VENUE_HOST_CLUB_ALIASES.get(venue_key)
+    if not host_aliases:
+        return "home"
+
+    home_key = _normalise_venue_identity(home_team)
+    away_key = _normalise_venue_identity(away_team)
+    home_is_host = any(alias in home_key or home_key in alias for alias in host_aliases)
+    away_is_host = any(alias in away_key or away_key in alias for alias in host_aliases)
+    if away_is_host and not home_is_host:
+        return "away"
+    if home_is_host and not away_is_host:
+        return "home"
+    return "home"
+
+
 def neutral_site_goal_baselines(
     avg_home: Any,
     avg_away: Any,
     neutral_site: bool = False,
+    venue_advantage_side: str = "home",
 ) -> Tuple[float, float]:
-    """Remove only the league venue split when the provider confirms a neutral site."""
+    """Apply the league venue split to the team that actually hosts the fixture."""
     home = _number(avg_home)
     away = _number(avg_away)
     if home is None or home < 0:
         home = 1.0
     if away is None or away < 0:
         away = 1.0
-    if not neutral_site:
-        return home, away
-    shared = (home + away) / 2.0
-    return shared, shared
+    if neutral_site or str(venue_advantage_side or "").strip().casefold() == "neutral":
+        shared = (home + away) / 2.0
+        return shared, shared
+    if str(venue_advantage_side or "home").strip().casefold() == "away":
+        return away, home
+    return home, away
 
 
 def _date(value: Any) -> Optional[datetime]:
