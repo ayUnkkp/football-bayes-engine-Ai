@@ -5447,7 +5447,9 @@ async def fetch_team_recent_form(
                 rot_cnt = rc
 
         stored_competition = str(row.get("league") or "")
-        stored_slug = competition_slug_from_label(stored_competition) or "db_history"
+        stored_slug = competition_slug_from_label(
+            stored_competition, target_date=row_dt
+        ) or "db_history"
         venue_cn = "主场" if is_home else "客场"
         completed.append({
             "dt": row_dt,
