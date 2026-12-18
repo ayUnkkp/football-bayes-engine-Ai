@@ -43,6 +43,7 @@ SCHEDULE_SLUG_TO_ELO_LEAGUE = {
     # These are classification-only IDs sourced from actual competition labels
     # and are not added to the live schedule polling list.
     "fra.national1": "national 1",
+    "fra.national2_2026": "national 2 2026-27",
     "fra.6": "regional 1",
     "fra.7": "regional 2",
     # Classification-only IDs below are resolved from ESPN's all-team schedule
@@ -108,7 +109,6 @@ _COMPETITION_LABELS = {
     # National 1 is the 2026/27 continuation of the former National 2 level.
     # Keep it distinct from Ligue 3 while mapping both current National 1/2
     # labels to the same fourth-tier position where provider naming differs.
-    "national 1": "fra.national1", "championnat national 1": "fra.national1",
     "coupe de france": "fra.coupe_de_france",
     # Lower divisions are recognized from the all-team schedule's actual
     # competition name, even when ESPN does not expose a dedicated schedule
@@ -119,7 +119,6 @@ _COMPETITION_LABELS = {
     "national league south": "eng.6.south",
     "serie d": "ita.4", "eccellenza": "ita.5",
     "regionalliga": "ger.4", "oberliga": "ger.5",
-    "national 2": "fra.4", "championnat national 2": "fra.4",
     "national 3": "fra.5", "championnat national 3": "fra.5",
     "eredivisie": "ned.1", "eerste divisie": "ned.2",
     "keuken kampioen divisie": "ned.2", "tweede divisie": "ned.3",
@@ -229,7 +228,7 @@ _register_current_season_teams("national 1", (
     "Nîmes", "Nimes", "Nîmes Olympique", "Nimes Olympique",
     "Aviron Bayonnais", "Aviron Bayonnais FC", "Bayonne",
 ))
-_register_current_season_teams("national 2", (
+_register_current_season_teams("national 2 2026-27", (
     "CA Pontarlier", "Pontarlier CA", "Pontarlier",
 ))
 _register_current_season_teams("regional 1", (
@@ -426,9 +425,38 @@ def elo_league_for_schedule_slug(slug: str) -> Optional[str]:
     return SCHEDULE_SLUG_TO_ELO_LEAGUE.get(str(slug or "").strip())
 
 
-def competition_slug_from_label(label: Any) -> Optional[str]:
-    """Map known provider competition labels; unknown labels remain unclassified."""
+def competition_slug_from_label(
+    label: Any,
+    target_date: Any = None,
+) -> Optional[str]:
+    """Map known labels, preserving the 2026/27 French division renumbering.
+
+    National 1/2 were renamed after Ligue 3 was created. Keep legacy mappings
+    for historical seasons, and apply the new fourth-/fifth-tier labels only
+    to fixtures dated inside the 2026/27 season.
+    """
     key = _normalise_label(label)
+    target_day = None
+    try:
+        if isinstance(target_date, datetime):
+            target_day = target_date.date()
+        elif isinstance(target_date, date):
+            target_day = target_date
+        elif target_date:
+            target_day = date.fromisoformat(str(target_date).strip()[:10])
+    except (TypeError, ValueError):
+        target_day = None
+    is_2026_27 = bool(
+        target_day and date(2026, 7, 1) <= target_day <= date(2027, 6, 30)
+    )
+
+    national1_labels = {"national 1", "championnat national 1", "national1"}
+    national2_labels = {"national 2", "championnat national 2", "national2"}
+    if key in national1_labels:
+        return "fra.national1" if is_2026_27 else "fra.3"
+    if key in national2_labels:
+        return "fra.national2_2026" if is_2026_27 else "fra.4"
+
     if key in _COMPETITION_LABELS:
         return _COMPETITION_LABELS[key]
     # Provider variants often add a country prefix or season suffix.
@@ -508,7 +536,7 @@ def schedule_event_competition_slug(
         label = str(raw or "").strip()
         if not label:
             continue
-        slug = competition_slug_from_label(label)
+        slug = competition_slug_from_label(label, target_date=event.get("date"))
         if slug:
             return slug, label
     return str(fallback_slug or ""), ""
