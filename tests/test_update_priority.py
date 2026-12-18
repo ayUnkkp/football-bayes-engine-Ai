@@ -1,7 +1,8 @@
 import asyncio
 import unittest
+from datetime import datetime, timedelta, timezone
 
-from update_priority import ManualPriorityGate
+from update_priority import ManualPriorityGate, select_model_refresh_batch
 
 
 class ManualPriorityGateTests(unittest.TestCase):
@@ -53,16 +54,9 @@ class ManualPriorityGateTests(unittest.TestCase):
         asyncio.run(scenario())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-
 class ModelRefreshBatchTests(unittest.TestCase):
     def setUp(self):
-        self.now = __import__("datetime").datetime(
-            2026, 12, 18, 12, 0, tzinfo=__import__("datetime").timezone.utc
-        )
+        self.now = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
         self.events = {
             "later": {"state": {"status": "SCHEDULED", "match_date": "2026-12-20T12:00:00Z"}},
             "early": {"state": {"status": "SCHEDULED", "match_date": "2026-12-19T12:00:00Z"}},
@@ -74,8 +68,6 @@ class ModelRefreshBatchTests(unittest.TestCase):
         }
 
     def test_batch_is_bounded_and_sorted_by_kickoff(self):
-        from update_priority import select_model_refresh_batch
-
         selected, expired = select_model_refresh_batch(
             pending_ids=self.events,
             event_records=self.events,
@@ -88,9 +80,6 @@ class ModelRefreshBatchTests(unittest.TestCase):
         self.assertEqual(expired, [])
 
     def test_retry_cooldown_does_not_consume_batch_slots(self):
-        from datetime import timedelta
-        from update_priority import select_model_refresh_batch
-
         selected, expired = select_model_refresh_batch(
             pending_ids=self.events,
             event_records=self.events,
@@ -136,3 +125,7 @@ class ModelRefreshBatchTests(unittest.TestCase):
         )
         self.assertEqual(selected, ["early"])
         self.assertEqual(expired, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
