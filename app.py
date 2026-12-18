@@ -22,6 +22,7 @@ from probability_backtest import evaluate_probability_archive
 from form_adjustment import calculate_recent_form_lambdas
 from match_context import (
     apply_pre_match_context, team_schedule_context, neutral_site_goal_baselines,
+    resolve_venue_advantage_side,
 )
 from bayesian_evidence import reconcile_cumulative_counter, reconcile_delayed_goal_sot, reconcile_shot_sot_counters
 from learning_queue import finished_matches_pending_learning
@@ -7747,8 +7748,13 @@ def estimate_base_lambdas(
     raw_avg_h = float(prof["avg_h"])
     raw_avg_a = float(prof["avg_a"])
     neutral_site = bool((match_context or {}).get("neutral_site"))
+    venue_advantage_side = str(
+        (match_context or {}).get("venue_advantage_side") or "home"
+    ).strip().casefold()
     avg_h, avg_a = neutral_site_goal_baselines(
-        raw_avg_h, raw_avg_a, neutral_site=neutral_site
+        raw_avg_h, raw_avg_a,
+        neutral_site=neutral_site,
+        venue_advantage_side=venue_advantage_side,
     )
     is_cup = prof["kind"] == "CUP"
 
@@ -7910,6 +7916,7 @@ def estimate_base_lambdas(
     matchup_context = {
         "model_version": "DFIS-opponent-matchup-v5-neutral-site-tier-context",
         "neutral_site": neutral_site,
+        "venue_advantage_side": venue_advantage_side,
         "venue_name": str((match_context or {}).get("venue_name") or ""),
         "league_avg_home_goals_raw": round(raw_avg_h, 4),
         "league_avg_away_goals_raw": round(raw_avg_a, 4),
@@ -8944,6 +8951,18 @@ async def execute_single_match_update(
     away_team = (away_comp.get("team") or {}).get("displayName") or "客队"
     home_team_id = str((home_comp.get("team") or {}).get("id") or "")
     away_team_id = str((away_comp.get("team") or {}).get("id") or "")
+    venue_advantage_side = resolve_venue_advantage_side(
+        venue_name, home_team, away_team, neutral_site=neutral_site,
+    )
+    if venue_advantage_side != "home":
+        print("[DFIS_VENUE_ADVANTAGE_SIDE]", {
+            "match_id": str(ev.get("id") or ""),
+            "home_team": home_team,
+            "away_team": away_team,
+            "venue": venue_name,
+            "neutral_site": neutral_site,
+            "venue_advantage_side": venue_advantage_side,
+        }, flush=True)
 
     try:
         home_score = int(home_comp.get("score") or 0)
@@ -9712,7 +9731,8 @@ async def execute_single_match_update(
         get_summary_json(),
         fetch_team_recent_form(
             client, league_slug, home_team_id, home_team, match_date,
-            target_is_home=True, neutral_site=neutral_site, ratings_map=ratings_map,
+            target_is_home=(venue_advantage_side == "home"),
+            neutral_site=neutral_site, ratings_map=ratings_map,
             existing_matches=existing_matches, existing_snaps=existing_snaps,
             membership_league=home_membership.get("tier_key"),
             membership_namespace=home_membership.get("namespace"),
@@ -9720,7 +9740,8 @@ async def execute_single_match_update(
         ),
         fetch_team_recent_form(
             client, league_slug, away_team_id, away_team, match_date,
-            target_is_home=False, neutral_site=neutral_site, ratings_map=ratings_map,
+            target_is_home=(venue_advantage_side == "away"),
+            neutral_site=neutral_site, ratings_map=ratings_map,
             existing_matches=existing_matches, existing_snaps=existing_snaps,
             membership_league=away_membership.get("tier_key"),
             membership_namespace=away_membership.get("namespace"),
@@ -10013,6 +10034,7 @@ async def execute_single_match_update(
         match_id=match_id,
         match_context={
             "neutral_site": neutral_site,
+            "venue_advantage_side": venue_advantage_side,
             "venue_name": venue_name,
             "home_schedule": team_schedule_context(home_team, match_id, match_date, existing_matches),
             "away_schedule": team_schedule_context(away_team, match_id, match_date, existing_matches),
@@ -10703,6 +10725,7 @@ async def execute_single_match_update(
         "lam_total": round(lam_h + lam_a, 3),
         "realistic_score": realistic_score_pick,
         "neutral_site": neutral_site,
+        "venue_advantage_side": venue_advantage_side,
         "venue_name": venue_name,
         "opponent_matchup": ((ratings_map or {}).get("_matchup_context_by_match") or {}).get(str(match_id), {}),
         "prob_home_zero_goals": live_extra.get("prob_home_zero_goals"),
