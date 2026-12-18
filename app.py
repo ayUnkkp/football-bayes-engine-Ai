@@ -8584,23 +8584,59 @@ async def _load_existing_data_uncached(
     del c_res
     ratings_map["_scoreline_calibration"] = calibration_profiles
 
-    # Process snapshots immediately into the per-match chronological index,
-    # then release the response and temporary list before reading other large tables.
+    # Process snapshots in bounded pages. PostgREST may cap a single response
+    # below the requested 3,000 rows; a single oversized request can therefore
+    # omit older-but-still-active matches. Keep the same 3,000-row total ceiling,
+    # decode one 1,000-row page at a time, and fail closed on an incomplete read.
     snaps_map: Dict[str, List[dict]] = {}
-    s_res = await client.get(
-        f"{SUPABASE_URL}/rest/v1/prediction_snapshots?select=*&order=created_at.desc&limit=3000",
-        headers=supa_headers(),
-    )
-    if s_res.status_code == 200:
+    snapshot_page_size = 1000
+    snapshot_total_cap = 3000
+    snapshot_pages_loaded = 0
+    snapshot_rows_loaded = 0
+    for snapshot_offset in range(0, snapshot_total_cap, snapshot_page_size):
+        s_res = await client.get(
+            f"{SUPABASE_URL}/rest/v1/prediction_snapshots",
+            params={
+                "select": "*",
+                "order": "created_at.desc",
+                "limit": str(snapshot_page_size),
+                "offset": str(snapshot_offset),
+            },
+            headers=supa_headers(),
+        )
+        if s_res.status_code != 200:
+            status = s_res.status_code
+            detail = s_res.text[:240]
+            del s_res
+            raise RuntimeError(
+                f"prediction snapshot page read failed at offset {snapshot_offset}: "
+                f"HTTP {status} {detail}"
+            )
         snapshot_rows = s_res.json()
         del s_res
-        # The API returns newest first; downstream consumers intentionally use
-        # reversed(snaps) to obtain the newest row.
-        for row in reversed(snapshot_rows):
-            snaps_map.setdefault(row["match_id"], []).append(row)
+        if not isinstance(snapshot_rows, list) or not snapshot_rows:
+            del snapshot_rows
+            break
+        page_count = len(snapshot_rows)
+        for row in snapshot_rows:
+            match_key = str(row.get("match_id") or "")
+            if match_key:
+                snaps_map.setdefault(match_key, []).append(row)
         del snapshot_rows
-    else:
-        del s_res
+        snapshot_pages_loaded += 1
+        snapshot_rows_loaded += page_count
+        if page_count < snapshot_page_size:
+            break
+
+    # Pages arrive newest-first; restore chronological order inside each match.
+    for match_snapshots in snaps_map.values():
+        match_snapshots.sort(key=lambda row: str(row.get("created_at") or ""))
+    print("DFIS_SNAPSHOT_LOAD_COMPLETE", {
+        "pages": snapshot_pages_loaded,
+        "rows": snapshot_rows_loaded,
+        "matches": len(snaps_map),
+        "total_cap": snapshot_total_cap,
+    }, flush=True)
 
     # Restore the latest per-team process profile from the compact learning ledger.
     ledger_res = await client.get(
