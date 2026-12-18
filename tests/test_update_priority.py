@@ -112,9 +112,27 @@ class ModelRefreshBatchTests(unittest.TestCase):
         self.assertEqual(selected, ["early", "middle"])
         self.assertEqual(set(expired), {"finished", "started"})
 
-    def test_temporarily_missing_scoreboard_row_is_kept_for_retry(self):
-        from update_priority import select_model_refresh_batch
+    def test_database_state_transition_expires_pending_refresh(self):
+        events = {
+            "early": self.events["early"],
+            "middle": self.events["middle"],
+        }
+        states = {
+            "early": {"status": "IN_PLAY", "last_pred_at": "2026-12-18T06:00:00Z"},
+            "middle": {"status": "SCHEDULED", "last_pred_at": "2026-12-18T06:00:00Z"},
+        }
+        selected, expired = select_model_refresh_batch(
+            pending_ids=events,
+            event_records=events,
+            state_map=states,
+            attempted_at={},
+            now_utc=self.now,
+            batch_size=2,
+        )
+        self.assertEqual(selected, ["middle"])
+        self.assertEqual(expired, ["early"])
 
+    def test_temporarily_missing_scoreboard_row_is_kept_for_retry(self):
         selected, expired = select_model_refresh_batch(
             pending_ids={"early", "temporarily_missing"},
             event_records=self.events,
