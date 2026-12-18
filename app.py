@@ -13514,22 +13514,17 @@ async def _run_tick_impl():
             except Exception as exc:
                 return None, f"event {match_id} err: {type(exc).__name__}: {exc}"
 
-        for batch_index, batch in enumerate(live_batches, start=1):
+        for batch in live_batches:
             if _match_update_gate.manual_pending:
                 return _yield_tick_for_manual_update()
             batch_results = await asyncio.gather(*[
                 _run_one_live_match(match_id) for match_id in batch
             ])
-            batch_triggered = 0
-            batch_errors = 0
             for triggered, error in batch_results:
                 if triggered:
                     triggered_events.append(triggered)
-                    batch_triggered += 1
                 if error:
                     errors.append(error)
-                    batch_errors += 1
-
 
         # Scheduled/finished work remains serialized: finished-match learning can
         # update shared rating state and must retain its established ordering.
