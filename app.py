@@ -110,7 +110,9 @@ _DFIS_NIGHTLY_ATTEMPT_DATE: Optional[str] = None
 _DFIS_MODEL_REFRESH_TARGET_VERSION: Optional[str] = None
 _DFIS_MODEL_REFRESH_PENDING_IDS: set = set()
 _DFIS_MODEL_REFRESH_ATTEMPT_AT: Dict[str, datetime] = {}
-_DFIS_MODEL_REFRESH_BATCH_SIZE = 2
+_DFIS_MODEL_REFRESH_LAST_STARTED_AT: Optional[datetime] = None
+_DFIS_MODEL_REFRESH_BATCH_SIZE = 1
+_DFIS_MODEL_REFRESH_MIN_INTERVAL = timedelta(minutes=5)
 _DFIS_MODEL_REFRESH_HORIZON = timedelta(days=3)
 
 # Lineup probes have their own throttle. They must never write matches_history.last_pred_at,
@@ -12258,6 +12260,7 @@ async def _run_tick_impl():
     global _DFIS_NIGHTLY_ATTEMPT_DATE
     global _DFIS_MODEL_REFRESH_TARGET_VERSION
     global _DFIS_MODEL_REFRESH_PENDING_IDS, _DFIS_MODEL_REFRESH_ATTEMPT_AT
+    global _DFIS_MODEL_REFRESH_LAST_STARTED_AT
     now_utc = datetime.now(timezone.utc)
     if not SUPABASE_URL or not SUPABASE_KEY:
         return {
@@ -12631,7 +12634,15 @@ async def _run_tick_impl():
         # bounded model-refresh batch below.
         model_refresh_scan_due = _DFIS_MODEL_REFRESH_TARGET_VERSION != ELO_VERSION
         selected_model_refresh_ids = set()
-        if not model_refresh_scan_due and _DFIS_MODEL_REFRESH_PENDING_IDS:
+        refresh_interval_open = (
+            _DFIS_MODEL_REFRESH_LAST_STARTED_AT is None
+            or now_utc - _DFIS_MODEL_REFRESH_LAST_STARTED_AT >= _DFIS_MODEL_REFRESH_MIN_INTERVAL
+        )
+        if (
+            not model_refresh_scan_due
+            and _DFIS_MODEL_REFRESH_PENDING_IDS
+            and refresh_interval_open
+        ):
             selected_batch, expired_ids = select_model_refresh_batch(
                 pending_ids=_DFIS_MODEL_REFRESH_PENDING_IDS,
                 event_records=event_records,
@@ -12649,6 +12660,7 @@ async def _run_tick_impl():
                     "pending": len(_DFIS_MODEL_REFRESH_PENDING_IDS),
                     "selected": sorted(selected_model_refresh_ids),
                     "batch_size": _DFIS_MODEL_REFRESH_BATCH_SIZE,
+                    "minimum_interval_seconds": int(_DFIS_MODEL_REFRESH_MIN_INTERVAL.total_seconds()),
                 }, flush=True)
 
         for match_id, item in event_records.items():
@@ -13042,14 +13054,21 @@ async def _run_tick_impl():
                     if last_at is None or now_utc - last_at >= timedelta(hours=6):
                         full_due_ids.add(refresh_match_id)
 
-            selected_batch, expired_ids = select_model_refresh_batch(
-                pending_ids=_DFIS_MODEL_REFRESH_PENDING_IDS,
-                event_records=event_records,
-                state_map=state_map,
-                attempted_at=_DFIS_MODEL_REFRESH_ATTEMPT_AT,
-                now_utc=now_utc,
-                batch_size=_DFIS_MODEL_REFRESH_BATCH_SIZE,
+            selected_batch = []
+            expired_ids = []
+            refresh_interval_open = (
+                _DFIS_MODEL_REFRESH_LAST_STARTED_AT is None
+                or now_utc - _DFIS_MODEL_REFRESH_LAST_STARTED_AT >= _DFIS_MODEL_REFRESH_MIN_INTERVAL
             )
+            if refresh_interval_open:
+                selected_batch, expired_ids = select_model_refresh_batch(
+                    pending_ids=_DFIS_MODEL_REFRESH_PENDING_IDS,
+                    event_records=event_records,
+                    state_map=state_map,
+                    attempted_at=_DFIS_MODEL_REFRESH_ATTEMPT_AT,
+                    now_utc=now_utc,
+                    batch_size=_DFIS_MODEL_REFRESH_BATCH_SIZE,
+                )
             _DFIS_MODEL_REFRESH_PENDING_IDS.difference_update(expired_ids)
             selected_model_refresh_ids = set(selected_batch)
             full_due_ids.update(selected_model_refresh_ids)
@@ -13060,6 +13079,7 @@ async def _run_tick_impl():
                 "stale_pending": len(_DFIS_MODEL_REFRESH_PENDING_IDS),
                 "selected_this_tick": sorted(selected_model_refresh_ids),
                 "batch_size": _DFIS_MODEL_REFRESH_BATCH_SIZE,
+                "minimum_interval_seconds": int(_DFIS_MODEL_REFRESH_MIN_INTERVAL.total_seconds()),
                 "horizon_hours": int(_DFIS_MODEL_REFRESH_HORIZON.total_seconds() // 3600),
             }, flush=True)
 
@@ -13521,6 +13541,8 @@ async def _run_tick_impl():
             if not item:
                 continue
             match_started_at = datetime.now(timezone.utc)
+            if match_id in _DFIS_MODEL_REFRESH_PENDING_IDS:
+                _DFIS_MODEL_REFRESH_LAST_STARTED_AT = match_started_at
             match_state = item.get("state") or {}
             print("DFIS_NON_LIVE_MATCH_START", {
                 "queue_index": queue_index,
