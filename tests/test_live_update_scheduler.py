@@ -261,6 +261,57 @@ class LiveEventReconciliationTests(unittest.TestCase):
             reconcile_score_from_events(0, 0, [self.goal]), (0, 1)
         )
 
+    def test_same_goal_with_changed_provider_uid_is_counted_once(self):
+        first = dict(self.goal, uid="provider-goal-old", player="Player A")
+        reissued = dict(self.goal, uid="provider-goal-new", player="Player A")
+        self.assertEqual(
+            reconcile_score_from_events(0, 0, [first, reissued]), (0, 1)
+        )
+
+    def test_later_concrete_goal_replaces_synthetic_placeholder(self):
+        placeholder = {
+            "uid": "score-reconciled-goal:espn_123:HOME:1",
+            "type": "goal", "side_key": "HOME", "clock": "89'",
+            "player": "进球球员待数据源确认",
+            "synthetic_score_reconciliation": True, "score_index": 1,
+        }
+        concrete = {
+            "uid": "provider-goal-88", "type": "goal", "side_key": "HOME",
+            "clock": "88'", "player": "Player A",
+        }
+        self.assertEqual(
+            reconcile_score_from_events(0, 0, [placeholder, concrete]), (1, 0)
+        )
+
+    def test_only_unmatched_synthetic_goal_placeholders_remain_counted(self):
+        first_placeholder = {
+            "uid": "score-reconciled-goal:espn_123:AWAY:1",
+            "type": "goal", "side_key": "AWAY", "clock": "70'",
+            "synthetic_score_reconciliation": True, "score_index": 1,
+        }
+        second_placeholder = {
+            "uid": "score-reconciled-goal:espn_123:AWAY:2",
+            "type": "goal", "side_key": "AWAY", "clock": "71'",
+            "synthetic_score_reconciliation": True, "score_index": 2,
+        }
+        concrete = {
+            "uid": "provider-goal-70", "type": "goal", "side_key": "AWAY",
+            "clock": "70'", "player": "Player A",
+        }
+        self.assertEqual(
+            reconcile_score_from_events(
+                0, 0, [first_placeholder, second_placeholder, concrete]
+            ),
+            (0, 2),
+        )
+
+    def test_distinct_scorers_in_the_same_minute_remain_two_goals(self):
+        first = dict(self.goal, uid="goal-a", player="Player A")
+        second = dict(self.goal, uid="goal-b", player="Player B")
+        self.assertEqual(
+            reconcile_score_from_events(0, 0, [first, second]), (0, 2)
+        )
+
     def test_own_goal_is_credited_to_the_opposing_side(self):
         own_goal = {
             "uid": "own-40", "type": "goal", "side_key": "HOME",

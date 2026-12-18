@@ -195,8 +195,58 @@ def synthesize_yellow_card_events(stats, prev_meta, minute, clock_label, existin
     return generated
 
 
+def _goal_elapsed_minute(event):
+    """Normalize goal clocks such as 90+2' and 92' to the same elapsed minute."""
+    raw = re.sub(r"\\s+", "", str((event or {}).get("clock") or ""))
+    match = re.search(r"(?<!\\d)(\\d{1,3})(?:\\+(\\d{1,2}))?", raw)
+    if match:
+        return str(int(match.group(1)) + int(match.group(2) or 0))
+    return raw.lower()
+
+
+def _credited_goal_side(event):
+    """Return the side that receives the goal, accounting for own goals."""
+    side = str((event or {}).get("side_key") or "").strip().upper()
+    if side not in ("HOME", "AWAY"):
+        return ""
+    if bool((event or {}).get("is_own_goal")):
+        return "AWAY" if side == "HOME" else "HOME"
+    return side
+
+
+def _goal_player_key(event):
+    raw = str((event or {}).get("player") or (event or {}).get("scorer") or "").strip()
+    key = re.sub(r"[^a-z0-9\\u4e00-\\u9fff]+", "", raw.casefold())
+    if key in {
+        "", "unknownplayer", "未知球员", "球员待确认", "进球球员待数据源确认"
+    }:
+        return ""
+    return key
+
+
+def _synthetic_goal_score_index(event):
+    """Read the cumulative score index from current or legacy synthetic goal rows."""
+    value = (event or {}).get("score_index")
+    try:
+        index = int(value)
+        if index > 0:
+            return index
+    except (TypeError, ValueError):
+        pass
+    uid = str((event or {}).get("uid") or "")
+    match = re.search(r":(?:HOME|AWAY):(\\d+)$", uid)
+    return int(match.group(1)) if match else None
+
+
 def reconcile_score_from_events(home_score, away_score, events):
-    """Raise stale provider scores to the minimum supported by credited goal events."""
+    """Raise a stale live score from unique credited goals, without replaying placeholders.
+
+    Provider UIDs are not always stable. Concrete goals are therefore deduplicated
+    by credited side, elapsed minute and scorer when available. A synthetic
+    score-reconciliation goal is only retained until a concrete goal reaches its
+    cumulative score index; a later provider event then replaces, rather than adds
+    to, the placeholder.
+    """
     try:
         home_value = max(0, int(home_score or 0))
     except (TypeError, ValueError):
@@ -206,24 +256,73 @@ def reconcile_score_from_events(home_score, away_score, events):
     except (TypeError, ValueError):
         away_value = 0
 
-    event_home = 0
-    event_away = 0
+    concrete_counts = {"HOME": 0, "AWAY": 0}
+    concrete_players_by_identity = {}
+    concrete_clock_identities = set()
+    synthetic_by_index = {}
+    legacy_synthetic = {}
+    seen_uids = set()
+
     for event in events or []:
         if not isinstance(event, dict) or event.get("type") != "goal":
             continue
-        side = str(event.get("side_key") or "").upper()
-        own_goal = bool(event.get("is_own_goal"))
-        if side == "HOME":
-            if own_goal:
-                event_away += 1
+        uid = str(event.get("uid") or "").strip()
+        if uid and uid in seen_uids:
+            continue
+        if uid:
+            seen_uids.add(uid)
+
+        credited_side = _credited_goal_side(event)
+        if not credited_side:
+            continue
+
+        clock_key = _goal_elapsed_minute(event)
+        if event.get("synthetic_score_reconciliation"):
+            score_index = _synthetic_goal_score_index(event)
+            if score_index is not None:
+                synthetic_by_index[(credited_side, score_index)] = event
             else:
-                event_home += 1
-        elif side == "AWAY":
-            if own_goal:
-                event_home += 1
-            else:
-                event_away += 1
-    return max(home_value, event_home), max(away_value, event_away)
+                legacy_synthetic[(credited_side, clock_key)] = event
+            continue
+
+        # No usable clock means we cannot safely merge semantically different rows.
+        if not clock_key:
+            identity = (credited_side, "uid", uid or id(event))
+        else:
+            identity = (credited_side, clock_key)
+
+        player_key = _goal_player_key(event)
+        known_players = concrete_players_by_identity.get(identity)
+        if known_players is not None:
+            # Unknown player metadata can be enriched by a later copy of the
+            # same goal. Two different known scorers in the same minute remain
+            # two distinct scoring events.
+            if not player_key or not known_players or player_key in known_players:
+                if player_key:
+                    known_players.add(player_key)
+                continue
+            known_players.add(player_key)
+        else:
+            concrete_players_by_identity[identity] = {player_key} if player_key else set()
+
+        concrete_counts[credited_side] += 1
+        if clock_key:
+            concrete_clock_identities.add((credited_side, clock_key))
+
+    event_counts = dict(concrete_counts)
+    for (side, score_index), _event in synthetic_by_index.items():
+        # score_index is the absolute goal number for this side. Once that many
+        # concrete goals are present, this placeholder has been superseded.
+        if concrete_counts[side] < score_index:
+            event_counts[side] += 1
+
+    for identity, _event in legacy_synthetic.items():
+        # Legacy placeholders did not persist score_index. Replace one when a
+        # concrete event for the same side/minute is now available.
+        if identity not in concrete_clock_identities:
+            event_counts[identity[0]] += 1
+
+    return max(home_value, event_counts["HOME"]), max(away_value, event_counts["AWAY"])
 
 
 def reconcile_clock_from_events(provider_minute, provider_label, events):
@@ -349,6 +448,7 @@ def synthesize_missing_goal_events(
                 "is_penalty": False,
                 "is_own_goal": False,
                 "synthetic_score_reconciliation": True,
+                "score_index": score_index,
                 "source": "confirmed_score_without_key_event",
                 "text_cn": (
                     f"⚽ {clock} [{side_cn}] 进球（比分已确认，"

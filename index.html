@@ -3331,13 +3331,13 @@
                 </div>
               </div>
             ` : `
-              <div class="grid grid-cols-3 items-center text-center py-1.5 sm:py-2 gap-1">
+              <div class="grid grid-cols-[minmax(0,1fr)_max-content_minmax(0,1fr)] items-center text-center py-1.5 sm:py-2 gap-1">
                 <div class="min-w-0 flex flex-col items-center justify-center gap-2 px-1">
                   ${footballLogoHTML(m.home_logo_url, m.home_team, "w-12 h-12 sm:w-16 sm:h-16")}
                   <div class="w-full text-[clamp(0.95rem,3.7vw,2rem)] font-bold text-white leading-tight break-words">${m.home_team}</div>
                 </div>
-                <div class="min-w-0 flex flex-col items-center">
-                  <div class="text-[clamp(3rem,9vw,6.5rem)] font-extrabold tracking-wider leading-none ${isActiveMatch ? "text-rose-400" : "text-white"}">${scoreDisplay}</div>
+                <div class="min-w-0 flex flex-col items-center whitespace-nowrap">
+                  <div class="text-[clamp(2.2rem,8vw,6.5rem)] font-extrabold tracking-wider leading-none whitespace-nowrap ${isActiveMatch ? "text-rose-400" : "text-white"}">${scoreDisplay}</div>
                   ${isLive ? `<div data-detail-match-clock="true" class="mt-2 text-base sm:text-lg font-bold font-mono tabular-nums tracking-wider text-rose-300">${getMatchClockText(m)}</div>` : isPaused ? `<div class="mt-2 text-xs sm:text-sm font-semibold text-amber-300">中场休息</div>` : `<div class="mt-2 text-xs sm:text-sm text-slate-400">全场结束</div>`}
                 </div>
                 <div class="min-w-0 flex flex-col items-center justify-center gap-2 px-1">

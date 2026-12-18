@@ -2540,6 +2540,8 @@ def extract_concrete_events(
                 "side_key": side_key,
                 "clock": clock,
                 "side": side,
+                "player": scorer,
+                "assister": assister,
                 "text_cn": detail,
             })
 
@@ -9897,6 +9899,8 @@ async def execute_single_match_update(
         if summary_competitions and isinstance(summary_competitions[0], dict)
         else None
     )
+    authoritative_final_score = False
+    authoritative_final_score_pair = None
     if summary_comp:
         summary_event = {
             "id": clean_espn_id,
@@ -9912,16 +9916,24 @@ async def execute_single_match_update(
                 or norm_status not in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES", "FINISHED")
             ):
                 norm_status = summary_status
-            home_score = max(
-                int(home_score or 0),
-                int(summary_state.get("home_score") or 0),
-                int(prev_match.get("home_score") or 0),
-            )
-            away_score = max(
-                int(away_score or 0),
-                int(summary_state.get("away_score") or 0),
-                int(prev_match.get("away_score") or 0),
-            )
+            authoritative_final_score = summary_status == "FINISHED"
+            if authoritative_final_score:
+                authoritative_final_score_pair = (
+                    int(summary_state.get("home_score") or 0),
+                    int(summary_state.get("away_score") or 0),
+                )
+                home_score, away_score = authoritative_final_score_pair
+            else:
+                home_score = max(
+                    int(home_score or 0),
+                    int(summary_state.get("home_score") or 0),
+                    int(prev_match.get("home_score") or 0),
+                )
+                away_score = max(
+                    int(away_score or 0),
+                    int(summary_state.get("away_score") or 0),
+                    int(prev_match.get("away_score") or 0),
+                )
             if int(summary_state.get("clock_minute") or 0) > minute_val:
                 minute_val = int(summary_state.get("clock_minute") or 0)
                 clock_label = str(summary_state.get("clock_label") or f"{minute_val}'")
@@ -9966,9 +9978,15 @@ async def execute_single_match_update(
             score_events_by_uid[uid] = event
     score_clock_evidence = list(score_events_by_uid.values())
     provider_score_pair = (home_score, away_score)
-    home_score, away_score = reconcile_score_from_events(
-        home_score, away_score, score_clock_evidence
-    )
+    if authoritative_final_score and authoritative_final_score_pair is not None:
+        # The completed ESPN result supersedes any stale DB value or historical
+        # synthetic/event-ledger overcount. Event evidence remains useful for clock
+        # recovery below, but must not rewrite a confirmed final score.
+        home_score, away_score = authoritative_final_score_pair
+    else:
+        home_score, away_score = reconcile_score_from_events(
+            home_score, away_score, score_clock_evidence
+        )
     previous_minute = minute_val
     minute_val, observed_clock_label = reconcile_clock_from_events(
         minute_val, clock_label, score_clock_evidence
@@ -12165,12 +12183,21 @@ async def _sync_active_match_facts() -> Dict[str, Any]:
                                 int(state.get("home_score") or 0),
                                 int(state.get("away_score") or 0),
                             )
-                            state["home_score"] = max(
-                                int(row.get("home_score") or 0), int(event_home or 0)
-                            )
-                            state["away_score"] = max(
-                                int(row.get("away_score") or 0), int(event_away or 0)
-                            )
+                            if str(state.get("status") or "").upper() == "FINISHED":
+                                # A finished ESPN scoreboard is the canonical result.
+                                # Do not let an older DB score or an incomplete event
+                                # window keep a previously inflated score alive.
+                                state["home_score"] = int(provider_pair[0])
+                                state["away_score"] = int(provider_pair[1])
+                            else:
+                                # During live play retain monotonic score protection;
+                                # the event helper now deduplicates replayed goals.
+                                state["home_score"] = max(
+                                    int(row.get("home_score") or 0), int(event_home or 0)
+                                )
+                                state["away_score"] = max(
+                                    int(row.get("away_score") or 0), int(event_away or 0)
+                                )
 
                             old_status = str(row.get("status") or "SCHEDULED").upper()
                             new_status = str(state.get("status") or "SCHEDULED").upper()
