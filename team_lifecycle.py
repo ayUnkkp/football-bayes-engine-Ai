@@ -17,6 +17,7 @@ DOMESTIC_TIER_SLUGS = frozenset({
     "ita.1", "ita.2", "ita.3", "ita.4", "ita.5",
     "ger.1", "ger.2", "ger.3", "ger.4", "ger.5",
     "fra.1", "fra.2", "fra.3", "fra.4", "fra.5",
+    "fra.national1", "fra.6", "fra.7",
     "ned.1", "ned.2", "ned.3", "ned.4",
     "por.1", "por.2", "por.3", "por.4",
     "sco.1", "sco.2", "sco.3", "sco.4",
