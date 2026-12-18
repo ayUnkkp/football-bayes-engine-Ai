@@ -13410,12 +13410,9 @@ async def _run_tick_impl():
             match_id for match_id in live_due_ids
             if match_id not in set(urgent_live_due_ids)
         ]
-        # Drain all detected key events and material live-stat changes first;
-        # routine model refreshes remain capped so event discovery never queues
-        # behind ordinary 15-minute prediction work.
-        # Do not drop the tail of the live slate. Process every urgent and
-        # routine fixture in bounded batches; four concurrent match updates keep
-        # Render load controlled without starving the 5th-10th live match.
+        # Drain every detected key event first, then include every routine live
+        # fixture. Bounded four-wide batches limit simultaneous expensive work
+        # without dropping matches 5-10 from the live update queue.
         live_batch_size = 4
         live_batches = build_live_update_batches(
             urgent_live_due_ids,
@@ -13477,12 +13474,19 @@ async def _run_tick_impl():
             ],
         }, flush=True)
 
-        if deferred_live_due_ids:
-            print("DFIS_LIVE_ROUTINE_DEFERRED", {
-                "deferred": len(deferred_live_due_ids),
-                "urgent_event_updates": len(urgent_live_due_ids),
-                "routine_processed": min(len(routine_live_due_ids), routine_live_budget),
-            }, flush=True)
+        print("DFIS_LIVE_CAPACITY_PLAN", {
+            "active_live_matches": sum(
+                1 for item in event_records.values()
+                if str(((item or {}).get("state") or {}).get("status") or "").upper()
+                in ("IN_PLAY", "PAUSED", "EXTRA_TIME", "PENALTIES")
+            ),
+            "urgent_event_updates": len(urgent_live_due_ids),
+            "routine_updates": len(routine_live_due_ids),
+            "queued_for_live_update": len(live_due_ids),
+            "batch_size": live_batch_size,
+            "batch_count": len(live_batches),
+            "prematch_refresh_paused": bool(has_live_matches),
+        }, flush=True)
 
         async def _run_one_live_match(match_id: str):
             item = event_records.get(match_id)
