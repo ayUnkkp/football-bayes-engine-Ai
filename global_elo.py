@@ -41,7 +41,7 @@ def global_elo_cache_needs_refresh(
     return now_utc - dirty_at >= debounce
 
 
-ELO_VERSION = "DFIS-global-elo-v16-history-first-over-local-seed"
+ELO_VERSION = "DFIS-global-elo-v17-local-rating-fallback"
 
 # Recent-form calibration reads the previous five completed fixtures per team.
 # Keep eight to leave headroom for schedule-source differences without retaining
@@ -999,9 +999,16 @@ def apply_global_elo_lambda_adjustment(
             "diagnostics": diagnostics,
         }
 
-    data = elo_data or {}
-    teams = data.get("teams") if isinstance(data, dict) else None
-    if not isinstance(teams, dict) or base_total <= 0.0:
+    # Global Elo is an optional historical prior, not a prerequisite for
+    # using the independently learned DFIS team ratings. During cold starts,
+    # cache rebuild failures or incomplete provider histories, keep the local
+    # attack/defence fallback active instead of silently reverting to league
+    # home/away averages. An empty global map remains a valid empty prior.
+    data = elo_data if isinstance(elo_data, dict) else {}
+    teams = data.get("teams")
+    if not isinstance(teams, dict):
+        teams = {}
+    if base_total <= 0.0:
         return unchanged("unavailable")
 
     aliases = data.get("aliases") or {}

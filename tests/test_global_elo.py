@@ -427,6 +427,68 @@ class GlobalEloTests(unittest.TestCase):
         self.assertEqual(result["lambda_home"], 1.50)
         self.assertEqual(result["lambda_away"], 1.20)
 
+    def test_local_team_ratings_remain_active_when_global_elo_cache_is_empty(self):
+        local_ratings = {
+            "Weak Home FC": {
+                "matches_learned": 180,
+                "attack_strength": 0.60,
+                "defense_weakness": 1.60,
+                "league": "premier league",
+                "updated_at": "2026-12-18T12:00:00+00:00",
+            },
+            "Strong Away FC": {
+                "matches_learned": 180,
+                "attack_strength": 1.60,
+                "defense_weakness": 0.60,
+                "league": "premier league",
+                "updated_at": "2026-12-18T12:00:00+00:00",
+            },
+        }
+        overrides = {
+            "Weak Home FC": "premier league",
+            "Strong Away FC": "premier league",
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.45, 1.18,
+            "Weak Home FC", "Strong Away FC",
+            elo_data={},
+            local_ratings=local_ratings,
+            target_date="2026-12-19T12:00:00+00:00",
+            current_league_overrides=overrides,
+        )
+        diagnostics = result["diagnostics"]
+        self.assertTrue(diagnostics["applied"])
+        self.assertEqual(diagnostics["home_elo_record_source"], "dfis_learned_strength_estimate")
+        self.assertEqual(diagnostics["away_elo_record_source"], "dfis_learned_strength_estimate")
+        self.assertLess(diagnostics["elo_gap"], 0.0)
+        self.assertLess(result["lambda_home"], result["lambda_away"])
+
+        # Swapping the exact same fixture must swap the two outputs. This
+        # guards against applying a home-only favourite bias in the strength layer.
+        reversed_result = apply_global_elo_lambda_adjustment(
+            1.18, 1.45,
+            "Strong Away FC", "Weak Home FC",
+            elo_data={},
+            local_ratings=local_ratings,
+            target_date="2026-12-19T12:00:00+00:00",
+            current_league_overrides=overrides,
+        )
+        self.assertAlmostEqual(result["lambda_home"], reversed_result["lambda_away"], places=8)
+        self.assertAlmostEqual(result["lambda_away"], reversed_result["lambda_home"], places=8)
+
+    def test_missing_global_and_local_ratings_do_not_invent_team_strength(self):
+        result = apply_global_elo_lambda_adjustment(
+            1.50, 1.20,
+            "Unrated Home", "Unrated Away",
+            elo_data={},
+            local_ratings={},
+            target_date="2026-12-19T12:00:00+00:00",
+        )
+        self.assertFalse(result["diagnostics"]["applied"])
+        self.assertEqual(result["diagnostics"]["reason"], "team_not_in_historical_database")
+        self.assertEqual(result["lambda_home"], 1.50)
+        self.assertEqual(result["lambda_away"], 1.20)
+
     def test_historical_target_does_not_use_future_elo_results(self):
         result = apply_global_elo_lambda_adjustment(
             1.50, 1.20, "Alpha FC", "Beta FC", self.elo,

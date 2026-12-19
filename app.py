@@ -10824,7 +10824,7 @@ async def execute_single_match_update(
     # previous model version and silently leave the old probabilities active.
     if force_prematch_refresh and not is_manual_force:
         meta_payload["auto_dedupe_key"] = (
-            "prematch_model_refresh:dfis-v16-current-tier-venue-v1"
+            "prematch_model_refresh:dfis-v17-local-rating-fallback-v1"
         )
     # Stable keys make the other automatic prematch snapshots idempotent.
     elif not is_manual_force:
