@@ -1710,6 +1710,11 @@ def apply_global_elo_lambda_adjustment(
         and not use_same_league_prior
         and network_connected
     )
+    # Diagnostics are also returned for the conservative unlinked-network
+    # fallback, which does not enter the calibrated goal-difference branch.
+    fitted_home_goal_difference_intercept = 0.0
+    home_advantage_used = 0.0
+    home_advantage_source = "not_applicable_unlinked_cross_country"
     if (
         use_current_tier_prior
         or use_historical_cross_league_prior
@@ -1789,6 +1794,7 @@ def apply_global_elo_lambda_adjustment(
         slope, intercept = CROSS_LEAGUE_ELO_GOAL_DIFF_PARAMS.get(
             country, CROSS_LEAGUE_ELO_GOAL_DIFF_PARAMS["default"]
         )
+        fitted_home_goal_difference_intercept = intercept
         # If the two current divisions have no mature direct bridge, their
         # documented tier gap supplies a bounded structural prior. Each direct
         # cross-tier result gradually replaces this prior, avoiding double count.
@@ -2084,7 +2090,7 @@ def apply_global_elo_lambda_adjustment(
         "lambda_log_shift": round(log_shift, 5),
         "lambda_home_before": round(home_lambda, 5),
         "lambda_away_before": round(away_lambda, 5),
-        "fitted_home_goal_difference_intercept": round(intercept, 5),
+        "fitted_home_goal_difference_intercept": round(fitted_home_goal_difference_intercept, 5),
         "home_advantage_goal_diff_used": round(home_advantage_used, 5),
         "home_advantage_goal_diff_source": home_advantage_source,
         "lambda_home_after": round(adjusted_home, 5),

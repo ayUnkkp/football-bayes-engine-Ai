@@ -464,8 +464,9 @@ class GlobalEloTests(unittest.TestCase):
         self.assertLess(diagnostics["elo_gap"], 0.0)
         self.assertLess(result["lambda_home"], result["lambda_away"])
 
-        # Swapping the exact same fixture must swap the two outputs. This
-        # guards against applying a home-only favourite bias in the strength layer.
+        # Keep the same home-venue baseline but switch which club owns the
+        # stronger learned profile. The predicted favourite must follow that
+        # evidence, not remain attached to the home label.
         reversed_result = apply_global_elo_lambda_adjustment(
             1.45, 1.18,
             "Strong Away FC", "Weak Home FC",
