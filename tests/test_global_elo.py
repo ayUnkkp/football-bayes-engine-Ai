@@ -455,6 +455,7 @@ class GlobalEloTests(unittest.TestCase):
             local_ratings=local_ratings,
             target_date="2026-12-19T12:00:00+00:00",
             current_league_overrides=overrides,
+            home_advantage_goal_diff=0.27,
         )
         diagnostics = result["diagnostics"]
         self.assertTrue(diagnostics["applied"])
@@ -466,15 +467,72 @@ class GlobalEloTests(unittest.TestCase):
         # Swapping the exact same fixture must swap the two outputs. This
         # guards against applying a home-only favourite bias in the strength layer.
         reversed_result = apply_global_elo_lambda_adjustment(
-            1.18, 1.45,
+            1.45, 1.18,
             "Strong Away FC", "Weak Home FC",
             elo_data={},
             local_ratings=local_ratings,
             target_date="2026-12-19T12:00:00+00:00",
             current_league_overrides=overrides,
+            home_advantage_goal_diff=0.27,
         )
-        self.assertAlmostEqual(result["lambda_home"], reversed_result["lambda_away"], places=8)
-        self.assertAlmostEqual(result["lambda_away"], reversed_result["lambda_home"], places=8)
+        self.assertGreater(reversed_result["lambda_home"], result["lambda_home"])
+        self.assertLess(reversed_result["lambda_away"], result["lambda_away"])
+        self.assertGreater(reversed_result["lambda_home"], reversed_result["lambda_away"])
+
+    def test_neutral_venue_does_not_receive_a_fixed_home_elo_intercept(self):
+        local_ratings = {
+            "Neutral Home": {
+                "matches_learned": 40, "attack_strength": 1.0,
+                "defense_weakness": 1.0, "league": "serie a",
+                "updated_at": "2026-12-18T12:00:00+00:00",
+            },
+            "Neutral Away": {
+                "matches_learned": 40, "attack_strength": 1.0,
+                "defense_weakness": 1.0, "league": "serie a",
+                "updated_at": "2026-12-18T12:00:00+00:00",
+            },
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.30, 1.30, "Neutral Home", "Neutral Away",
+            elo_data={}, local_ratings=local_ratings,
+            target_date="2026-12-19T12:00:00+00:00",
+            current_league_overrides={
+                "Neutral Home": "serie a", "Neutral Away": "serie a",
+            },
+            home_advantage_goal_diff=0.0,
+        )
+        self.assertAlmostEqual(result["lambda_home"], result["lambda_away"], places=8)
+        self.assertEqual(result["diagnostics"]["home_advantage_goal_diff_used"], 0.0)
+        self.assertEqual(
+            result["diagnostics"]["home_advantage_goal_diff_source"],
+            "fixture_venue_baseline",
+        )
+
+    def test_away_hosted_fixture_uses_negative_home_advantage_baseline(self):
+        local_ratings = {
+            "Listed Home": {
+                "matches_learned": 40, "attack_strength": 1.0,
+                "defense_weakness": 1.0, "league": "serie a",
+                "updated_at": "2026-12-18T12:00:00+00:00",
+            },
+            "Actual Host": {
+                "matches_learned": 40, "attack_strength": 1.0,
+                "defense_weakness": 1.0, "league": "serie a",
+                "updated_at": "2026-12-18T12:00:00+00:00",
+            },
+        }
+        result = apply_global_elo_lambda_adjustment(
+            1.18, 1.45, "Listed Home", "Actual Host",
+            elo_data={}, local_ratings=local_ratings,
+            target_date="2026-12-19T12:00:00+00:00",
+            current_league_overrides={
+                "Listed Home": "serie a", "Actual Host": "serie a",
+            },
+            home_advantage_goal_diff=-0.27,
+        )
+        self.assertAlmostEqual(result["lambda_home"], 1.18, places=8)
+        self.assertAlmostEqual(result["lambda_away"], 1.45, places=8)
+        self.assertEqual(result["diagnostics"]["home_advantage_goal_diff_used"], -0.27)
 
     def test_missing_global_and_local_ratings_do_not_invent_team_strength(self):
         result = apply_global_elo_lambda_adjustment(

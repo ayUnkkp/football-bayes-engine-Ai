@@ -41,7 +41,7 @@ def global_elo_cache_needs_refresh(
     return now_utc - dirty_at >= debounce
 
 
-ELO_VERSION = "DFIS-global-elo-v17-local-rating-fallback"
+ELO_VERSION = "DFIS-global-elo-v18-venue-aware-home-prior"
 
 # Recent-form calibration reads the previous five completed fixtures per team.
 # Keep eight to leave headroom for schedule-source differences without retaining
@@ -961,6 +961,7 @@ def apply_global_elo_lambda_adjustment(
     target_date: Any = None,
     current_league_overrides: Optional[Dict[str, str]] = None,
     base_goal_diff_confidence: Optional[float] = None,
+    home_advantage_goal_diff: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Apply a competition-independent club-strength prior to expected goals.
 
@@ -1842,7 +1843,18 @@ def apply_global_elo_lambda_adjustment(
                 - tier_gap_observed_league_offset_gap
             ) * (1.0 - tier_gap_bridge_confidence)
         effective_elo_gap_for_prior = gap + tier_gap_rating_adjustment
-        tier_goal_diff_prior = intercept + slope * effective_elo_gap_for_prior
+        # The fitted regression intercept mostly represents the historical
+        # home-field effect. The app already passes the fixture's venue split
+        # from its competition baseline (home, away-hosted or neutral), so do
+        # not reuse a generic home intercept for every fixture.
+        supplied_venue_advantage = _number(home_advantage_goal_diff)
+        if supplied_venue_advantage is None:
+            home_advantage_used = intercept
+            home_advantage_source = "elo_fit_intercept_legacy"
+        else:
+            home_advantage_used = max(-1.0, min(1.0, supplied_venue_advantage))
+            home_advantage_source = "fixture_venue_baseline"
+        tier_goal_diff_prior = home_advantage_used + slope * effective_elo_gap_for_prior
         if use_current_tier_prior:
             # Do not use the individual clubs' match counts here. The current
             # tier pair is verified from dated domestic evidence, and the
@@ -2072,6 +2084,9 @@ def apply_global_elo_lambda_adjustment(
         "lambda_log_shift": round(log_shift, 5),
         "lambda_home_before": round(home_lambda, 5),
         "lambda_away_before": round(away_lambda, 5),
+        "fitted_home_goal_difference_intercept": round(intercept, 5),
+        "home_advantage_goal_diff_used": round(home_advantage_used, 5),
+        "home_advantage_goal_diff_source": home_advantage_source,
         "lambda_home_after": round(adjusted_home, 5),
         "lambda_away_after": round(adjusted_away, 5),
         "total_goals_before": round(base_total, 6),

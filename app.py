@@ -8075,6 +8075,7 @@ def estimate_base_lambdas(
         target_date=(match_context or {}).get("match_date"),
         current_league_overrides=current_league_overrides,
         base_goal_diff_confidence=base_goal_diff_confidence,
+        home_advantage_goal_diff=(avg_h - avg_a),
     )
     matchup_context["global_elo_base_goal_diff_confidence"] = round(
         base_goal_diff_confidence, 4
@@ -10824,7 +10825,7 @@ async def execute_single_match_update(
     # previous model version and silently leave the old probabilities active.
     if force_prematch_refresh and not is_manual_force:
         meta_payload["auto_dedupe_key"] = (
-            "prematch_model_refresh:dfis-v17-local-rating-fallback-v1"
+            "prematch_model_refresh:dfis-v18-local-rating-venue-aware-v1"
         )
     # Stable keys make the other automatic prematch snapshots idempotent.
     elif not is_manual_force:
