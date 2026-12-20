@@ -7925,7 +7925,7 @@ def estimate_base_lambdas(
 
     # Store the exact pre-match matchup context for the immutable match archive.
     matchup_context = {
-        "model_version": "DFIS-opponent-matchup-v5-neutral-site-tier-context",
+        "model_version": "DFIS-opponent-matchup-v6-current-domestic-tier-roster",
         "neutral_site": neutral_site,
         "venue_advantage_side": venue_advantage_side,
         "venue_name": str((match_context or {}).get("venue_name") or ""),
@@ -10825,7 +10825,7 @@ async def execute_single_match_update(
     # previous model version and silently leave the old probabilities active.
     if force_prematch_refresh and not is_manual_force:
         meta_payload["auto_dedupe_key"] = (
-            "prematch_model_refresh:dfis-v18-local-rating-venue-aware-v1"
+            "prematch_model_refresh:dfis-v19-current-domestic-tier-roster-v1"
         )
     # Stable keys make the other automatic prematch snapshots idempotent.
     elif not is_manual_force:

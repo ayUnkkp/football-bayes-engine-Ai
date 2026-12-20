@@ -166,6 +166,40 @@ class RecentFormUtilityTests(unittest.TestCase):
                     expected,
                 )
 
+    def test_french_cup_roster_resolves_current_2026_27_tiers_for_all_sides(self):
+        target = datetime(2026, 12, 20, tzinfo=timezone.utc)
+        cases = (
+            ("Valenciennes", "national"),
+            ("Valenciennes FC", "national"),
+            ("FC Fleury 91", "national"),
+            ("US Concarneau", "national"),
+            ("Concarneau", "national"),
+            ("Riviera", "national 2 2026-27"),
+            ("Riviera FC", "national 2 2026-27"),
+            ("Anglet Genets", "national 2 2026-27"),
+            ("Racing Besancon", "national 2 2026-27"),
+            ("Racing Besançon", "national 2 2026-27"),
+            ("Bressuire", "regional 1"),
+            ("FC Bressuire", "regional 1"),
+            ("Pays de Saint-Omer", "regional 1"),
+            ("US du Pays de Saint-Omer", "regional 1"),
+        )
+        for name, expected in cases:
+            with self.subTest(name=name):
+                self.assertEqual(
+                    current_domestic_elo_league_for_team(name, target),
+                    expected,
+                )
+
+    def test_french_cup_queries_documented_ligue3_schedule_for_recent_form(self):
+        self.assertEqual(
+            related_recent_schedule_slugs("fra.coupe_de_france"),
+            [
+                "fra.coupe_de_france", "fra.1", "fra.2", "fra.3",
+                "uefa.champions", "uefa.europa",
+            ],
+        )
+
     def test_current_season_roster_is_not_used_for_historical_or_future_seasons(self):
         self.assertIsNone(current_domestic_elo_league_for_team(
             "CE Europa", datetime(2025, 12, 15, tzinfo=timezone.utc)

@@ -16,7 +16,10 @@ DOMESTIC_SCHEDULE_SLUGS = {
     "eng": ("eng.1", "eng.2", "eng.3", "eng.4", "eng.5"),
     "ita": ("ita.1", "ita.2"),
     "ger": ("ger.1", "ger.2"),
-    "fra": ("fra.1", "fra.2"),
+    # Ligue 3 is the documented 2026/27 French third-tier schedule.
+    # Including it lets cup and UEFA fixtures resolve current Ligue 3 clubs
+    # instead of treating them as anonymous cup-only teams.
+    "fra": ("fra.1", "fra.2", "fra.3"),
 }
 
 MAJOR_DOMESTIC_TOP_FLIGHTS = ("eng.1", "esp.1", "ita.1", "ger.1", "fra.1")
@@ -220,19 +223,45 @@ _register_current_season_teams("segunda federacion", (
 # and National 2 labels in the current feeds refer to the fourth tier after the
 # 2026 restructuring. These are membership classifications, not strength scores.
 _register_current_season_teams("national", (
-    "Versailles 78", "FC Versailles", "FC Versailles 78",
+    # Official 2026/27 FFF Ligue 3 participant list (third tier).
+    # These are dated division memberships, not strength scores.
+    "Amiens SC", "SC Aubagne Air Bel", "Aubagne Air Bel",
+    "SC Bastia", "Football Bourg-en-Bresse Peronnas 01",
+    "Bourg-en-Bresse Peronnas", "SM Caen", "AS Cannes", "Cannes",
+    "US Concarneau", "Concarneau", "FC Fleury 91", "Fleury 91",
+    "VFC La-Roche-sur-Yon", "La Roche-sur-Yon", "Le Puy-en-Velay FC",
+    "Le Puy", "US Orleans LF", "US Orleans", "Paris 13 Atletico",
+    "Quevilly Rouen Metropole", "Quevilly-Rouen Metropole", "QRM",
+    "FC Rouen 1899", "FC Rouen", "Rouen", "US Thionville Lusitanos",
+    "Thionville Lusitanos", "Valenciennes FC", "Valenciennes",
+    "FC Versailles", "Versailles 78", "FC Versailles 78",
     "Football Club de Versailles", "Football Club de Versailles 78",
-    "AS Cannes", "Cannes", "FC Rouen 1899", "FC Rouen", "Rouen",
+    "FC Villefranche-Beaujolais", "Villefranche Beaujolais",
 ))
 _register_current_season_teams("national 1", (
     "Nîmes", "Nimes", "Nîmes Olympique", "Nimes Olympique",
     "Aviron Bayonnais", "Aviron Bayonnais FC", "Bayonne",
 ))
 _register_current_season_teams("national 2 2026-27", (
+    # Official 2026/27 National 2 (fifth-tier) fixtures and club sources.
     "CA Pontarlier", "Pontarlier CA", "Pontarlier",
+    "Anglet Genets", "Les Genets d'Anglet Football",
+    "Les Genêts d'Anglet Football", "Genets Anglet",
+    "Riviera", "Riviera FC",
+    "Racing Besancon", "Racing Besançon", "Racing Club Franc-Comtois Besancon",
+    "Racing Club Franc-Comtois Besançon",
+    # Other clubs in the published 2026/27 National 2 Group F calendar.
+    "ASPTT Dijon", "FC d'Annecy", "Annecy FC", "Chalon FC", "Dijon FCO",
+    "Jura Dolois Football", "Vesoul FC", "Macon 71", "Mâcon 71",
+    "Thonon Evian GG FC", "US Feurs", "IS Selongey", "Olympique Lyonnais 2",
+    "Bourgoin Jallieu FC",
 ))
 _register_current_season_teams("regional 1", (
     "Stade Bordelais", "Stade Bordelais Football", "Stade Bordelais FC",
+    "Bressuire", "FC Bressuire", "Football Club de Bressuire",
+    "Pays de Saint-Omer", "Pays de Saint Omer",
+    "US Pays de Saint-Omer", "US du Pays de Saint-Omer",
+    "Union Sportive du Pays de Saint-Omer",
 ))
 _register_current_season_teams("regional 2", (
     "Oberlauterbach", "US Oberlauterbach", "US Oberlauterbach-Eberbach",

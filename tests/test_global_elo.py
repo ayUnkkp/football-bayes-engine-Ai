@@ -114,6 +114,64 @@ class GlobalEloTests(unittest.TestCase):
         self.assertLess(diag["target_goal_difference"], -0.80)
         self.assertLess(result["lambda_home"], result["lambda_away"])
 
+    def test_french_fifth_tier_host_does_not_get_neutral_elo_against_ligue1_visitor(self):
+        result = apply_global_elo_lambda_adjustment(
+            1.58, 1.25, "Riviera", "AS Monaco",
+            elo_data={},
+            local_ratings={},
+            target_date="2026-12-20T17:30:00+00:00",
+            current_league_overrides={
+                "Riviera": "national 2 2026-27",
+                "AS Monaco": "ligue 1",
+            },
+            home_advantage_goal_diff=0.34,
+        )
+        diag = result["diagnostics"]
+        self.assertTrue(diag["same_country_tier_pair"])
+        self.assertEqual(diag["domestic_tier_gap"], 4)
+        self.assertEqual(diag["home_domestic_tier"], 5)
+        self.assertEqual(diag["away_domestic_tier"], 1)
+        self.assertEqual(diag["home_advantage_goal_diff_used"], 0.34)
+        self.assertEqual(diag["adjustment_method"], "global_elo_tier_goal_difference")
+        self.assertLess(result["lambda_home"], result["lambda_away"])
+
+    def test_ligue3_host_and_ligue1_visitor_use_verified_current_tier_gap(self):
+        result = apply_global_elo_lambda_adjustment(
+            1.48, 1.18, "Valenciennes", "Lille",
+            elo_data={},
+            local_ratings={},
+            target_date="2026-12-20T14:45:00+00:00",
+            current_league_overrides={
+                "Valenciennes": "national",
+                "Lille": "ligue 1",
+            },
+            home_advantage_goal_diff=0.34,
+        )
+        diag = result["diagnostics"]
+        self.assertTrue(diag["same_country_tier_pair"])
+        self.assertEqual(diag["domestic_tier_gap"], 2)
+        self.assertEqual(diag["home_domestic_tier"], 3)
+        self.assertEqual(diag["away_domestic_tier"], 1)
+        self.assertLess(result["lambda_home"], result["lambda_away"])
+
+    def test_same_ligue3_tier_does_not_automatically_make_away_team_favourite(self):
+        result = apply_global_elo_lambda_adjustment(
+            1.52, 1.18, "FC Fleury 91", "US Concarneau",
+            elo_data={},
+            local_ratings={},
+            target_date="2026-12-20T17:30:00+00:00",
+            current_league_overrides={
+                "FC Fleury 91": "national",
+                "US Concarneau": "national",
+            },
+            home_advantage_goal_diff=0.34,
+        )
+        diag = result["diagnostics"]
+        self.assertFalse(diag["same_country_tier_pair"])
+        self.assertTrue(diag["same_league_strength_prior"])
+        self.assertEqual(diag["domestic_tier_gap"], 0)
+        self.assertGreater(result["lambda_home"], result["lambda_away"])
+
     def test_high_confidence_lower_tier_evidence_can_still_override_tier_prior(self):
         data = {
             "teams": {},
