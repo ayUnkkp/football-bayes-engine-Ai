@@ -4375,13 +4375,8 @@ def _build_synthetic_event_from_db(db_row: Dict[str, Any], now_utc: datetime) ->
 @app.get("/")
 @app.get("/health")
 async def health():
-    return {
-        "status": "ok",
-        "service": "DFIS Narrative Engine V3.7.2-formula-integrity",
-        "ai_enabled": bool(GEMINI_API_KEY),
-        "primary_model": GEMINI_PRIMARY_MODEL,
-        "time": datetime.now(timezone.utc).isoformat(),
-    }
+    # Keep liveness checks intentionally tiny; detailed diagnostics belong elsewhere.
+    return {"status": "ok"}
 
 
 @app.get("/evaluate-backtest")
